@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use plexmpv::mpv::{Event, Ipc, Mpv};
-use plexmpv::playback::{Subtitle, Tracks};
+use plexmpv::mpv::{Event, Ipc, Mpv, Track};
+use plexmpv::playback::{StreamIds, Subtitle, Tracks};
 use plexmpv::plex::timeline::{self, Item, Report, State};
 use plexmpv::plex::{Http, Server};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -56,11 +56,14 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
         let (stream, _) = listener.accept().await.expect("accept");
         fake_mpv(
             stream,
-            4,
+            6,
             &[
                 r#"{"event":"file-loaded"}"#,
                 r#"{"event":"property-change","id":3,"name":"duration","data":9660.0}"#,
                 r#"{"event":"property-change","id":2,"name":"pause","data":false}"#,
+                r#"{"event":"property-change","id":5,"name":"aid","data":"auto"}"#,
+                r#"{"event":"property-change","id":5,"name":"aid","data":2}"#,
+                r#"{"event":"property-change","id":6,"name":"sid","data":false}"#,
                 r#"{"event":"property-change","id":1,"name":"time-pos","data":null}"#,
                 r#"{"event":"property-change","id":1,"name":"time-pos","data":120.5}"#,
                 r#"{"event":"seek"}"#,
@@ -84,20 +87,25 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
         vec![
             Event::Duration(9660.0),
             Event::Pause(false),
+            Event::Aid(Track::Number(2)),
+            Event::Sid(Track::Off),
             Event::TimePos(120.5),
             Event::Seek,
             Event::TimePos(600.0),
         ],
-        "replies, unknown events and null properties should be skipped"
+        "replies, unknown events, null properties and an unsettled \"auto\" track \
+         should be skipped"
     );
 
     let sent = mpv.await.expect("fake mpv");
-    assert_eq!(sent.len(), 4, "one observe_property per property");
+    assert_eq!(sent.len(), 6, "one observe_property per property");
     assert!(sent[0].contains("observe_property"), "{:?}", sent[0]);
     assert!(sent[0].contains("time-pos"), "{:?}", sent[0]);
     assert!(sent[1].contains("pause"), "{:?}", sent[1]);
     assert!(sent[2].contains("duration"), "{:?}", sent[2]);
     assert!(sent[3].contains("playlist-pos"), "{:?}", sent[3]);
+    assert!(sent[4].contains("aid"), "{:?}", sent[4]);
+    assert!(sent[5].contains("sid"), "{:?}", sent[5]);
 }
 
 #[tokio::test]
@@ -149,10 +157,12 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
     let dubbed = Tracks {
         audio: Some(1),
         subtitle: Subtitle::Embedded(2),
+        ids: StreamIds::default(),
     };
     let silent = Tracks {
         audio: None,
         subtitle: Subtitle::Off,
+        ids: StreamIds::default(),
     };
     ipc.load("http://s/1", "Andor - s01e01", 0.0, None, Some(0))
         .await

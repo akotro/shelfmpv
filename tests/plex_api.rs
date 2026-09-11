@@ -452,3 +452,33 @@ async fn a_whole_season_of_stream_details_costs_one_request() {
 
     assert_eq!(container.metadata.len(), 2);
 }
+
+#[tokio::test]
+async fn a_track_choice_is_remembered_against_the_file() {
+    let (mock, server) = connected().await;
+    Mock::given(method("PUT"))
+        .and(path("/library/parts/77"))
+        .and(query_param("allParts", "1"))
+        .and(query_param("audioStreamID", "102"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    server
+        .select_streams("77", Some("102"), None)
+        .await
+        .expect("the audio choice is saved");
+}
+
+#[tokio::test]
+async fn a_rejected_track_choice_is_reported_rather_than_swallowed() {
+    let (mock, server) = connected().await;
+    Mock::given(method("PUT"))
+        .and(path("/library/parts/77"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+
+    assert!(server.select_streams("77", None, Some("0")).await.is_err());
+}

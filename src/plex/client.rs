@@ -322,6 +322,27 @@ impl Server {
     }
 
     /// Direct play URL for a `Part.key`, ready to hand to mpv.
+    /// Remember a track choice against the file, so every other Plex client opens on it
+    /// too. `allParts` covers multi-part files, which is what the Plex apps send.
+    pub async fn select_streams(
+        &self,
+        part_id: &str,
+        audio_stream_id: Option<&str>,
+        subtitle_stream_id: Option<&str>,
+    ) -> Result<()> {
+        let mut query = vec![("allParts", "1")];
+        query.extend(audio_stream_id.map(|id| ("audioStreamID", id)));
+        query.extend(subtitle_stream_id.map(|id| ("subtitleStreamID", id)));
+        tracing::debug!(part_id, ?query, "select streams");
+
+        self.request(Method::PUT, &format!("/library/parts/{part_id}"))
+            .query(&query)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     pub fn part_url(&self, part_key: &str) -> String {
         format!("{}{}?X-Plex-Token={}", self.base, part_key, self.token)
     }

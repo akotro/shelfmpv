@@ -22,6 +22,8 @@ const TIME_POS: u64 = 1;
 const PAUSE: u64 = 2;
 const DURATION: u64 = 3;
 const PLAYLIST_POS: u64 = 4;
+const AID: u64 = 5;
+const SID: u64 = 6;
 
 /// mpv creates its socket a moment after starting, so the first connects will fail.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,7 +35,26 @@ pub enum Event {
     Pause(bool),
     Duration(f64),
     PlaylistPos(i64),
+    Aid(Track),
+    Sid(Track),
     Seek,
+}
+
+/// A track mpv has settled on, in mpv's own numbering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Track {
+    Off,
+    Number(i64),
+}
+
+impl Track {
+    /// Zero for "no track", which is how Plex spells it too.
+    pub fn number(self) -> i64 {
+        match self {
+            Track::Off => 0,
+            Track::Number(n) => n,
+        }
+    }
 }
 
 pub struct Ipc {
@@ -83,6 +104,8 @@ impl Ipc {
             (PAUSE, "pause"),
             (DURATION, "duration"),
             (PLAYLIST_POS, "playlist-pos"),
+            (AID, "aid"),
+            (SID, "sid"),
         ] {
             self.send(json!(["observe_property", id, name])).await?;
         }
@@ -155,9 +178,21 @@ fn parse(value: &Value) -> Option<Event> {
                 PAUSE => Some(Event::Pause(data.as_bool()?)),
                 DURATION => Some(Event::Duration(data.as_f64()?)),
                 PLAYLIST_POS => Some(Event::PlaylistPos(data.as_i64()?)),
+                AID => Some(Event::Aid(track(data)?)),
+                SID => Some(Event::Sid(track(data)?)),
                 _ => None,
             }
         }
+        _ => None,
+    }
+}
+
+/// mpv spells a disabled track as `false` and one it has not picked yet as `"auto"`.
+/// Only a settled track says anything about what the viewer is watching.
+fn track(data: &Value) -> Option<Track> {
+    match data {
+        Value::Bool(false) => Some(Track::Off),
+        Value::Number(n) => n.as_i64().map(Track::Number),
         _ => None,
     }
 }

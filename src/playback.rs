@@ -72,8 +72,11 @@ impl Reporter {
                 };
                 Some(self.post(state, now))
             }
-            // The session switches items on these; the reporter only ever sees one.
-            mpv::Event::Pause(_) | mpv::Event::PlaylistPos(_) => None,
+            // The session deals with these; none of them move the clock.
+            mpv::Event::Pause(_)
+            | mpv::Event::PlaylistPos(_)
+            | mpv::Event::Aid(_)
+            | mpv::Event::Sid(_) => None,
             mpv::Event::Seek => {
                 let state = if self.paused {
                     State::Paused
@@ -137,6 +140,8 @@ pub struct Entry {
     pub start_ms: i64,
     pub duration_ms: i64,
     pub tracks: Option<Tracks>,
+    /// The file a track choice would be remembered against.
+    pub part_id: Option<String>,
 }
 
 /// The tracks Plex has remembered for an item, in the form mpv wants them: `aid` and
@@ -146,6 +151,17 @@ pub struct Entry {
 pub struct Tracks {
     pub audio: Option<i64>,
     pub subtitle: Subtitle,
+    pub ids: StreamIds,
+}
+
+/// The Plex stream ids of the tracks inside the file, in the order mpv numbers them,
+/// so a track mpv reports can be named back to Plex. Sidecar subtitles are left out:
+/// mpv puts those after the embedded ones, so their numbering depends on what we handed
+/// it rather than on the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamIds {
+    pub audio: Vec<String>,
+    pub subtitle: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +185,10 @@ impl Tracks {
         Some(Self {
             audio: position(&part.stream, AUDIO),
             subtitle: subtitle(server, &part.stream),
+            ids: StreamIds {
+                audio: ids(&part.stream, AUDIO),
+                subtitle: ids(&part.stream, SUBTITLE),
+            },
         })
     }
 
@@ -200,6 +220,18 @@ fn position(streams: &[Stream], kind: i64) -> Option<i64> {
         .filter(|s| s.stream_type == Some(kind))
         .position(|s| s.selected == Some(true))
         .map(|i| i as i64 + 1)
+}
+
+/// Empty when any id is missing, since a gap would shift every position after it and
+/// quietly write the wrong track back.
+fn ids(streams: &[Stream], kind: i64) -> Vec<String> {
+    streams
+        .iter()
+        .filter(|s| s.stream_type == Some(kind))
+        .filter(|s| kind != SUBTITLE || s.key.is_none())
+        .map(|s| s.id.clone())
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 fn subtitle(server: &Server, streams: &[Stream]) -> Subtitle {
@@ -245,12 +277,120 @@ impl Entry {
             tracks: item
                 .best_part()
                 .and_then(|part| Tracks::from_part(server, part)),
+            part_id: item.best_part().and_then(|part| part.id.clone()),
         })
     }
 
     fn start_secs(&self) -> f64 {
         self.start_ms as f64 / 1000.0
     }
+}
+
+/// A track the viewer picked in mpv, in the form Plex wants it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub part_id: String,
+    pub audio_stream_id: Option<String>,
+    pub subtitle_stream_id: Option<String>,
+}
+
+/// Follows the tracks mpv actually has selected, so a change made in the player can be
+/// remembered against the file the way the Plex apps do.
+pub struct Selection {
+    part_id: Option<String>,
+    ids: StreamIds,
+    audio: Slot,
+    subtitle: Slot,
+}
+
+/// One track kind. mpv reports the current value as soon as the property is observed
+/// and again on every new file, so the first report is only ever confirmation: it is
+/// recorded but never written back. That also keeps a disagreement between Plex's
+/// numbering and mpv's from overwriting a choice nobody made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Slot {
+    current: Option<i64>,
+    settled: bool,
+}
+
+impl Slot {
+    fn asked(current: Option<i64>) -> Self {
+        Self {
+            current,
+            settled: false,
+        }
+    }
+
+    fn changed(&mut self, n: i64) -> bool {
+        let settled = std::mem::replace(&mut self.settled, true);
+        settled && self.current.replace(n) != Some(n)
+    }
+}
+
+impl Selection {
+    pub fn new(entry: &Entry) -> Self {
+        let tracks = entry.tracks.as_ref();
+        Self {
+            part_id: entry.part_id.clone(),
+            ids: tracks.map(|t| t.ids.clone()).unwrap_or_default(),
+            audio: Slot::asked(tracks.and_then(|t| t.audio)),
+            subtitle: Slot::asked(tracks.and_then(|t| match t.subtitle {
+                Subtitle::Off => Some(0),
+                Subtitle::Embedded(n) => Some(n),
+                // mpv numbers a sidecar after the embedded tracks, so we cannot say
+                // which number it will land on.
+                Subtitle::External(_) => None,
+            })),
+        }
+    }
+
+    pub fn on_event(&mut self, event: mpv::Event) -> Option<Change> {
+        let (audio, track) = match event {
+            mpv::Event::Aid(track) => (true, track),
+            mpv::Event::Sid(track) => (false, track),
+            _ => return None,
+        };
+
+        let n = track.number();
+        let slot = if audio {
+            &mut self.audio
+        } else {
+            &mut self.subtitle
+        };
+        if !slot.changed(n) {
+            return None;
+        }
+
+        let part_id = self.part_id.clone()?;
+        let ids = if audio { &self.ids.audio } else { &self.ids.subtitle };
+        let Some(stream_id) = stream_id(ids, n) else {
+            tracing::debug!(audio, track = n, "no plex stream matches that mpv track");
+            return None;
+        };
+
+        Some(if audio {
+            Change {
+                part_id,
+                audio_stream_id: Some(stream_id),
+                subtitle_stream_id: None,
+            }
+        } else {
+            Change {
+                part_id,
+                audio_stream_id: None,
+                subtitle_stream_id: Some(stream_id),
+            }
+        })
+    }
+}
+
+fn stream_id(ids: &[String], n: i64) -> Option<String> {
+    if n == 0 {
+        // Plex spells "no track" as stream id zero as well.
+        return Some("0".into());
+    }
+    let index = usize::try_from(n).ok()?.checked_sub(1)?;
+    ids.get(index).cloned()
 }
 
 /// Where an episode sits in its show, so the rest of the season can follow it into
@@ -519,6 +659,7 @@ async fn session(
 
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
     let mut playlist = Playlist::new(entry, season);
+    let mut selection = Selection::new(playlist.current());
     playlist.fill(&server, &mut ipc).await;
     playlist.extend(&server, &mut ipc).await;
     ipc.observe().await?;
@@ -556,12 +697,26 @@ async fn session(
             playlist.extend(&server, &mut ipc).await;
             let current = playlist.current();
             reporter = Reporter::new(current.start_ms, current.duration_ms);
+            selection = Selection::new(current);
             let _ = tx
                 .send(Msg::Playback(Playback::Started {
                     title: current.title.clone(),
                 }))
                 .await;
             continue;
+        }
+
+        if let Some(change) = selection.on_event(event) {
+            let saved = server
+                .select_streams(
+                    &change.part_id,
+                    change.audio_stream_id.as_deref(),
+                    change.subtitle_stream_id.as_deref(),
+                )
+                .await;
+            if let Err(e) = saved {
+                tracing::warn!("could not save the track choice: {e:#}");
+            }
         }
 
         if let Some(report) = reporter.on_event(event, Instant::now()) {
@@ -591,6 +746,175 @@ async fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
+        Tracks {
+            audio,
+            subtitle,
+            ids: StreamIds {
+                audio: vec!["101".into(), "102".into()],
+                subtitle: vec!["201".into(), "202".into()],
+            },
+        }
+    }
+
+    fn playing(tracks: Option<Tracks>) -> Entry {
+        Entry {
+            url: "http://server/part".into(),
+            title: "Andor - s01e01".into(),
+            item: Item::new("1".into(), "/library/metadata/1".into()),
+            start_ms: 0,
+            duration_ms: 1000,
+            tracks,
+            part_id: Some("77".into()),
+        }
+    }
+
+    /// The first report is mpv confirming what it was handed, not the viewer choosing.
+    fn settled(selection: &mut Selection) {
+        assert_eq!(selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))), None);
+        assert_eq!(selection.on_event(mpv::Event::Sid(mpv::Track::Number(2))), None);
+    }
+
+    #[test]
+    fn the_track_mpv_opens_on_is_not_written_back() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::Embedded(2))));
+        let mut selection = Selection::new(&entry);
+
+        settled(&mut selection);
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))),
+            None,
+            "and neither is mpv repeating itself"
+        );
+    }
+
+    #[test]
+    fn changing_the_audio_track_names_its_plex_stream() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::Embedded(2))));
+        let mut selection = Selection::new(&entry);
+        settled(&mut selection);
+
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))),
+            Some(Change {
+                part_id: "77".into(),
+                audio_stream_id: Some("102".into()),
+                subtitle_stream_id: None,
+            }),
+            "one kind at a time: the subtitle is not being changed here"
+        );
+    }
+
+    #[test]
+    fn turning_subtitles_off_is_stream_id_zero() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::Embedded(2))));
+        let mut selection = Selection::new(&entry);
+        settled(&mut selection);
+
+        assert_eq!(
+            selection.on_event(mpv::Event::Sid(mpv::Track::Off)),
+            Some(Change {
+                part_id: "77".into(),
+                audio_stream_id: None,
+                subtitle_stream_id: Some("0".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_track_numbered_past_the_file_is_left_alone() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::Embedded(2))));
+        let mut selection = Selection::new(&entry);
+        settled(&mut selection);
+
+        assert_eq!(
+            selection.on_event(mpv::Event::Sid(mpv::Track::Number(3))),
+            None,
+            "mpv numbers a sidecar after the embedded tracks, and we cannot name it"
+        );
+    }
+
+    #[test]
+    fn an_item_whose_streams_never_loaded_is_left_alone() {
+        let entry = playing(None);
+        let mut selection = Selection::new(&entry);
+
+        assert_eq!(selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))), None);
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))),
+            None,
+            "nothing was asked for, so there is nothing to compare against"
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_back_without_a_part_to_write_it_to() {
+        let mut entry = playing(Some(tracks(Some(1), Subtitle::Embedded(2))));
+        entry.part_id = None;
+        let mut selection = Selection::new(&entry);
+        settled(&mut selection);
+
+        assert_eq!(selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))), None);
+    }
+
+    #[test]
+    fn a_sidecar_subtitle_settles_on_whatever_mpv_picked() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::External("http://s/sub".into()))));
+        let mut selection = Selection::new(&entry);
+
+        // We never said which number the sidecar would land on, so the first report
+        // teaches us rather than counting as a change.
+        assert_eq!(selection.on_event(mpv::Event::Sid(mpv::Track::Number(3))), None);
+        assert_eq!(
+            selection.on_event(mpv::Event::Sid(mpv::Track::Number(1))),
+            Some(Change {
+                part_id: "77".into(),
+                audio_stream_id: None,
+                subtitle_stream_id: Some("201".into()),
+            }),
+            "moving off it onto an embedded track is a real choice"
+        );
+    }
+
+    fn identified(kind: i64, id: Option<&str>, key: Option<&str>) -> Stream {
+        Stream {
+            id: id.map(Into::into),
+            ..stream(kind, false, key)
+        }
+    }
+
+    #[test]
+    fn only_the_tracks_inside_the_file_are_numbered() {
+        let streams = vec![
+            identified(1, Some("1"), None),
+            identified(AUDIO, Some("101"), None),
+            identified(AUDIO, Some("102"), None),
+            identified(SUBTITLE, Some("201"), None),
+            identified(SUBTITLE, Some("900"), Some("/library/streams/900")),
+            identified(SUBTITLE, Some("202"), None),
+        ];
+
+        assert_eq!(ids(&streams, AUDIO), vec!["101", "102"]);
+        assert_eq!(
+            ids(&streams, SUBTITLE),
+            vec!["201", "202"],
+            "the sidecar is not a track in the file"
+        );
+    }
+
+    #[test]
+    fn a_stream_with_no_id_drops_the_whole_numbering() {
+        let streams = vec![
+            identified(AUDIO, Some("101"), None),
+            identified(AUDIO, None, None),
+        ];
+
+        assert!(
+            ids(&streams, AUDIO).is_empty(),
+            "a gap would shift every position after it"
+        );
+    }
 
     use serde_json::json;
     use wiremock::matchers::{method, path};
