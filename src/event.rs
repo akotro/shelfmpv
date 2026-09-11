@@ -1,0 +1,103 @@
+use std::time::Duration;
+
+use ratatui::crossterm::event::{self, Event};
+use tokio::sync::mpsc;
+
+use crate::plex::models::MediaContainer;
+
+const TICK: Duration = Duration::from_millis(250);
+
+/// Everything that can drive a redraw.
+pub enum Msg {
+    Input(Event),
+    Loaded(Box<Load>),
+    Failed(String),
+    Playback(Playback),
+    /// Artwork for a rating key, already decoded so the UI thread only has to encode it
+    /// for the terminal.
+    Poster(String, Box<image::DynamicImage>),
+    Tick,
+}
+
+/// Progress of the mpv session, for the status bar and the watch markers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Playback {
+    Started {
+        title: String,
+    },
+    Progress {
+        position_ms: i64,
+        duration_ms: i64,
+        paused: bool,
+    },
+    /// An episode finished but the player lives on, having moved to the next entry in
+    /// the playlist. Distinct from `Ended` because tearing the player down here would
+    /// drop the handle that keeps mpv alive.
+    Advanced {
+        rating_key: String,
+        position_ms: i64,
+        duration_ms: i64,
+    },
+    Ended {
+        rating_key: String,
+        position_ms: i64,
+        duration_ms: i64,
+    },
+    Failed(String),
+}
+
+/// Where a screen's rows come from. Doubles as the request description.
+#[derive(Debug, Clone)]
+pub enum Source {
+    Home,
+    Section(String),
+    Children(String),
+    Search(String),
+}
+
+// Variant sizes differ a lot, but these are one-shot messages.
+#[allow(clippy::large_enum_variant)]
+pub enum Load {
+    Home {
+        continue_watching: MediaContainer,
+        recent: MediaContainer,
+        sections: MediaContainer,
+    },
+    Screen {
+        title: String,
+        source: Source,
+        container: MediaContainer,
+    },
+    Library {
+        title: String,
+        section: String,
+        hubs: MediaContainer,
+        container: MediaContainer,
+    },
+    Page {
+        container: MediaContainer,
+    },
+}
+
+/// `event::read` blocks, so it gets its own OS thread rather than a runtime worker.
+pub fn spawn_input(tx: mpsc::Sender<Msg>) {
+    std::thread::spawn(move || {
+        while let Ok(ev) = event::read() {
+            if tx.blocking_send(Msg::Input(ev)).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+pub fn spawn_ticks(tx: mpsc::Sender<Msg>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(TICK);
+        loop {
+            interval.tick().await;
+            if tx.send(Msg::Tick).await.is_err() {
+                break;
+            }
+        }
+    });
+}

@@ -1,0 +1,80 @@
+{
+  description = "plexmpv - a Rust TUI for browsing Plex and playing in mpv";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    { nixpkgs, rust-overlay, ... }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              overlays = [ (import rust-overlay) ];
+            }
+          )
+        );
+      toolchainOf = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+    in
+    {
+      packages = forAllSystems (
+        pkgs:
+        let
+          toolchain = toolchainOf pkgs;
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = toolchain;
+            rustc = toolchain;
+          };
+        in
+        rec {
+          default = plexmpv;
+          plexmpv = rustPlatform.buildRustPackage {
+            pname = "plexmpv";
+            version = "0.1.0";
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+
+            # The end-to-end tests drive the binary through a pty and want a writable
+            # home for the config they are given.
+            preCheck = "export HOME=$TMPDIR";
+
+            meta = {
+              description = "A TUI for browsing Plex and playing in mpv";
+              mainProgram = "plexmpv";
+              license = pkgs.lib.licenses.mit;
+              platforms = pkgs.lib.platforms.unix;
+            };
+          };
+        }
+      );
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          # Deliberately no mpv: plexmpv launches whichever mpv is on PATH, and a
+          # pinned one here would shadow the user's own scripts and config.
+          packages = [
+            (toolchainOf pkgs)
+            pkgs.cargo-watch
+            pkgs.pkg-config
+          ];
+        };
+      });
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
+    };
+}

@@ -1,0 +1,1505 @@
+use anyhow::{bail, Result};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::widgets::ListState;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+use crate::event::{Load, Msg, Playback, Source};
+use crate::playback;
+use crate::plex::models::{MediaContainer, Metadata};
+use crate::plex::timeline;
+use crate::plex::{Page, Server};
+use crate::ui::poster::{self, Posters};
+
+const PAGE_SIZE: i64 = 50;
+/// How close to the end of the loaded rows the cursor gets before the next page is
+/// requested.
+const PREFETCH_MARGIN: usize = 10;
+const RECENT_LIMIT: i64 = 12;
+
+// Most rows are items, so boxing the big variant would not buy anything.
+#[allow(clippy::large_enum_variant)]
+pub enum Row {
+    Header(String),
+    Section {
+        key: String,
+        title: String,
+        kind: String,
+    },
+    Item(Metadata),
+}
+
+/// A one-line text prompt. `Filter` narrows the rows already on screen as you type;
+/// `Search` asks the server, and only does anything on Enter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    Filter,
+    Search,
+}
+
+impl PromptKind {
+    pub fn sigil(self) -> &'static str {
+        match self {
+            PromptKind::Filter => "/",
+            PromptKind::Search => "search: ",
+        }
+    }
+}
+
+impl Row {
+    pub fn label(&self) -> String {
+        match self {
+            Row::Header(title) => title.clone(),
+            Row::Section { title, .. } => title.clone(),
+            Row::Item(item) => item.display_title(),
+        }
+    }
+}
+
+pub struct Screen {
+    pub title: String,
+    pub source: Source,
+    pub rows: Vec<Row>,
+    pub state: ListState,
+    pub total: i64,
+    pub loading_more: bool,
+    /// How many items of the paginated tail are loaded. Not the same as `rows.len()`
+    /// once shelves sit above the list, and it is this that drives the next offset.
+    pub paged: usize,
+    pub filter: Option<String>,
+    /// Indices into `rows` that survive the filter, in order. The cursor indexes into
+    /// this, not into `rows`, so everything on screen stays reachable.
+    pub view: Vec<usize>,
+}
+
+impl Screen {
+    fn new(title: String, source: Source, rows: Vec<Row>, total: i64) -> Self {
+        let paged = rows
+            .iter()
+            .filter(|row| matches!(row, Row::Item(_)))
+            .count();
+        let mut screen = Self {
+            title,
+            source,
+            rows,
+            state: ListState::default(),
+            total,
+            loading_more: false,
+            paged,
+            filter: None,
+            view: Vec::new(),
+        };
+        screen.refresh_view();
+        screen.select_first();
+        screen
+    }
+
+    /// Recompute which rows survive the filter. A header earns its place only if one of
+    /// the rows beneath it matched, so filtering never leaves a group heading stranded.
+    fn refresh_view(&mut self) {
+        self.view = match self.filter.as_deref().map(str::to_lowercase) {
+            None => (0..self.rows.len()).collect(),
+            Some(needle) => {
+                let mut view = Vec::new();
+                let mut header = None;
+                for (index, row) in self.rows.iter().enumerate() {
+                    match row {
+                        Row::Header(_) => header = Some(index),
+                        _ => {
+                            if row.label().to_lowercase().contains(&needle) {
+                                view.extend(header.take());
+                                view.push(index);
+                            }
+                        }
+                    }
+                }
+                view
+            }
+        };
+
+        let landed_on_a_real_row = self
+            .selected()
+            .is_some_and(|row| !matches!(row, Row::Header(_)));
+        if !landed_on_a_real_row {
+            self.select_first();
+        }
+    }
+
+    fn set_filter(&mut self, filter: Option<String>) {
+        self.filter = filter.filter(|f| !f.is_empty());
+        self.refresh_view();
+    }
+
+    pub fn selected(&self) -> Option<&Row> {
+        self.rows.get(*self.view.get(self.state.selected()?)?)
+    }
+
+    pub fn visible(&self) -> impl Iterator<Item = &Row> {
+        self.view.iter().map(|&index| &self.rows[index])
+    }
+
+    fn is_header(&self, position: usize) -> bool {
+        self.view
+            .get(position)
+            .is_some_and(|&index| matches!(self.rows[index], Row::Header(_)))
+    }
+
+    fn select_first(&mut self) {
+        self.state
+            .select((0..self.view.len()).find(|&i| !self.is_header(i)));
+    }
+
+    fn select_last(&mut self) {
+        self.state
+            .select((0..self.view.len()).rfind(|&i| !self.is_header(i)));
+    }
+
+    /// Move the cursor by `delta`, skipping over headers and stopping at the ends.
+    fn move_by(&mut self, delta: isize) {
+        let len = self.view.len() as isize;
+        if len == 0 {
+            return;
+        }
+        let mut index = self.state.selected().unwrap_or(0) as isize;
+        loop {
+            let next = index + delta;
+            if next < 0 || next >= len {
+                return;
+            }
+            index = next;
+            if !self.is_header(index as usize) {
+                break;
+            }
+        }
+        self.state.select(Some(index as usize));
+    }
+}
+
+/// What the status bar shows while mpv runs.
+pub struct Playing {
+    pub title: String,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    pub paused: bool,
+}
+
+pub struct App {
+    server: Server,
+    tx: mpsc::Sender<Msg>,
+    player: Option<playback::Handle>,
+    /// Detached work whose side effect is the whole point, so quitting has to wait for
+    /// it. Plain data fetches stay off this set - dropping those on exit is free.
+    writes: JoinSet<()>,
+    pub stack: Vec<Screen>,
+    pub status: Option<String>,
+    pub prompt: Option<Prompt>,
+    pub help: bool,
+    pub playing: Option<Playing>,
+    pub pending: usize,
+    pub tick: usize,
+    pub quit: bool,
+    /// Replaced with `Posters::detect()` once the terminal has been asked what it can
+    /// draw. Disabled until then, so nothing fetches artwork it cannot show.
+    pub posters: Posters,
+}
+
+impl App {
+    pub fn new(server: Server, tx: mpsc::Sender<Msg>) -> Self {
+        Self {
+            server,
+            tx,
+            player: None,
+            writes: JoinSet::new(),
+            stack: Vec::new(),
+            status: None,
+            prompt: None,
+            help: false,
+            playing: None,
+            pending: 0,
+            tick: 0,
+            quit: false,
+            posters: Posters::disabled(),
+        }
+    }
+
+    /// Stop mpv and wait for the final progress ping. Must be awaited before exit.
+    pub async fn shutdown(&mut self) {
+        if let Some(player) = self.player.take() {
+            player.shutdown().await;
+        }
+        while self.writes.join_next().await.is_some() {}
+    }
+
+    pub fn screen(&self) -> Option<&Screen> {
+        self.stack.last()
+    }
+
+    pub fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Tick => self.tick = self.tick.wrapping_add(1),
+            Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
+            Msg::Input(_) => {}
+            Msg::Loaded(load) => {
+                self.pending = self.pending.saturating_sub(1);
+                self.status = None;
+                self.apply(*load);
+            }
+            Msg::Failed(error) => {
+                self.pending = self.pending.saturating_sub(1);
+                self.status = Some(error);
+                if let Some(screen) = self.stack.last_mut() {
+                    screen.loading_more = false;
+                }
+            }
+            Msg::Playback(playback) => self.on_playback(playback),
+            Msg::Poster(key, image) => self.posters.insert(key, *image),
+        }
+        // Every message that can move the cursor lands here, so this is the one place
+        // the poster has to be kept in step with the selection.
+        self.fetch_poster();
+    }
+
+    fn fetch_poster(&mut self) {
+        let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
+            return;
+        };
+        let (Some(key), Some(art)) = (
+            item.rating_key.clone(),
+            item.thumb.clone().or_else(|| item.art.clone()),
+        ) else {
+            return;
+        };
+        if !self.posters.claim(&key) {
+            return;
+        }
+
+        let (server, tx) = (self.server.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let decoded = server
+                .photo(&art, poster::WIDTH, poster::HEIGHT)
+                .await
+                .and_then(|bytes| Ok(image::load_from_memory(&bytes)?));
+            match decoded {
+                Ok(image) => {
+                    let _ = tx.send(Msg::Poster(key, Box::new(image))).await;
+                }
+                // Artwork is decoration; a missing poster is not worth a status line.
+                Err(e) => tracing::warn!(key, "poster: {e:#}"),
+            }
+        });
+    }
+
+    fn on_playback(&mut self, playback: Playback) {
+        match playback {
+            Playback::Started { title } => {
+                self.status = None;
+                self.playing = Some(Playing {
+                    title,
+                    position_ms: 0,
+                    duration_ms: 0,
+                    paused: false,
+                });
+            }
+            Playback::Progress {
+                position_ms,
+                duration_ms,
+                paused,
+            } => {
+                if let Some(playing) = self.playing.as_mut() {
+                    playing.position_ms = position_ms;
+                    playing.duration_ms = duration_ms;
+                    playing.paused = paused;
+                }
+            }
+            Playback::Advanced {
+                rating_key,
+                position_ms,
+                duration_ms,
+            } => self.mark_progress(&rating_key, position_ms, duration_ms),
+            Playback::Ended {
+                rating_key,
+                position_ms,
+                duration_ms,
+            } => {
+                self.playing = None;
+                self.player = None;
+                self.mark_progress(&rating_key, position_ms, duration_ms);
+            }
+            Playback::Failed(error) => {
+                self.playing = None;
+                self.player = None;
+                self.status = Some(error);
+            }
+        }
+    }
+
+    /// Fold the watched position back into the loaded rows, so markers update without
+    /// refetching every screen.
+    fn mark_progress(&mut self, rating_key: &str, position_ms: i64, duration_ms: i64) {
+        let finished = duration_ms > 0 && position_ms * 100 >= duration_ms * 90;
+        self.update_item(rating_key, |item| {
+            if finished {
+                item.view_offset = None;
+                item.view_count = Some(item.view_count.unwrap_or(0) + 1);
+            } else {
+                item.view_offset = Some(position_ms);
+            }
+        });
+    }
+
+    fn toggle_watched(&mut self) {
+        let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
+            return;
+        };
+        let Some(rating_key) = item.rating_key.clone() else {
+            self.status = Some("item has no ratingKey".into());
+            return;
+        };
+        let watched = !item.is_watched();
+        let title = item.display_title();
+
+        self.update_item(&rating_key, |item| {
+            item.view_offset = None;
+            item.view_count = Some(watched as i64);
+            item.viewed_leaf_count = item.leaf_count.map(|total| if watched { total } else { 0 });
+        });
+
+        let server = self.server.clone();
+        let tx = self.tx.clone();
+        self.writes.spawn(async move {
+            if let Err(e) = timeline::scrobble(&server, &rating_key, watched).await {
+                let _ = tx
+                    .send(Msg::Playback(Playback::Failed(format!("{title}: {e:#}"))))
+                    .await;
+            }
+        });
+    }
+
+    /// Apply an edit to every loaded copy of an item; the same item can be on several
+    /// screens at once (home, a library, search results).
+    fn update_item(&mut self, rating_key: &str, edit: impl Fn(&mut Metadata)) {
+        for screen in &mut self.stack {
+            for row in &mut screen.rows {
+                if let Row::Item(item) = row {
+                    if item.rating_key.as_deref() == Some(rating_key) {
+                        edit(item);
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent) {
+        if self.prompt.is_some() {
+            self.on_prompt_key(key);
+            return;
+        }
+
+        // Any key dismisses help, so it never traps someone who opened it by accident.
+        if self.help {
+            self.help = false;
+            return;
+        }
+
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => self.move_by(10),
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.move_by(-10)
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                if let Some(screen) = self.stack.last_mut() {
+                    screen.select_first();
+                }
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                if let Some(screen) = self.stack.last_mut() {
+                    screen.select_last();
+                }
+                self.maybe_load_more();
+            }
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.activate(),
+            KeyCode::Char('w') => self.toggle_watched(),
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => self.back(),
+            KeyCode::Char('/') => self.open_prompt(PromptKind::Filter),
+            KeyCode::Char('f') => self.open_prompt(PromptKind::Search),
+            KeyCode::Char('?') => self.help = true,
+            _ => {}
+        }
+    }
+
+    fn open_prompt(&mut self, kind: PromptKind) {
+        self.prompt = Some(Prompt {
+            kind,
+            text: String::new(),
+        });
+        self.status = None;
+    }
+
+    fn on_prompt_key(&mut self, key: KeyEvent) {
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        let kind = prompt.kind;
+        match key.code {
+            KeyCode::Esc => {
+                self.prompt = None;
+                if kind == PromptKind::Filter {
+                    self.filter_screen(None);
+                }
+            }
+            KeyCode::Backspace => {
+                prompt.text.pop();
+                let text = prompt.text.clone();
+                if kind == PromptKind::Filter {
+                    self.filter_screen(Some(text));
+                }
+            }
+            KeyCode::Char(c) => {
+                prompt.text.push(c);
+                let text = prompt.text.clone();
+                if kind == PromptKind::Filter {
+                    self.filter_screen(Some(text));
+                }
+            }
+            KeyCode::Enter => {
+                let text = prompt.text.trim().to_string();
+                self.prompt = None;
+                // A filter is applied as it is typed, so Enter only closes the prompt
+                // and hands the keyboard back to the list.
+                if kind == PromptKind::Search && !text.is_empty() {
+                    self.open(format!("Search: {text}"), Source::Search(text));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn filter_screen(&mut self, filter: Option<String>) {
+        if let Some(screen) = self.stack.last_mut() {
+            screen.set_filter(filter);
+        }
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        if let Some(screen) = self.stack.last_mut() {
+            screen.move_by(delta);
+        }
+        self.maybe_load_more();
+    }
+
+    fn back(&mut self) {
+        // A filter is a view of this screen, not a screen of its own, so the first
+        // escape lifts it and only the second leaves.
+        if let Some(screen) = self.stack.last_mut() {
+            if screen.filter.is_some() {
+                screen.set_filter(None);
+                return;
+            }
+        }
+        if self.stack.len() > 1 {
+            self.stack.pop();
+            self.status = None;
+        }
+    }
+
+    fn activate(&mut self) {
+        let Some(screen) = self.stack.last() else {
+            return;
+        };
+        match screen.selected() {
+            Some(Row::Section { key, title, .. }) => {
+                let (key, title) = (key.clone(), title.clone());
+                self.open_library(title, key);
+            }
+            Some(Row::Item(item)) => {
+                let Some(rating_key) = item.rating_key.clone() else {
+                    self.status = Some("item has no ratingKey".into());
+                    return;
+                };
+                let title = item.display_title();
+                match item.kind.as_deref() {
+                    Some("show" | "season" | "artist" | "album") => {
+                        self.open(title, Source::Children(rating_key))
+                    }
+                    _ => self.play(),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn play(&mut self) {
+        let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
+            return;
+        };
+        match play_request(&self.server, item) {
+            Err(reason) => self.status = Some(reason),
+            Ok(request) => {
+                self.status = Some(format!("starting {}", request.entry.title));
+                self.stop_player();
+                self.player = Some(playback::play(
+                    self.server.clone(),
+                    request,
+                    self.tx.clone(),
+                ));
+            }
+        }
+    }
+
+    /// Tear down any running mpv without blocking the draw loop. The task still posts
+    /// its `stopped` ping on the way out.
+    fn stop_player(&mut self) {
+        if let Some(player) = self.player.take() {
+            self.writes.spawn(player.shutdown());
+        }
+        self.playing = None;
+    }
+
+    fn maybe_load_more(&mut self) {
+        let Some(screen) = self.stack.last() else {
+            return;
+        };
+        let paginated = matches!(screen.source, Source::Section(_));
+        let near_end = screen.state.selected().unwrap_or(0) + PREFETCH_MARGIN >= screen.view.len();
+        let more_available = (screen.paged as i64) < screen.total;
+
+        if !paginated || screen.loading_more || !near_end || !more_available {
+            return;
+        }
+
+        let Source::Section(id) = screen.source.clone() else {
+            return;
+        };
+        let start = screen.paged as i64;
+
+        self.stack.last_mut().expect("screen exists").loading_more = true;
+        self.spawn(move |server| async move {
+            let page = Page {
+                start,
+                size: PAGE_SIZE,
+            };
+            Ok(Load::Page {
+                container: server.section_items(&id, page).await?,
+            })
+        });
+    }
+
+    pub fn load_home(&mut self) {
+        self.spawn(|server| async move {
+            let (continue_watching, recent, sections) = tokio::try_join!(
+                server.continue_watching(),
+                server.recently_added(Page {
+                    start: 0,
+                    size: RECENT_LIMIT,
+                }),
+                server.sections(),
+            )?;
+            Ok(Load::Home {
+                continue_watching,
+                recent,
+                sections,
+            })
+        });
+    }
+
+    fn open_library(&mut self, title: String, section: String) {
+        self.status = None;
+        self.spawn(move |server| async move {
+            let page = Page {
+                start: 0,
+                size: PAGE_SIZE,
+            };
+            let (hubs, container) = tokio::try_join!(
+                server.section_hubs(&section),
+                server.section_items(&section, page),
+            )?;
+            Ok(Load::Library {
+                title,
+                section,
+                hubs,
+                container,
+            })
+        });
+    }
+
+    fn open(&mut self, title: String, source: Source) {
+        self.status = None;
+        self.spawn(move |server| async move {
+            let container = fetch(&server, &source).await?;
+            Ok(Load::Screen {
+                title,
+                source,
+                container,
+            })
+        });
+    }
+
+    fn spawn<F, Fut>(&mut self, build: F)
+    where
+        F: FnOnce(Server) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Load>> + Send,
+    {
+        self.pending += 1;
+        let server = self.server.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let msg = match build(server).await {
+                Ok(load) => Msg::Loaded(Box::new(load)),
+                Err(e) => Msg::Failed(format!("{e:#}")),
+            };
+            let _ = tx.send(msg).await;
+        });
+    }
+
+    fn apply(&mut self, load: Load) {
+        match load {
+            Load::Home {
+                continue_watching,
+                recent,
+                sections,
+            } => {
+                let mut rows = Vec::new();
+                push_group(&mut rows, "Continue Watching", continue_watching.metadata);
+                push_group(&mut rows, "Recently Added", recent.metadata);
+
+                if !sections.directory.is_empty() {
+                    rows.push(Row::Header("Libraries".into()));
+                    rows.extend(sections.directory.into_iter().filter_map(|dir| {
+                        Some(Row::Section {
+                            key: dir.key?,
+                            title: dir.title.unwrap_or_else(|| "Untitled".into()),
+                            kind: dir.kind.unwrap_or_default(),
+                        })
+                    }));
+                }
+
+                self.stack = vec![Screen::new("plexmpv".into(), Source::Home, rows, 0)];
+            }
+            Load::Screen {
+                title,
+                source,
+                container,
+            } => {
+                let total = container.total();
+                let rows = match &source {
+                    Source::Search(_) => search_rows(container),
+                    _ => container.metadata.into_iter().map(Row::Item).collect(),
+                };
+                self.stack.push(Screen::new(title, source, rows, total));
+            }
+            Load::Library {
+                title,
+                section,
+                hubs,
+                container,
+            } => {
+                let mut rows = Vec::new();
+                for hub in hubs.hub {
+                    let Some(hub_title) = hub.title else { continue };
+                    push_group(&mut rows, &hub_title, hub.metadata);
+                }
+
+                let total = container.total();
+                let paged = container.metadata.len();
+                push_group(&mut rows, &format!("All {title}"), container.metadata);
+
+                let mut screen = Screen::new(title, Source::Section(section), rows, total);
+                screen.paged = paged;
+                self.stack.push(screen);
+            }
+            Load::Page { container } => {
+                if let Some(screen) = self.stack.last_mut() {
+                    screen.paged += container.metadata.len();
+                    screen
+                        .rows
+                        .extend(container.metadata.into_iter().map(Row::Item));
+                    screen.loading_more = false;
+                    screen.refresh_view();
+                }
+            }
+        }
+    }
+}
+
+/// Everything mpv and the timeline endpoint need for one item, or why it cannot be
+/// played. Kept separate from spawning so the decision is testable on its own.
+fn play_request(server: &Server, item: &Metadata) -> Result<playback::Request, String> {
+    Ok(playback::Request {
+        entry: playback::Entry::from_metadata(server, item)?,
+        season: season_of(item),
+    })
+}
+
+/// Only episodes get a playlist; a film has nothing to step to.
+fn season_of(item: &Metadata) -> Option<playback::Season> {
+    if item.kind.as_deref() != Some("episode") {
+        return None;
+    }
+    Some(playback::Season {
+        rating_key: item.parent_rating_key.clone()?,
+        show: item.grandparent_rating_key.clone(),
+        index: item.parent_index,
+    })
+}
+
+async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
+    match source {
+        Source::Section(id) => {
+            server
+                .section_items(
+                    id,
+                    Page {
+                        start: 0,
+                        size: PAGE_SIZE,
+                    },
+                )
+                .await
+        }
+        Source::Children(rating_key) => server.children(rating_key).await,
+        Source::Search(query) => server.search(query).await,
+        Source::Home => bail!("home is not fetched through this path"),
+    }
+}
+
+fn push_group(rows: &mut Vec<Row>, title: &str, items: Vec<Metadata>) {
+    if items.is_empty() {
+        return;
+    }
+    rows.push(Row::Header(title.into()));
+    rows.extend(items.into_iter().map(Row::Item));
+}
+
+fn search_rows(container: MediaContainer) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for hub in container.hub {
+        let title = hub.title.unwrap_or_else(|| "Results".into());
+        push_group(&mut rows, &title, hub.metadata);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plex::models::Envelope;
+    use crate::plex::Http;
+    use ratatui::crossterm::event::{Event, KeyEvent};
+
+    fn container(json: &str) -> MediaContainer {
+        serde_json::from_str::<Envelope>(json)
+            .expect("fixture should parse")
+            .media_container
+    }
+
+    fn test_app() -> (App, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel(16);
+        let server = Server::new(
+            Http::new("test-client").expect("client builds"),
+            "http://server:32400".into(),
+            "token".into(),
+        );
+        (App::new(server, tx), rx)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle(Msg::Input(Event::Key(KeyEvent::new(
+            code,
+            KeyModifiers::NONE,
+        ))));
+    }
+
+    fn home_load() -> Load {
+        Load::Home {
+            continue_watching: container(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Half Watched","year":2001,"ratingKey":"55",
+                     "duration":1000,"viewOffset":500}
+                ]}}"#,
+            ),
+            recent: container(r#"{"MediaContainer":{}}"#),
+            sections: container(
+                r#"{"MediaContainer":{"Directory":[
+                    {"key":"1","title":"Movies","type":"movie"},
+                    {"key":"2","title":"TV Shows","type":"show"}
+                ]}}"#,
+            ),
+        }
+    }
+
+    fn labels(app: &App) -> Vec<String> {
+        app.screen()
+            .expect("a screen is loaded")
+            .visible()
+            .map(|row| match row {
+                Row::Header(title) => format!("# {title}"),
+                Row::Section { title, .. } => format!("[{title}]"),
+                Row::Item(item) => item.display_title(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn home_leads_with_continue_watching_and_skips_empty_groups() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        assert_eq!(
+            labels(&app),
+            [
+                "# Continue Watching",
+                "Half Watched (2001)",
+                "# Libraries",
+                "[Movies]",
+                "[TV Shows]",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cursor_starts_on_the_first_real_row_not_a_header() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(1));
+    }
+
+    #[test]
+    fn moving_down_steps_over_headers() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(3));
+    }
+
+    #[test]
+    fn the_cursor_stops_at_the_ends_instead_of_wrapping() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        // Row 0 is a header, so moving up from row 1 has nowhere to land.
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(1));
+
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(4));
+    }
+
+    #[test]
+    fn first_and_last_jumps_land_on_real_rows() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(4));
+
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(1));
+    }
+
+    #[test]
+    fn search_results_are_grouped_by_hub_and_empty_hubs_vanish() {
+        let rows = search_rows(container(
+            r#"{"MediaContainer":{"Hub":[
+                {"title":"Movies","Metadata":[]},
+                {"title":"Shows","Metadata":[{"type":"show","title":"The Bear"}]},
+                {"Metadata":[{"type":"movie","title":"Bear Island","year":1979}]}
+            ]}}"#,
+        ));
+
+        let rendered: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Header(title) => format!("# {title}"),
+                Row::Item(item) => item.display_title(),
+                Row::Section { title, .. } => title.clone(),
+            })
+            .collect();
+
+        assert_eq!(
+            rendered,
+            ["# Shows", "The Bear", "# Results", "Bear Island (1979)",]
+        );
+    }
+
+    #[tokio::test]
+    async fn drilling_into_a_show_pushes_a_screen_and_going_back_pops_it() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "The Bear".into(),
+            source: Source::Children("10713".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":2,"Metadata":[
+                    {"type":"season","title":"Season 1","ratingKey":"1"},
+                    {"type":"season","title":"Season 2","ratingKey":"2"}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(app.stack.len(), 2);
+        assert_eq!(labels(&app), ["Season 1", "Season 2"]);
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.stack.len(), 1);
+        assert_eq!(app.screen().unwrap().title, "plexmpv");
+    }
+
+    #[test]
+    fn back_at_the_root_is_a_no_op() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.stack.len(), 1);
+        assert!(!app.quit);
+    }
+
+    #[tokio::test]
+    async fn opening_a_library_issues_a_request() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.pending, 1);
+    }
+
+    /// An item with a real file attached, as a library would return it.
+    fn playable() -> Metadata {
+        let mut container = container(
+            r#"{"MediaContainer":{"Metadata":[{
+                "type":"movie","title":"Stalker","year":1979,
+                "ratingKey":"901","key":"/library/metadata/901",
+                "duration":9660000,"viewOffset":120000,
+                "Media":[
+                    {"height":480,"Part":[{"key":"/library/parts/1/file.mkv"}]},
+                    {"height":1080,"Part":[{"key":"/library/parts/2/file.mkv"}]}
+                ]}]}}"#,
+        );
+        container.metadata.remove(0)
+    }
+
+    fn test_server() -> Server {
+        Server::new(
+            Http::new("test-client").expect("client builds"),
+            "http://server:32400".into(),
+            "token".into(),
+        )
+    }
+
+    #[test]
+    fn a_play_request_carries_the_direct_play_url_and_the_saved_offset() {
+        let entry = play_request(&test_server(), &playable())
+            .expect("playable")
+            .entry;
+
+        assert_eq!(
+            entry.url, "http://server:32400/library/parts/2/file.mkv?X-Plex-Token=token",
+            "the highest-resolution media should be chosen"
+        );
+        assert_eq!(entry.title, "Stalker (1979)");
+        assert_eq!(
+            entry.start_ms, 120_000,
+            "playback should resume, not restart"
+        );
+        assert_eq!(entry.duration_ms, 9_660_000);
+        assert_eq!(entry.item.rating_key, "901");
+        assert_eq!(entry.item.key, "/library/metadata/901");
+    }
+
+    #[test]
+    fn an_unwatched_item_starts_from_the_beginning() {
+        let mut item = playable();
+        item.view_offset = None;
+
+        let request = play_request(&test_server(), &item).expect("playable");
+        assert_eq!(request.entry.start_ms, 0);
+    }
+
+    #[test]
+    fn only_an_episode_brings_its_season_along_as_a_playlist() {
+        let film = play_request(&test_server(), &playable()).expect("playable");
+        assert_eq!(film.season, None, "a film has nothing to step to");
+
+        let mut episode = playable();
+        episode.kind = Some("episode".into());
+        episode.parent_rating_key = Some("300".into());
+        episode.grandparent_rating_key = Some("10135".into());
+        episode.parent_index = Some(2);
+
+        let request = play_request(&test_server(), &episode).expect("playable");
+        assert_eq!(
+            request.season,
+            Some(playback::Season {
+                rating_key: "300".into(),
+                show: Some("10135".into()),
+                index: Some(2),
+            })
+        );
+    }
+
+    #[test]
+    fn an_episode_with_no_season_still_plays_on_its_own() {
+        let mut episode = playable();
+        episode.kind = Some("episode".into());
+        episode.parent_rating_key = None;
+
+        let request = play_request(&test_server(), &episode).expect("playable");
+        assert_eq!(request.season, None);
+    }
+
+    #[test]
+    fn an_item_with_no_file_explains_itself_rather_than_starting_mpv() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.pending, 0);
+        assert!(app.playing.is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("no playable file for Half Watched (2001)")
+        );
+    }
+
+    #[test]
+    fn playback_progress_drives_the_status_bar() {
+        let (mut app, _rx) = test_app();
+
+        app.handle(Msg::Playback(Playback::Started {
+            title: "Stalker (1979)".into(),
+        }));
+        assert!(app.playing.is_some());
+
+        app.handle(Msg::Playback(Playback::Progress {
+            position_ms: 61_000,
+            duration_ms: 9_660_000,
+            paused: true,
+        }));
+
+        let playing = app.playing.as_ref().expect("still playing");
+        assert_eq!(playing.title, "Stalker (1979)");
+        assert_eq!(playing.position_ms, 61_000);
+        assert!(playing.paused);
+    }
+
+    #[test]
+    fn moving_to_the_next_episode_records_the_last_one_without_stopping_the_player() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        app.handle(Msg::Playback(Playback::Started {
+            title: "Andor - s01e01".into(),
+        }));
+
+        app.handle(Msg::Playback(Playback::Advanced {
+            rating_key: "55".into(),
+            position_ms: 950,
+            duration_ms: 1000,
+        }));
+
+        // Clearing `playing` here would drop the handle that keeps mpv alive, so
+        // pressing `>` would kill the player instead of stepping an episode.
+        assert!(
+            app.playing.is_some(),
+            "the player is still running, on the next episode"
+        );
+
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the movie should still be selected");
+        };
+        assert!(
+            item.is_watched(),
+            "the episode we left still counts as seen"
+        );
+    }
+
+    #[test]
+    fn progress_updates_are_ignored_once_playback_has_ended() {
+        let (mut app, _rx) = test_app();
+
+        app.handle(Msg::Playback(Playback::Ended {
+            rating_key: "55".into(),
+            position_ms: 1,
+            duration_ms: 2,
+        }));
+        app.handle(Msg::Playback(Playback::Progress {
+            position_ms: 61_000,
+            duration_ms: 9_660_000,
+            paused: false,
+        }));
+
+        assert!(app.playing.is_none());
+    }
+
+    #[test]
+    fn finishing_an_item_marks_it_watched_in_the_loaded_rows() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        app.handle(Msg::Playback(Playback::Ended {
+            rating_key: "55".into(),
+            position_ms: 950,
+            duration_ms: 1000,
+        }));
+
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the movie should still be selected");
+        };
+        assert!(item.is_watched());
+        assert_eq!(
+            item.view_offset, None,
+            "a finished item has no resume point"
+        );
+    }
+
+    #[test]
+    fn stopping_partway_records_the_resume_point() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        app.handle(Msg::Playback(Playback::Ended {
+            rating_key: "55".into(),
+            position_ms: 300,
+            duration_ms: 1000,
+        }));
+
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the movie should still be selected");
+        };
+        assert!(!item.is_watched());
+        assert_eq!(item.view_offset, Some(300));
+    }
+
+    #[test]
+    fn a_playback_failure_surfaces_in_the_status_bar() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Playback(Playback::Started {
+            title: "Stalker".into(),
+        }));
+
+        app.handle(Msg::Playback(Playback::Failed(
+            "could not start mpv".into(),
+        )));
+
+        assert!(app.playing.is_none());
+        assert_eq!(app.status.as_deref(), Some("could not start mpv"));
+    }
+
+    #[tokio::test]
+    async fn w_toggles_watched_state_immediately() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('w'));
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the movie should be selected");
+        };
+        assert!(item.is_watched(), "a half-watched movie toggles to watched");
+        assert_eq!(item.view_offset, None);
+
+        press(&mut app, KeyCode::Char('w'));
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the movie should be selected");
+        };
+        assert!(!item.is_watched(), "and back again");
+    }
+
+    #[test]
+    fn an_item_without_a_rating_key_cannot_be_opened() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Broken".into(),
+            source: Source::Children("1".into()),
+            container: container(
+                r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"X"}]}}"#,
+            ),
+        })));
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.status.as_deref(), Some("item has no ratingKey"));
+    }
+
+    fn typed(app: &App) -> Option<&str> {
+        app.prompt.as_ref().map(|p| p.text.as_str())
+    }
+
+    fn type_in(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn the_search_prompt_edits_and_cancels() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('f'));
+        assert_eq!(typed(&app), Some(""));
+
+        type_in(&mut app, "bearz");
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(typed(&app), Some("bear"));
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(typed(&app), None);
+    }
+
+    #[test]
+    fn keys_typed_into_the_search_prompt_do_not_reach_the_list() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        let before = app.screen().unwrap().state.selected();
+
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('q'));
+
+        assert_eq!(typed(&app), Some("jq"));
+        assert!(!app.quit);
+        assert_eq!(app.screen().unwrap().state.selected(), before);
+    }
+
+    #[test]
+    fn an_empty_search_does_not_open_a_screen() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(typed(&app), None);
+        assert_eq!(app.pending, 0);
+        assert_eq!(app.stack.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn filtering_narrows_the_rows_as_you_type_without_asking_the_server() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "ali");
+
+        assert_eq!(
+            labels(&app),
+            ["# Recently Added", "Alien (1979)", "Aliens (1986)"],
+            "the unmatched group and its header should both go"
+        );
+        assert_eq!(app.pending, 0, "filtering is purely local");
+    }
+
+    #[tokio::test]
+    async fn a_filter_keeps_the_cursor_on_a_real_row() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "rublev");
+
+        // Only one item survives, under its header, so the cursor has to move to it.
+        assert_eq!(labels(&app), ["# All Movies", "Andrei Rublev (1966)"]);
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the surviving item should be selected");
+        };
+        assert_eq!(item.title.as_deref(), Some("Andrei Rublev"));
+    }
+
+    #[tokio::test]
+    async fn enter_keeps_the_filter_but_escape_lifts_it_before_leaving() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "ali");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(typed(&app), None, "enter closes the prompt");
+        assert_eq!(app.screen().unwrap().filter.as_deref(), Some("ali"));
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.screen().unwrap().filter, None);
+        assert_eq!(app.stack.len(), 2, "the first escape only lifts the filter");
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.stack.len(), 1, "the second one leaves");
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_filter_prompt_restores_every_row() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        let all = labels(&app);
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "ali");
+        press(&mut app, KeyCode::Esc);
+
+        assert_eq!(typed(&app), None);
+        assert_eq!(labels(&app), all);
+    }
+
+    #[test]
+    fn help_opens_on_question_mark_and_any_key_dismisses_it() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.help);
+
+        // The dismissing key is swallowed rather than acted on.
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.help);
+        assert!(!app.quit);
+    }
+
+    #[test]
+    fn quitting_sets_the_flag() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn a_failed_request_surfaces_as_status_and_clears_the_spinner() {
+        let (mut app, _rx) = test_app();
+        app.pending = 1;
+        app.handle(Msg::Failed("boom".into()));
+
+        assert_eq!(app.pending, 0);
+        assert_eq!(app.status.as_deref(), Some("boom"));
+    }
+
+    #[tokio::test]
+    async fn paging_appends_to_the_current_screen_and_stops_at_the_total() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Movies".into(),
+            source: Source::Section("1".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":2,"Metadata":[
+                    {"type":"movie","title":"First","year":2000}
+                ]}}"#,
+            ),
+        })));
+
+        // Sitting on the last loaded row should have asked for more.
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.pending, 1);
+        assert!(app.screen().unwrap().loading_more);
+
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            container: container(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Second","year":2001}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(labels(&app), ["First (2000)", "Second (2001)"]);
+        assert!(!app.screen().unwrap().loading_more);
+
+        // Everything is loaded now, so further movement must not refetch.
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.pending, 0);
+    }
+
+    fn library_load() -> Load {
+        Load::Library {
+            title: "Movies".into(),
+            section: "1".into(),
+            hubs: container(
+                r#"{"MediaContainer":{"Hub":[
+                    {"title":"Recently Added","Metadata":[
+                        {"type":"movie","title":"Alien","year":1979,"ratingKey":"1"},
+                        {"type":"movie","title":"Aliens","year":1986,"ratingKey":"2"}
+                    ]},
+                    {"title":"Nothing Here","Metadata":[]}
+                ]}}"#,
+            ),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":3,"Metadata":[
+                    {"type":"movie","title":"Andrei Rublev","year":1966,"ratingKey":"3"}
+                ]}}"#,
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_library_puts_the_servers_shelves_above_the_full_list() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        assert_eq!(
+            labels(&app),
+            [
+                "# Recently Added",
+                "Alien (1979)",
+                "Aliens (1986)",
+                "# All Movies",
+                "Andrei Rublev (1966)",
+            ],
+            "empty shelves should be dropped entirely"
+        );
+    }
+
+    #[tokio::test]
+    async fn shelf_items_do_not_count_towards_the_paging_offset() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        // Five rows are on screen but only one belongs to the paginated tail, so the
+        // next page starts at 1. Counting rows instead would skip past the real items.
+        assert_eq!(app.screen().unwrap().paged, 1);
+
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.pending, 1, "the tail is short of the total, so fetch");
+
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            container: container(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
+                    {"type":"movie","title":"Stalker","year":1979,"ratingKey":"5"}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(app.screen().unwrap().paged, 3);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.pending, 0, "the whole library is loaded now");
+    }
+
+    #[tokio::test]
+    async fn unpaginated_screens_never_request_more() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "The Bear".into(),
+            source: Source::Children("10713".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":99,"Metadata":[
+                    {"type":"season","title":"Season 1"}
+                ]}}"#,
+            ),
+        })));
+
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.pending, 0);
+    }
+}

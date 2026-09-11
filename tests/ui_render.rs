@@ -1,0 +1,465 @@
+//! Rendering tests: drive the real widgets into an in-memory terminal and read back
+//! what the user would actually see.
+
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use tokio::sync::mpsc;
+
+use plexmpv::event::{Load, Msg, Playback, Source};
+use plexmpv::plex::models::{Envelope, MediaContainer};
+use plexmpv::plex::{Http, Server};
+use plexmpv::image::{DynamicImage, Rgb, RgbImage};
+use plexmpv::ui::app::{App, Prompt, PromptKind};
+use plexmpv::ui::draw;
+use plexmpv::ui::poster::Posters;
+
+fn container(json: &str) -> MediaContainer {
+    serde_json::from_str::<Envelope>(json)
+        .expect("fixture should parse")
+        .media_container
+}
+
+fn empty() -> MediaContainer {
+    container(r#"{"MediaContainer":{}}"#)
+}
+
+fn test_app() -> (App, mpsc::Receiver<Msg>) {
+    let (tx, rx) = mpsc::channel(16);
+    let server = Server::new(
+        Http::new("test-client").expect("client builds"),
+        "http://server:32400".into(),
+        "token".into(),
+    );
+    (App::new(server, tx), rx)
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let mut terminal =
+        Terminal::new(TestBackend::new(width, height)).expect("test terminal builds");
+    terminal
+        .draw(|frame| draw::draw(frame, app))
+        .expect("draw succeeds");
+
+    let buffer = terminal.backend().buffer().clone();
+    let area = *buffer.area();
+    (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Just the right-hand pane, at a width where nothing wraps.
+fn detail_pane(app: &mut App) -> String {
+    render(app, 160, 14)
+        .iter()
+        .map(|line| line.chars().skip(96).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A vertical gradient. Half blocks collapse a cell whose two halves match into a
+/// coloured space, so the picture has to vary down the rows for the paint to show up as
+/// block characters.
+fn swatch() -> DynamicImage {
+    DynamicImage::ImageRgb8(RgbImage::from_fn(40, 60, |_, y| {
+        Rgb([200, (y * 4) as u8, 40])
+    }))
+}
+
+fn press(app: &mut App, code: KeyCode) {
+    app.handle(Msg::Input(Event::Key(KeyEvent::new(
+        code,
+        KeyModifiers::NONE,
+    ))));
+}
+
+fn home_load() -> Load {
+    Load::Home {
+        continue_watching: container(
+            r#"{"MediaContainer":{"Metadata":[
+                {"type":"episode","title":"Junk Jungle","ratingKey":"1",
+                 "grandparentTitle":"Ghost in the Shell","parentIndex":1,"index":3,
+                 "duration":1000,"viewOffset":800,
+                 "summary":"Kusanagi and Togusa take their suspect into custody.",
+                 "Media":[{"width":1920,"height":1080,"videoCodec":"h264","audioCodec":"eac3"}]}
+            ]}}"#,
+        ),
+        recent: container(
+            r#"{"MediaContainer":{"Metadata":[
+                {"type":"movie","title":"The Last Duel","year":2021,"ratingKey":"2"}
+            ]}}"#,
+        ),
+        sections: container(
+            r#"{"MediaContainer":{"Directory":[
+                {"key":"1","title":"Movies","type":"movie"},
+                {"key":"2","title":"TV Shows","type":"show"}
+            ]}}"#,
+        ),
+    }
+}
+
+#[test]
+fn the_home_screen_leads_with_continue_watching() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let screen = render(&mut app, 100, 12);
+
+    assert!(screen[0].contains("plexmpv"), "{:?}", screen[0]);
+    assert!(screen[1].contains("CONTINUE WATCHING"), "{:?}", screen[1]);
+    assert!(
+        screen[2].contains("80% Ghost in the Shell - s01e03 - Junk Jungle"),
+        "{:?}",
+        screen[2]
+    );
+    assert!(screen[3].contains("RECENTLY ADDED"), "{:?}", screen[3]);
+    assert!(
+        screen[4].contains("The Last Duel (2021)"),
+        "{:?}",
+        screen[4]
+    );
+    assert!(screen[5].contains("LIBRARIES"), "{:?}", screen[5]);
+    assert!(screen[6].contains("Movies  (movie)"), "{:?}", screen[6]);
+}
+
+#[test]
+fn the_detail_pane_describes_the_selected_item() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let detail = detail_pane(&mut app);
+
+    assert!(detail.contains("Ghost in the Shell \u{b7} S01E03"), "{detail}");
+    assert!(detail.contains("Junk Jungle"), "{detail}");
+    assert!(detail.contains("episode"), "{detail}");
+    assert!(
+        detail.contains("\u{2501}"),
+        "a part-watched item gets a progress bar: {detail}"
+    );
+    assert!(
+        detail.contains("Kusanagi and Togusa take their suspect into custody."),
+        "{detail}"
+    );
+    assert!(detail.contains("1920x1080  h264  eac3"), "{detail}");
+}
+
+#[test]
+fn the_detail_pane_is_blank_for_a_library_row() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    assert!(detail_pane(&mut app).contains("Junk Jungle"));
+
+    // The last row is a library, which has nothing to describe.
+    press(&mut app, KeyCode::Char('G'));
+    assert!(!detail_pane(&mut app).contains("Junk"));
+}
+
+#[test]
+fn the_breadcrumb_tracks_the_navigation_stack() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "TV Shows".into(),
+        source: Source::Section("2".into()),
+        container: empty(),
+    })));
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "Andor".into(),
+        source: Source::Children("10135".into()),
+        container: container(
+            r#"{"MediaContainer":{"Metadata":[{"type":"season","title":"Season 1"}]}}"#,
+        ),
+    })));
+
+    let screen = render(&mut app, 100, 8);
+    assert!(
+        screen[0].contains("plexmpv › TV Shows › Andor"),
+        "{:?}",
+        screen[0]
+    );
+}
+
+#[test]
+fn watch_state_markers_distinguish_seen_partial_and_unseen() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "Andor".into(),
+        source: Source::Children("10135".into()),
+        container: container(
+            r#"{"MediaContainer":{"Metadata":[
+                {"type":"episode","title":"Seen","viewCount":1,"index":1,"parentIndex":1,
+                 "grandparentTitle":"Andor"},
+                {"type":"episode","title":"Partial","duration":1000,"viewOffset":250,
+                 "index":2,"parentIndex":1,"grandparentTitle":"Andor"},
+                {"type":"episode","title":"Fresh","index":3,"parentIndex":1,
+                 "grandparentTitle":"Andor"}
+            ]}}"#,
+        ),
+    })));
+
+    let screen = render(&mut app, 100, 8);
+    assert!(
+        screen[1].contains("✓ Andor - s01e01 - Seen"),
+        "{:?}",
+        screen[1]
+    );
+    assert!(
+        screen[2].contains("25% Andor - s01e02 - Partial"),
+        "{:?}",
+        screen[2]
+    );
+    assert!(
+        screen[3].contains("• Andor - s01e03 - Fresh"),
+        "{:?}",
+        screen[3]
+    );
+}
+
+#[test]
+fn the_status_bar_shows_hints_when_idle() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let screen = render(&mut app, 100, 8);
+    assert_eq!(
+        screen[7],
+        " j/k move  enter play  esc back  / filter  f search  ? keys  q quit"
+    );
+}
+
+#[test]
+fn the_status_bar_shows_the_position_while_mpv_plays() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+    app.handle(Msg::Playback(Playback::Started {
+        title: "Stalker (1979)".into(),
+    }));
+    app.handle(Msg::Playback(Playback::Progress {
+        position_ms: 3_723_000,
+        duration_ms: 9_660_000,
+        paused: false,
+    }));
+
+    let screen = render(&mut app, 100, 8);
+    let (transport, bar) = (screen[6].clone(), screen[7].clone());
+
+    assert!(transport.starts_with(" \u{25b6} Stalker (1979)"), "{transport:?}");
+    assert!(transport.contains("1:02:03 / 2:41:00"), "{transport:?}");
+    assert!(
+        bar.starts_with(" \u{2501}"),
+        "the bar fills from the left: {bar:?}"
+    );
+    assert!(
+        bar.contains("\u{2500}"),
+        "and is not full at a third of the way in: {bar:?}"
+    );
+}
+
+#[test]
+fn a_paused_player_looks_different_from_a_playing_one() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+    app.handle(Msg::Playback(Playback::Started {
+        title: "Stalker".into(),
+    }));
+    app.handle(Msg::Playback(Playback::Progress {
+        position_ms: 65_000,
+        duration_ms: 600_000,
+        paused: true,
+    }));
+
+    let status = render(&mut app, 100, 8)[6].clone();
+    assert!(status.starts_with(" \u{23f8} Stalker"), "{status:?}");
+    assert!(
+        status.contains("1:05 / 10:00"),
+        "short items should not show an hours field: {status:?}"
+    );
+}
+
+#[test]
+fn an_error_takes_the_status_bar_back_from_the_player() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+    app.handle(Msg::Playback(Playback::Started {
+        title: "Stalker".into(),
+    }));
+    app.handle(Msg::Failed("server went away".into()));
+
+    let status = render(&mut app, 100, 8)[7].clone();
+    assert!(status.contains("server went away"), "{status:?}");
+}
+
+#[test]
+fn the_header_spins_while_a_request_is_in_flight() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let idle = render(&mut app, 100, 8)[0].clone();
+
+    app.pending = 1;
+    let first = render(&mut app, 100, 8)[0].clone();
+    assert_ne!(idle, first, "nothing should spin while nothing is loading");
+
+    app.tick += 1;
+    let second = render(&mut app, 100, 8)[0].clone();
+    assert_ne!(first, second, "the spinner should advance with ticks");
+}
+
+#[test]
+fn the_status_bar_distinguishes_the_two_prompts_while_typing() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    app.prompt = Some(Prompt {
+        kind: PromptKind::Filter,
+        text: "bear".into(),
+    });
+    assert!(render(&mut app, 100, 8)[7].starts_with(" /bear"));
+
+    app.prompt = Some(Prompt {
+        kind: PromptKind::Search,
+        text: "bear".into(),
+    });
+    assert!(render(&mut app, 100, 8)[7].starts_with(" search: bear"));
+}
+
+#[test]
+fn the_help_popup_covers_the_list_and_lists_the_keys() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let before = render(&mut app, 100, 24);
+    assert!(before.iter().any(|l| l.contains("Kusanagi and Togusa")));
+
+    app.help = true;
+    let screen = render(&mut app, 100, 24).join("\n");
+
+    assert!(screen.contains(" keys "), "{screen}");
+    assert!(screen.contains("filter the rows on screen"), "{screen}");
+    assert!(
+        screen.contains("previous / next episode (in mpv)"),
+        "the popup is wide enough for its longest line: {screen}"
+    );
+    assert!(screen.contains("search the whole library"), "{screen}");
+    assert!(
+        !screen.contains("Kusanagi and Togusa"),
+        "the popup should paint over what is under it, not blend with it: {screen}"
+    );
+}
+
+#[test]
+fn an_error_replaces_the_hints() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+    app.pending = 1;
+    app.handle(Msg::Failed("could not reach server 'poemu'".into()));
+
+    assert_eq!(
+        render(&mut app, 100, 8)[7],
+        " could not reach server 'poemu'"
+    );
+}
+
+#[test]
+fn nothing_loaded_yet_renders_a_loading_frame_rather_than_panicking() {
+    let (mut app, _rx) = test_app();
+
+    let screen = render(&mut app, 60, 6).join("\n");
+    assert!(screen.contains("loading"), "{screen}");
+}
+
+#[tokio::test]
+async fn artwork_gets_a_slot_of_its_own_above_the_text() {
+    let (mut app, _rx) = test_app();
+    app.posters = Posters::halfblocks();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let detail = detail_pane(&mut app);
+    let heading = detail
+        .lines()
+        .position(|line| line.contains("Junk Jungle"))
+        .expect("the heading should be somewhere in the pane");
+
+    assert!(
+        heading > 1,
+        "the text should start below the reserved artwork, not at the top: {detail}"
+    );
+}
+
+#[tokio::test]
+async fn a_poster_fills_its_slot_once_it_arrives() {
+    let (mut app, _rx) = test_app();
+    app.posters = Posters::halfblocks();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let waiting = detail_pane(&mut app);
+    app.handle(Msg::Poster("1".into(), Box::new(swatch())));
+    let arrived = detail_pane(&mut app);
+
+    assert_ne!(
+        waiting, arrived,
+        "the slot should stay blank until the picture lands, then paint: {arrived}"
+    );
+}
+
+#[tokio::test]
+async fn no_artwork_slot_is_reserved_when_the_terminal_cannot_draw_one() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let detail = detail_pane(&mut app);
+    let heading = detail
+        .lines()
+        .position(|line| line.contains("Junk Jungle"))
+        .expect("the heading should be somewhere in the pane");
+
+    assert_eq!(heading, 2, "the text should start at the top of the pane: {detail}");
+}
+
+#[test]
+fn an_empty_library_renders_an_empty_list_without_panicking() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "Empty".into(),
+        source: Source::Section("9".into()),
+        container: empty(),
+    })));
+
+    let screen = render(&mut app, 60, 6);
+    assert!(screen[0].contains("Empty"), "{:?}", screen[0]);
+}
+
+#[test]
+fn a_narrow_terminal_still_renders() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(home_load())));
+
+    let screen = render(&mut app, 20, 5);
+    assert_eq!(screen.len(), 5);
+}
+
+#[test]
+fn long_titles_are_clipped_rather_than_wrapping_the_list() {
+    let (mut app, _rx) = test_app();
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "Movies".into(),
+        source: Source::Section("1".into()),
+        container: container(
+            r#"{"MediaContainer":{"Metadata":[
+                {"type":"movie","title":"A Very Long Title That Exceeds The Pane","year":2001},
+                {"type":"movie","title":"Second","year":2002}
+            ]}}"#,
+        ),
+    })));
+
+    let screen = render(&mut app, 40, 6);
+    // The second row must still be the second movie, not a wrapped remainder.
+    assert!(screen[2].contains("Second (2002)"), "{:?}", screen[2]);
+}

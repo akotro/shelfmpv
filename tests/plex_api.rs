@@ -1,0 +1,454 @@
+//! Integration tests for the Plex HTTP layer, against a stub server.
+
+use plexmpv::plex::client::{Connection, Resource};
+use plexmpv::plex::{auth, Http, Page};
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn http(server: &MockServer) -> Http {
+    Http::new("test-client")
+        .expect("client builds")
+        .with_plex_tv(server.uri())
+}
+
+fn connection(uri: &str, local: bool) -> Connection {
+    Connection {
+        uri: uri.into(),
+        protocol: "http".into(),
+        local,
+        relay: false,
+        ipv6: false,
+    }
+}
+
+fn resource(connections: Vec<Connection>, access_token: Option<&str>) -> Resource {
+    Resource {
+        name: "poemu".into(),
+        client_identifier: "server-id".into(),
+        provides: "server".into(),
+        access_token: access_token.map(str::to_string),
+        owned: true,
+        connections,
+    }
+}
+
+/// A port nothing is listening on, so a probe fails fast instead of hanging.
+async fn closed_port_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    drop(listener);
+    format!("http://{addr}")
+}
+
+async fn identity_ok(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/identity"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "machineIdentifier": "server-id" }
+        })))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn resources_keeps_only_servers_and_sends_the_account_token() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/resources"))
+        .and(query_param("includeHttps", "1"))
+        .and(query_param("includeRelay", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            { "name": "poemu", "clientIdentifier": "a", "provides": "server", "accessToken": "t1" },
+            { "name": "phone", "clientIdentifier": "b", "provides": "player,controller" },
+            { "name": "combo", "clientIdentifier": "c", "provides": "server,player" },
+        ])))
+        .mount(&stub)
+        .await;
+
+    let servers = http(&stub)
+        .resources("ACCOUNT")
+        .await
+        .expect("resources should parse");
+
+    let names: Vec<&str> = servers.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["poemu", "combo"]);
+
+    let request = &stub.received_requests().await.expect("recorded")[0];
+    assert_eq!(request.headers["X-Plex-Token"], "ACCOUNT");
+    assert_eq!(request.headers["X-Plex-Product"], "plexmpv");
+    assert_eq!(request.headers["X-Plex-Client-Identifier"], "test-client");
+}
+
+#[tokio::test]
+async fn a_provides_substring_does_not_count_as_a_server() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/resources"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            { "name": "nope", "clientIdentifier": "a", "provides": "server-like" },
+        ])))
+        .mount(&stub)
+        .await;
+
+    assert!(http(&stub).resources("ACCOUNT").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn connect_skips_a_dead_connection_and_keeps_the_next_one() {
+    let stub = MockServer::start().await;
+    identity_ok(&stub).await;
+
+    // The dead one is local, so ranking tries it first.
+    let dead = connection(&closed_port_url().await, true);
+    let live = connection(&stub.uri(), false);
+    let resource = resource(vec![live, dead], Some("SERVER_TOKEN"));
+
+    let server = http(&stub)
+        .connect(&resource)
+        .await
+        .expect("should fall back to the reachable connection");
+
+    assert_eq!(server.base, stub.uri().trim_end_matches('/'));
+}
+
+#[tokio::test]
+async fn connect_binds_the_per_server_token_not_the_account_token() {
+    let stub = MockServer::start().await;
+    identity_ok(&stub).await;
+
+    let resource = resource(vec![connection(&stub.uri(), true)], Some("SERVER_TOKEN"));
+    let server = http(&stub).connect(&resource).await.expect("connects");
+
+    assert!(server
+        .part_url("/p.mkv")
+        .ends_with("?X-Plex-Token=SERVER_TOKEN"));
+
+    let probe = &stub.received_requests().await.expect("recorded")[0];
+    assert_eq!(probe.headers["X-Plex-Token"], "SERVER_TOKEN");
+}
+
+#[tokio::test]
+async fn connect_reports_the_server_name_when_nothing_answers() {
+    let stub = MockServer::start().await;
+    let resource = resource(vec![connection(&closed_port_url().await, true)], Some("t"));
+
+    let error = http(&stub)
+        .connect(&resource)
+        .await
+        .expect_err("no connection should succeed");
+
+    assert!(format!("{error:#}").contains("could not reach server 'poemu'"));
+}
+
+#[tokio::test]
+async fn connect_refuses_a_resource_with_no_access_token() {
+    let stub = MockServer::start().await;
+    let resource = resource(vec![connection(&stub.uri(), true)], None);
+
+    let error = http(&stub).connect(&resource).await.expect_err("no token");
+    assert!(format!("{error:#}").contains("no accessToken"));
+}
+
+#[tokio::test]
+async fn connect_refuses_a_resource_with_no_connections() {
+    let stub = MockServer::start().await;
+    let error = http(&stub)
+        .connect(&resource(vec![], Some("t")))
+        .await
+        .expect_err("no connections");
+
+    assert!(format!("{error:#}").contains("advertises no connections"));
+}
+
+#[tokio::test]
+async fn a_non_success_probe_is_not_treated_as_reachable() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/identity"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&stub)
+        .await;
+
+    let resource = resource(vec![connection(&stub.uri(), true)], Some("t"));
+    let error = http(&stub).connect(&resource).await.expect_err("401");
+    assert!(format!("{error:#}").contains("401"));
+}
+
+/// Connects to a stub and hands back the `Server` plus the stub it is bound to.
+async fn connected() -> (MockServer, plexmpv::plex::Server) {
+    let stub = MockServer::start().await;
+    identity_ok(&stub).await;
+    let resource = resource(vec![connection(&stub.uri(), true)], Some("SERVER_TOKEN"));
+    let server = http(&stub).connect(&resource).await.expect("connects");
+    (stub, server)
+}
+
+#[tokio::test]
+async fn paginated_requests_carry_the_container_headers() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections/1/all"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {
+                "size": 1,
+                "totalSize": 168,
+                "Metadata": [{ "ratingKey": "9", "type": "movie", "title": "Fitzcarraldo" }]
+            }
+        })))
+        .mount(&stub)
+        .await;
+
+    let page = Page {
+        start: 50,
+        size: 25,
+    };
+    let container = server.section_items("1", page).await.expect("parses");
+
+    assert_eq!(container.total(), 168);
+    assert_eq!(container.metadata[0].title.as_deref(), Some("Fitzcarraldo"));
+
+    let request = stub
+        .received_requests()
+        .await
+        .expect("recorded")
+        .into_iter()
+        .find(|r| r.url.path() == "/library/sections/1/all")
+        .expect("the section request was made");
+    assert_eq!(request.headers["X-Plex-Container-Start"], "50");
+    assert_eq!(request.headers["X-Plex-Container-Size"], "25");
+}
+
+#[tokio::test]
+async fn unpaginated_requests_omit_the_container_headers() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "MediaContainer": { "size": 0 } })),
+        )
+        .mount(&stub)
+        .await;
+
+    server.sections().await.expect("parses");
+
+    let request = stub
+        .received_requests()
+        .await
+        .expect("recorded")
+        .into_iter()
+        .find(|r| r.url.path() == "/library/sections")
+        .expect("the sections request was made");
+    assert!(!request.headers.contains_key("X-Plex-Container-Start"));
+}
+
+#[tokio::test]
+async fn search_encodes_the_query_and_caps_the_result_count() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/hubs/search"))
+        .and(query_param("query", "bear & island"))
+        .and(query_param("limit", "30"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "MediaContainer": { "size": 0 } })),
+        )
+        .mount(&stub)
+        .await;
+
+    server.search("bear & island").await.expect("query matched");
+}
+
+#[tokio::test]
+async fn a_failing_endpoint_names_the_path_it_failed_on() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/404"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&stub)
+        .await;
+
+    let error = server.metadata("404").await.expect_err("500 is an error");
+    assert!(format!("{error:#}").contains("500"));
+}
+
+#[tokio::test]
+async fn unparseable_json_names_the_path_it_came_from() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>not json</html>"))
+        .mount(&stub)
+        .await;
+
+    let error = server
+        .metadata("1")
+        .await
+        .expect_err("html is not a container");
+    assert!(format!("{error:#}").contains("/library/metadata/1"));
+}
+
+#[tokio::test]
+async fn creating_a_pin_asks_for_a_strong_code() {
+    let stub = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/pins"))
+        .and(query_param("strong", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 12345, "code": "AB12", "expiresIn": 900
+        })))
+        .mount(&stub)
+        .await;
+
+    let pin = auth::create_pin(&http(&stub)).await.expect("pin created");
+    assert_eq!(pin.id, 12345);
+    assert_eq!(pin.code, "AB12");
+    assert_eq!(pin.expires_in, 900);
+    assert!(pin.auth_token.is_none());
+}
+
+#[tokio::test]
+async fn polling_waits_for_the_user_to_claim_the_pin() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/pins/12345"))
+        .and(query_param("code", "AB12"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "id": 12345, "code": "AB12" })),
+        )
+        .up_to_n_times(1)
+        .mount(&stub)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/pins/12345"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 12345, "code": "AB12", "authToken": "CLAIMED"
+        })))
+        .mount(&stub)
+        .await;
+
+    let pin = auth::Pin {
+        id: 12345,
+        code: "AB12".into(),
+        auth_token: None,
+        expires_in: 30,
+    };
+
+    let token = auth::poll_pin(&http(&stub), &pin).await.expect("claimed");
+    assert_eq!(token, "CLAIMED");
+}
+
+#[tokio::test]
+async fn polling_gives_up_once_the_pin_expires() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/pins/1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": 1, "code": "X" })),
+        )
+        .mount(&stub)
+        .await;
+
+    let pin = auth::Pin {
+        id: 1,
+        code: "X".into(),
+        auth_token: None,
+        // The deadline is checked before each poll, so one interval is enough to trip it.
+        expires_in: 1,
+    };
+
+    let error = auth::poll_pin(&http(&stub), &pin)
+        .await
+        .expect_err("expired");
+    assert!(format!("{error:#}").contains("expired"));
+}
+
+#[tokio::test]
+async fn a_rejected_token_is_reported_without_being_an_error() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/user"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&stub)
+        .await;
+
+    assert!(!auth::validate(&http(&stub), "STALE").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_good_token_validates() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": 1 })))
+        .mount(&stub)
+        .await;
+
+    assert!(auth::validate(&http(&stub), "GOOD").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_server_error_during_validation_never_discards_the_token() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/user"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&stub)
+        .await;
+
+    // Must be an error, not Ok(false), or a plex.tv outage would log the user out.
+    let error = auth::validate(&http(&stub), "GOOD")
+        .await
+        .expect_err("503 must not read as invalid");
+    assert!(format!("{error:#}").contains("503"));
+}
+
+#[tokio::test]
+async fn a_librarys_shelves_arrive_with_their_items_inline() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/hubs/sections/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "Hub": [{
+                "title": "Recently Added in TV Shows",
+                "hubIdentifier": "home.television.recent",
+                "type": "show",
+                "size": 1,
+                "Metadata": [{ "ratingKey": "10135", "type": "show", "title": "Andor" }]
+            }]}
+        })))
+        .mount(&stub)
+        .await;
+
+    let container = server.section_hubs("2").await.expect("parses");
+
+    let hub = &container.hub[0];
+    assert_eq!(hub.title.as_deref(), Some("Recently Added in TV Shows"));
+    assert_eq!(hub.metadata[0].title.as_deref(), Some("Andor"));
+}
+
+#[tokio::test]
+async fn a_whole_season_of_stream_details_costs_one_request() {
+    let (mock, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/20472,20761"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "Metadata": [
+                { "ratingKey": "20472", "title": "One" },
+                { "ratingKey": "20761", "title": "Two" },
+            ]}
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let container = server
+        .metadata_many(&["20472", "20761"])
+        .await
+        .expect("batch fetch");
+
+    assert_eq!(container.metadata.len(), 2);
+}

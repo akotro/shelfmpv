@@ -1,0 +1,541 @@
+use serde::Deserialize;
+
+use super::de;
+
+/// Every Plex response is `{"MediaContainer": {...}}`.
+#[derive(Debug, Deserialize)]
+pub struct Envelope {
+    #[serde(rename = "MediaContainer")]
+    pub media_container: MediaContainer,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaContainer {
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub size: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub total_size: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub offset: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title1: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title2: Option<String>,
+
+    #[serde(default, rename = "Directory")]
+    pub directory: Vec<Directory>,
+    #[serde(default, rename = "Metadata")]
+    pub metadata: Vec<Metadata>,
+    #[serde(default, rename = "Hub")]
+    pub hub: Vec<Hub>,
+}
+
+impl MediaContainer {
+    /// Total item count for pagination, falling back to `size` when the server omits
+    /// `totalSize` (it only appears on paginated endpoints).
+    pub fn total(&self) -> i64 {
+        self.total_size.or(self.size).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Directory {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub uuid: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title: Option<String>,
+    #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hub {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub hub_identifier: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub hub_key: Option<String>,
+    #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub size: Option<i64>,
+    #[serde(default, rename = "Metadata")]
+    pub metadata: Vec<Metadata>,
+    #[serde(default, rename = "Directory")]
+    pub directory: Vec<Directory>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Metadata {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub rating_key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub guid: Option<String>,
+    #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub summary: Option<String>,
+
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub parent_rating_key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub parent_title: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub parent_index: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub grandparent_rating_key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub grandparent_title: Option<String>,
+
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub index: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub year: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub duration: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub view_offset: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub view_count: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub leaf_count: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub viewed_leaf_count: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub child_count: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub last_viewed_at: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub added_at: Option<i64>,
+
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub thumb: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub art: Option<String>,
+
+    #[serde(default, rename = "Media")]
+    pub media: Vec<Media>,
+}
+
+impl Metadata {
+    /// Human-facing label: `Show - s01e02 - Episode` for episodes, `Movie (2001)` for
+    /// movies, bare title otherwise.
+    pub fn display_title(&self) -> String {
+        let title = self.title.as_deref().unwrap_or("Untitled");
+        match self.kind.as_deref() {
+            Some("episode") => {
+                let show = self.grandparent_title.as_deref().unwrap_or("Unknown");
+                let season = self.parent_index.unwrap_or(0);
+                let episode = self.index.unwrap_or(0);
+                format!("{show} - s{season:02}e{episode:02} - {title}")
+            }
+            Some("movie") => match self.year {
+                Some(year) => format!("{title} ({year})"),
+                None => title.to_string(),
+            },
+            // An album or track title on its own is ambiguous across a big library, so
+            // lead with the artist - one level up for an album, two for a track.
+            Some("album") => match self.parent_title.as_deref() {
+                Some(artist) => format!("{artist} - {title}"),
+                None => title.to_string(),
+            },
+            Some("track") => match self.grandparent_title.as_deref() {
+                Some(artist) => format!("{artist} - {title}"),
+                None => title.to_string(),
+            },
+            _ => title.to_string(),
+        }
+    }
+
+    pub fn progress(&self) -> Option<f64> {
+        let duration = self.duration.filter(|d| *d > 0)? as f64;
+        let offset = self.view_offset? as f64;
+        Some((offset / duration).clamp(0.0, 1.0))
+    }
+
+    pub fn is_watched(&self) -> bool {
+        match self.kind.as_deref() {
+            // Containers carry no viewCount of their own, only leaf tallies.
+            Some("show" | "season" | "artist" | "album") => {
+                matches!((self.viewed_leaf_count, self.leaf_count),
+                    (Some(seen), Some(total)) if total > 0 && seen >= total)
+            }
+            _ => self.view_count.unwrap_or(0) > 0,
+        }
+    }
+
+    /// Highest-resolution `Media` entry, which is what direct play should use.
+    pub fn best_media(&self) -> Option<&Media> {
+        self.media.iter().max_by_key(|m| m.height.unwrap_or(0))
+    }
+
+    /// The playable `Part` of the best `Media`.
+    pub fn best_part(&self) -> Option<&Part> {
+        self.best_media()?.part.first()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Media {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub id: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub duration: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub bitrate: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub width: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub height: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub video_codec: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub audio_codec: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub container: Option<String>,
+    #[serde(default, rename = "Part")]
+    pub part: Vec<Part>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub id: Option<String>,
+    /// Server-relative path to the raw file, e.g. `/library/parts/123/456/file.mkv`.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub file: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub size: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub duration: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub container: Option<String>,
+    #[serde(default, rename = "Stream")]
+    pub stream: Vec<Stream>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stream {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub id: Option<String>,
+    /// 1 = video, 2 = audio, 3 = subtitle.
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub stream_type: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub codec: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub language: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub language_tag: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub display_title: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_bool")]
+    pub selected: Option<bool>,
+    /// Present only on external subtitle streams.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub key: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn episode() -> Metadata {
+        Metadata {
+            kind: Some("episode".into()),
+            title: Some("Kassa".into()),
+            grandparent_title: Some("Andor".into()),
+            parent_index: Some(1),
+            index: Some(2),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn episodes_render_show_and_numbering() {
+        assert_eq!(episode().display_title(), "Andor - s01e02 - Kassa");
+    }
+
+    #[test]
+    fn episodes_fall_back_when_parentage_is_missing() {
+        let orphan = Metadata {
+            kind: Some("episode".into()),
+            title: Some("Kassa".into()),
+            ..Default::default()
+        };
+        assert_eq!(orphan.display_title(), "Unknown - s00e00 - Kassa");
+    }
+
+    #[test]
+    fn movies_render_with_year_when_known() {
+        let mut movie = Metadata {
+            kind: Some("movie".into()),
+            title: Some("Fitzcarraldo".into()),
+            year: Some(1982),
+            ..Default::default()
+        };
+        assert_eq!(movie.display_title(), "Fitzcarraldo (1982)");
+
+        movie.year = None;
+        assert_eq!(movie.display_title(), "Fitzcarraldo");
+    }
+
+    #[test]
+    fn other_kinds_and_missing_titles_degrade_gracefully() {
+        let show = Metadata {
+            kind: Some("show".into()),
+            title: Some("The Bear".into()),
+            year: Some(2022),
+            ..Default::default()
+        };
+        assert_eq!(show.display_title(), "The Bear");
+        assert_eq!(Metadata::default().display_title(), "Untitled");
+    }
+
+    #[test]
+    fn music_leads_with_the_artist() {
+        let album = Metadata {
+            kind: Some("album".into()),
+            title: Some("Spiderland".into()),
+            parent_title: Some("Slint".into()),
+            ..Default::default()
+        };
+        assert_eq!(album.display_title(), "Slint - Spiderland");
+
+        // A track's artist is two levels up, since its parent is the album.
+        let track = Metadata {
+            kind: Some("track".into()),
+            title: Some("Good Morning, Captain".into()),
+            parent_title: Some("Spiderland".into()),
+            grandparent_title: Some("Slint".into()),
+            ..Default::default()
+        };
+        assert_eq!(track.display_title(), "Slint - Good Morning, Captain");
+
+        let orphan = Metadata {
+            kind: Some("album".into()),
+            title: Some("Untitled Bootleg".into()),
+            ..Default::default()
+        };
+        assert_eq!(orphan.display_title(), "Untitled Bootleg");
+    }
+
+    #[test]
+    fn progress_is_a_fraction_of_duration() {
+        let item = Metadata {
+            duration: Some(1000),
+            view_offset: Some(250),
+            ..Default::default()
+        };
+        assert_eq!(item.progress(), Some(0.25));
+    }
+
+    #[test]
+    fn progress_needs_both_halves_and_never_escapes_zero_to_one() {
+        let no_offset = Metadata {
+            duration: Some(1000),
+            ..Default::default()
+        };
+        assert_eq!(no_offset.progress(), None);
+
+        let zero_duration = Metadata {
+            duration: Some(0),
+            view_offset: Some(250),
+            ..Default::default()
+        };
+        assert_eq!(zero_duration.progress(), None);
+
+        // Plex sometimes reports an offset past the end of the file.
+        let overshoot = Metadata {
+            duration: Some(1000),
+            view_offset: Some(5000),
+            ..Default::default()
+        };
+        assert_eq!(overshoot.progress(), Some(1.0));
+    }
+
+    #[test]
+    fn leaves_decide_watched_state_for_containers() {
+        let mut show = Metadata {
+            kind: Some("show".into()),
+            leaf_count: Some(24),
+            viewed_leaf_count: Some(24),
+            ..Default::default()
+        };
+        assert!(show.is_watched());
+
+        show.viewed_leaf_count = Some(23);
+        assert!(!show.is_watched());
+
+        // A viewCount on a container is meaningless and must not count.
+        show.view_count = Some(5);
+        assert!(!show.is_watched());
+    }
+
+    #[test]
+    fn containers_without_leaf_counts_are_unwatched() {
+        let empty = Metadata {
+            kind: Some("season".into()),
+            leaf_count: Some(0),
+            viewed_leaf_count: Some(0),
+            ..Default::default()
+        };
+        assert!(!empty.is_watched());
+
+        let unknown = Metadata {
+            kind: Some("show".into()),
+            ..Default::default()
+        };
+        assert!(!unknown.is_watched());
+    }
+
+    #[test]
+    fn view_count_decides_watched_state_for_leaves() {
+        let mut ep = episode();
+        assert!(!ep.is_watched());
+        ep.view_count = Some(1);
+        assert!(ep.is_watched());
+    }
+
+    #[test]
+    fn best_media_prefers_the_tallest_and_takes_its_first_part() {
+        let item = Metadata {
+            media: vec![
+                Media {
+                    height: Some(480),
+                    part: vec![Part {
+                        key: Some("/sd".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Media {
+                    height: Some(2160),
+                    part: vec![
+                        Part {
+                            key: Some("/uhd-1".into()),
+                            ..Default::default()
+                        },
+                        Part {
+                            key: Some("/uhd-2".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(item.best_media().unwrap().height, Some(2160));
+        assert_eq!(item.best_part().unwrap().key.as_deref(), Some("/uhd-1"));
+    }
+
+    #[test]
+    fn best_media_is_absent_when_there_is_nothing_to_play() {
+        let item = Metadata::default();
+        assert!(item.best_media().is_none());
+        assert!(item.best_part().is_none());
+
+        let no_parts = Metadata {
+            media: vec![Media::default()],
+            ..Default::default()
+        };
+        assert!(no_parts.best_part().is_none());
+    }
+
+    #[test]
+    fn total_prefers_total_size_and_falls_back_to_size() {
+        let paginated = MediaContainer {
+            size: Some(50),
+            total_size: Some(168),
+            ..Default::default()
+        };
+        assert_eq!(paginated.total(), 168);
+
+        let unpaginated = MediaContainer {
+            size: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(unpaginated.total(), 3);
+        assert_eq!(MediaContainer::default().total(), 0);
+    }
+
+    #[test]
+    fn a_realistic_envelope_round_trips() {
+        let json = r#"{
+          "MediaContainer": {
+            "size": "1",
+            "totalSize": 168,
+            "Metadata": [{
+              "ratingKey": 20841,
+              "type": "episode",
+              "title": "Junk Jungle",
+              "grandparentTitle": "THE GHOST IN THE SHELL",
+              "parentIndex": "1",
+              "index": 3,
+              "duration": 1470000,
+              "viewOffset": "1176000",
+              "Media": [{
+                "height": "1080",
+                "videoCodec": "h264",
+                "Part": [{
+                  "key": "/library/parts/1/2/file.mkv",
+                  "Stream": [{"streamType": "3", "selected": "1", "language": "日本語"}]
+                }]
+              }]
+            }]
+          }
+        }"#;
+
+        let container = serde_json::from_str::<Envelope>(json)
+            .expect("envelope should parse")
+            .media_container;
+
+        assert_eq!(container.total(), 168);
+        let item = &container.metadata[0];
+        assert_eq!(item.rating_key.as_deref(), Some("20841"));
+        assert_eq!(
+            item.display_title(),
+            "THE GHOST IN THE SHELL - s01e03 - Junk Jungle"
+        );
+        assert_eq!(item.progress(), Some(0.8));
+        assert_eq!(
+            item.best_part().unwrap().key.as_deref(),
+            Some("/library/parts/1/2/file.mkv")
+        );
+        let stream = &item.best_part().unwrap().stream[0];
+        assert_eq!(stream.stream_type, Some(3));
+        assert_eq!(stream.selected, Some(true));
+        assert_eq!(stream.language.as_deref(), Some("日本語"));
+    }
+
+    #[test]
+    fn unknown_fields_and_absent_collections_are_ignored() {
+        let json = r#"{"MediaContainer":{"someFutureField":{"nested":true}}}"#;
+        let container = serde_json::from_str::<Envelope>(json)
+            .expect("unknown fields should not break parsing")
+            .media_container;
+        assert!(container.metadata.is_empty());
+        assert!(container.directory.is_empty());
+        assert!(container.hub.is_empty());
+    }
+}
