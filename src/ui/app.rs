@@ -330,6 +330,7 @@ impl App {
                 self.playing = None;
                 self.player = None;
                 self.mark_progress(&rating_key, position_ms, duration_ms);
+                self.load_home();
             }
             Playback::Failed(error) => {
                 self.playing = None;
@@ -683,7 +684,14 @@ impl App {
                     }));
                 }
 
-                self.stack = vec![Screen::new("plexmpv".into(), Source::Home, rows, 0)];
+                // Home is the bottom of the stack, and this also arrives as a refresh
+                // after playback ends, so replace only that: rebuilding the whole stack
+                // would throw the viewer out of the season they were browsing.
+                let home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
+                match self.stack.first_mut() {
+                    Some(bottom) => *bottom = home,
+                    None => self.stack.push(home),
+                }
             }
             Load::Screen {
                 title,
@@ -1127,8 +1135,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn progress_updates_are_ignored_once_playback_has_ended() {
+    // Ending playback refetches the home screen, which needs a runtime to spawn on.
+    #[tokio::test]
+    async fn progress_updates_are_ignored_once_playback_has_ended() {
         let (mut app, _rx) = test_app();
 
         app.handle(Msg::Playback(Playback::Ended {
@@ -1145,8 +1154,9 @@ mod tests {
         assert!(app.playing.is_none());
     }
 
-    #[test]
-    fn finishing_an_item_marks_it_watched_in_the_loaded_rows() {
+    // Ending playback refetches the home screen, which needs a runtime to spawn on.
+    #[tokio::test]
+    async fn finishing_an_item_marks_it_watched_in_the_loaded_rows() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(home_load())));
 
@@ -1166,8 +1176,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stopping_partway_records_the_resume_point() {
+    #[tokio::test]
+    async fn refreshing_home_after_playback_leaves_the_viewer_where_they_were() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        press(&mut app, KeyCode::Enter);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        let browsing = app.screen().expect("a library screen").title.clone();
+
+        app.handle(Msg::Playback(Playback::Ended {
+            rating_key: "55".into(),
+            position_ms: 300,
+            duration_ms: 1000,
+        }));
+        // The refetch that Ended kicked off comes back.
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        assert_eq!(
+            app.screen().expect("still somewhere").title,
+            browsing,
+            "a background refresh must not yank the viewer back to home"
+        );
+        assert_eq!(app.stack.len(), 2, "home was refreshed, not pushed again");
+    }
+
+    // Ending playback refetches the home screen, which needs a runtime to spawn on.
+    #[tokio::test]
+    async fn stopping_partway_records_the_resume_point() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(home_load())));
 

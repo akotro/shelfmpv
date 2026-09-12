@@ -362,7 +362,11 @@ impl Selection {
         }
 
         let part_id = self.part_id.clone()?;
-        let ids = if audio { &self.ids.audio } else { &self.ids.subtitle };
+        let ids = if audio {
+            &self.ids.audio
+        } else {
+            &self.ids.subtitle
+        };
         let Some(stream_id) = stream_id(ids, n) else {
             tracing::debug!(audio, track = n, "no plex stream matches that mpv track");
             return None;
@@ -657,6 +661,7 @@ async fn session(
         }))
         .await;
 
+    let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
     let mut playlist = Playlist::new(entry, season);
     let mut selection = Selection::new(playlist.current());
@@ -683,9 +688,7 @@ async fn session(
             // Each episode is its own item to Plex, so the outgoing one has to be
             // closed off before the next starts reporting.
             let report = reporter.stopped();
-            if let Err(e) = timeline::post(&server, &previous.item, report).await {
-                tracing::warn!("timeline post failed on the episode change: {e:#}");
-            }
+            let _ = writes.send(Write::Timeline(previous.item.clone(), report));
             let _ = tx
                 .send(Msg::Playback(Playback::Advanced {
                     rating_key: previous.item.rating_key,
@@ -707,45 +710,191 @@ async fn session(
         }
 
         if let Some(change) = selection.on_event(event) {
-            let saved = server
-                .select_streams(
-                    &change.part_id,
-                    change.audio_stream_id.as_deref(),
-                    change.subtitle_stream_id.as_deref(),
-                )
-                .await;
-            if let Err(e) = saved {
-                tracing::warn!("could not save the track choice: {e:#}");
-            }
+            let _ = writes.send(Write::Streams(change));
         }
 
         if let Some(report) = reporter.on_event(event, Instant::now()) {
-            if let Err(e) = timeline::post(&server, &playlist.current().item, report).await {
-                tracing::warn!("timeline post failed: {e:#}");
-            }
+            let _ = writes.send(Write::Timeline(playlist.current().item.clone(), report));
         }
 
-        let _ = tx
-            .send(Msg::Playback(Playback::Progress {
-                position_ms: reporter.position_ms(),
-                duration_ms: reporter.duration_ms(),
-                paused: reporter.paused(),
-            }))
-            .await;
+        // A position is a snapshot and mpv sends a new one every frame, so dropping
+        // one when the screen is busy costs nothing, while waiting for room would stop
+        // this loop reading mpv's socket.
+        let _ = tx.try_send(Msg::Playback(Playback::Progress {
+            position_ms: reporter.position_ms(),
+            duration_ms: reporter.duration_ms(),
+            paused: reporter.paused(),
+        }));
     }
 
-    // The whole point of the feature: tell Plex where the viewer got to.
+    // The whole point of the feature: tell Plex where the viewer got to. Queued like
+    // the rest so it lands after them, then waited on so it actually goes out.
     let report = reporter.stopped();
     let item = playlist.current().item.clone();
-    if let Err(e) = timeline::post(&server, &item, report).await {
-        tracing::warn!("final timeline post failed: {e:#}");
-    }
+    let _ = writes.send(Write::Timeline(item.clone(), report));
+    drop(writes);
+    let _ = writer.await;
     Ok((report, item))
+}
+
+/// A write to Plex, queued rather than awaited: the event loop is the only thing
+/// reading mpv's socket, and mpv stalls once that socket fills up.
+enum Write {
+    Timeline(Item, Report),
+    Streams(Change),
+}
+
+/// One task drains the queue in order. Two timeline posts that crossed would leave
+/// Plex holding the older position.
+fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Write>();
+    let task = tokio::spawn(async move {
+        while let Some(write) = rx.recv().await {
+            let failed = match &write {
+                Write::Timeline(item, report) => timeline::post(&server, item, *report)
+                    .await
+                    .err()
+                    .map(|e| format!("timeline post failed: {e:#}")),
+                Write::Streams(change) => server
+                    .select_streams(
+                        &change.part_id,
+                        change.audio_stream_id.as_deref(),
+                        change.subtitle_stream_id.as_deref(),
+                    )
+                    .await
+                    .err()
+                    .map(|e| format!("could not save the track choice: {e:#}")),
+            };
+            if let Some(message) = failed {
+                tracing::warn!("{message}");
+            }
+        }
+    });
+    (tx, task)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stub_server(mock: &MockServer) -> Server {
+        Server::new(
+            Http::new("plexmpv-test").expect("client"),
+            mock.uri(),
+            "token".into(),
+        )
+    }
+
+    #[tokio::test]
+    async fn queued_writes_go_out_in_order_and_are_all_finished_before_the_session_returns() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/:/timeline"))
+            // Slow enough that awaiting these in the event loop would stop it reading
+            // mpv's socket for most of a second.
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(80)))
+            .mount(&mock)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/library/parts/77"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&mock)
+            .await;
+
+        let (writes, writer) = spawn_writes(stub_server(&mock));
+        let item = Item::new("20472".into(), "/library/metadata/20472".into());
+        let queued = Instant::now();
+        for time_ms in [1000, 2000] {
+            let report = Report {
+                state: State::Playing,
+                time_ms,
+                duration_ms: 9000,
+            };
+            writes
+                .send(Write::Timeline(item.clone(), report))
+                .expect("queued");
+        }
+        writes
+            .send(Write::Streams(Change {
+                part_id: "77".into(),
+                audio_stream_id: Some("102".into()),
+                subtitle_stream_id: None,
+            }))
+            .expect("queued");
+        assert!(
+            queued.elapsed() < Duration::from_millis(50),
+            "queueing must not wait on the network"
+        );
+
+        drop(writes);
+        writer.await.expect("the writer finishes the queue");
+
+        let sent: Vec<String> = mock
+            .received_requests()
+            .await
+            .expect("recorded")
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {}?{}",
+                    r.method,
+                    r.url.path(),
+                    r.url.query().unwrap_or("")
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent.len(),
+            3,
+            "nothing was dropped on the way out: {sent:?}"
+        );
+        assert!(sent[0].contains("time=1000"), "{:?}", sent[0]);
+        assert!(
+            sent[1].contains("time=2000"),
+            "the later position must not overtake the earlier one: {:?}",
+            sent[1]
+        );
+        assert!(sent[2].contains("audioStreamID=102"), "{:?}", sent[2]);
+    }
+
+    #[tokio::test]
+    async fn a_write_plex_rejects_does_not_stop_the_ones_behind_it() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/:/timeline"))
+            .respond_with(ResponseTemplate::new(500))
+            .up_to_n_times(1)
+            .mount(&mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/:/timeline"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&mock)
+            .await;
+
+        let (writes, writer) = spawn_writes(stub_server(&mock));
+        let item = Item::new("20472".into(), "/library/metadata/20472".into());
+        for time_ms in [1000, 2000] {
+            writes
+                .send(Write::Timeline(
+                    item.clone(),
+                    Report {
+                        state: State::Playing,
+                        time_ms,
+                        duration_ms: 9000,
+                    },
+                ))
+                .expect("queued");
+        }
+        drop(writes);
+        writer.await.expect("the writer survives a rejection");
+
+        assert_eq!(
+            mock.received_requests().await.expect("recorded").len(),
+            2,
+            "the stopped ping still has to get through after a failed heartbeat"
+        );
+    }
 
     fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
         Tracks {
@@ -772,8 +921,14 @@ mod tests {
 
     /// The first report is mpv confirming what it was handed, not the viewer choosing.
     fn settled(selection: &mut Selection) {
-        assert_eq!(selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))), None);
-        assert_eq!(selection.on_event(mpv::Event::Sid(mpv::Track::Number(2))), None);
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))),
+            None
+        );
+        assert_eq!(
+            selection.on_event(mpv::Event::Sid(mpv::Track::Number(2))),
+            None
+        );
     }
 
     #[test]
@@ -840,7 +995,10 @@ mod tests {
         let entry = playing(None);
         let mut selection = Selection::new(&entry);
 
-        assert_eq!(selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))), None);
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))),
+            None
+        );
         assert_eq!(
             selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))),
             None,
@@ -855,17 +1013,26 @@ mod tests {
         let mut selection = Selection::new(&entry);
         settled(&mut selection);
 
-        assert_eq!(selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))), None);
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))),
+            None
+        );
     }
 
     #[test]
     fn a_sidecar_subtitle_settles_on_whatever_mpv_picked() {
-        let entry = playing(Some(tracks(Some(1), Subtitle::External("http://s/sub".into()))));
+        let entry = playing(Some(tracks(
+            Some(1),
+            Subtitle::External("http://s/sub".into()),
+        )));
         let mut selection = Selection::new(&entry);
 
         // We never said which number the sidecar would land on, so the first report
         // teaches us rather than counting as a change.
-        assert_eq!(selection.on_event(mpv::Event::Sid(mpv::Track::Number(3))), None);
+        assert_eq!(
+            selection.on_event(mpv::Event::Sid(mpv::Track::Number(3))),
+            None
+        );
         assert_eq!(
             selection.on_event(mpv::Event::Sid(mpv::Track::Number(1))),
             Some(Change {
