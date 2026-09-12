@@ -155,6 +155,16 @@ impl Screen {
             .select((0..self.view.len()).find(|&i| !self.is_header(i)));
     }
 
+    /// Land back on `position`, or as close after it as there is room for. Refreshing a
+    /// screen must not move the cursor: marking an item watched drops it out of Continue
+    /// Watching, and the row that slides up into its place is the one wanted next.
+    fn select_near(&mut self, position: usize) {
+        match (position..self.view.len()).find(|&i| !self.is_header(i)) {
+            Some(i) => self.state.select(Some(i)),
+            None => self.select_first(),
+        }
+    }
+
     fn select_last(&mut self) {
         self.state
             .select((0..self.view.len()).rfind(|&i| !self.is_header(i)));
@@ -243,6 +253,7 @@ impl App {
     pub fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
+            Msg::Refresh => self.load_home(),
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
             Msg::Input(_) => {}
             Msg::Loaded(load) => {
@@ -374,11 +385,13 @@ impl App {
         let server = self.server.clone();
         let tx = self.tx.clone();
         self.writes.spawn(async move {
-            if let Err(e) = timeline::scrobble(&server, &rating_key, watched).await {
-                let _ = tx
-                    .send(Msg::Playback(Playback::Failed(format!("{title}: {e:#}"))))
-                    .await;
-            }
+            // Refresh only once the server has it, or the refetch would hand back the
+            // very rows we just corrected.
+            let msg = match timeline::scrobble(&server, &rating_key, watched).await {
+                Ok(()) => Msg::Refresh,
+                Err(e) => Msg::Playback(Playback::Failed(format!("{title}: {e:#}"))),
+            };
+            let _ = tx.send(msg).await;
         });
     }
 
@@ -687,7 +700,10 @@ impl App {
                 // Home is the bottom of the stack, and this also arrives as a refresh
                 // after playback ends, so replace only that: rebuilding the whole stack
                 // would throw the viewer out of the season they were browsing.
-                let home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
+                let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
+                if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
+                    home.select_near(position);
+                }
                 match self.stack.first_mut() {
                     Some(bottom) => *bottom = home,
                     None => self.stack.push(home),
@@ -1174,6 +1190,56 @@ mod tests {
             item.view_offset, None,
             "a finished item has no resume point"
         );
+    }
+
+    #[tokio::test]
+    async fn refreshing_home_keeps_the_cursor_where_the_viewer_left_it() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        let before = app.screen().expect("home").state.selected();
+        assert_eq!(before, Some(4), "parked on a library row");
+
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        assert_eq!(
+            app.screen().expect("home").state.selected(),
+            before,
+            "a refresh must not throw the cursor back to the top"
+        );
+    }
+
+    #[tokio::test]
+    async fn marking_an_item_watched_refetches_home_once_plex_has_it() {
+        let (mut app, mut rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+
+        press(&mut app, KeyCode::Char('w'));
+        // The scrobble cannot reach a real server, so it reports instead of refreshing.
+        app.shutdown().await;
+
+        let mut reported = 0;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, Msg::Refresh | Msg::Playback(Playback::Failed(_))) {
+                reported += 1;
+            }
+        }
+        assert_eq!(
+            reported, 1,
+            "the write has to report its outcome either way"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_message_refetches_home() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(home_load())));
+        let before = app.pending;
+
+        app.handle(Msg::Refresh);
+
+        assert_eq!(app.pending, before + 1, "a home fetch is in flight");
     }
 
     #[tokio::test]

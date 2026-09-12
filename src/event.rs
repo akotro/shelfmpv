@@ -16,6 +16,8 @@ pub enum Msg {
     /// Artwork for a rating key, already decoded so the UI thread only has to encode it
     /// for the terminal.
     Poster(String, Box<image::DynamicImage>),
+    /// A write landed on the server, so what home is showing is now out of date.
+    Refresh,
     Tick,
 }
 
