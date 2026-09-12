@@ -11,6 +11,13 @@ pub const PLEX_TV: &str = "https://plex.tv";
 pub const PRODUCT: &str = "plexmpv";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// A LAN address either answers at once or is not there at all, so waiting the full probe
+/// timeout on one only delays reaching the remote address that does work.
+const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Deliberately shorter than a fresh probe: if a remembered address has gone away,
+/// rediscovering costs about a second, so waiting longer than that to find out is worse
+/// than just asking plex.tv again.
+const CACHED_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Shared HTTP client carrying the Plex identity headers on every request.
 #[derive(Debug, Clone)]
@@ -100,41 +107,76 @@ impl Http {
     }
 
     /// Try each connection in preference order and keep the first that answers.
+    /// Is a remembered address still answering for this token?
+    pub async fn reachable(&self, base: &str, token: &str) -> bool {
+        self.get(&format!("{base}/identity"))
+            .header("X-Plex-Token", token)
+            .timeout(CACHED_TIMEOUT)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+    }
+
     pub async fn connect(&self, resource: &Resource) -> Result<Server> {
         let token = resource
             .access_token
             .clone()
             .context("server resource has no accessToken")?;
 
+        // The uri breaks ties so that equally good addresses are always tried in the same
+        // order: plex.tv does not promise one, and a winner that moved between runs would
+        // have the cache rewritten each time for no gain.
         let mut connections: Vec<&Connection> = resource.connections.iter().collect();
-        connections.sort_by_key(|c| c.rank());
+        connections.sort_by(|a, b| a.rank().cmp(&b.rank()).then(a.uri.cmp(&b.uri)));
 
         if connections.is_empty() {
             bail!("server '{}' advertises no connections", resource.name);
         }
 
-        let mut last_error = None;
+        // Every candidate is probed at once, but the answers are read back in rank order,
+        // so a slow local address still beats a quick relay. Racing them would take
+        // whichever replied first, which is the wrong question.
+        let mut probes = Vec::with_capacity(connections.len());
         for connection in connections {
             let base = connection.uri.trim_end_matches('/').to_string();
-            tracing::debug!(uri = %base, "probing connection");
+            let patience = if connection.local {
+                LOCAL_PROBE_TIMEOUT
+            } else {
+                PROBE_TIMEOUT
+            };
+            let http = self.clone();
+            let token = token.clone();
 
-            let probe = self
-                .get(&format!("{base}/identity"))
-                .header("X-Plex-Token", &token)
-                .timeout(PROBE_TIMEOUT)
-                .send()
-                .await;
+            probes.push(tokio::spawn(async move {
+                tracing::debug!(uri = %base, "probing connection");
+                let probe = http
+                    .get(&format!("{base}/identity"))
+                    .header("X-Plex-Token", &token)
+                    .timeout(patience)
+                    .send()
+                    .await;
 
-            match probe {
-                Ok(response) if response.status().is_success() => {
+                match probe {
+                    Ok(response) if response.status().is_success() => Ok(base),
+                    Ok(response) => Err(anyhow!("{base} returned HTTP {}", response.status())),
+                    Err(e) => Err(anyhow!("{base}: {e}")),
+                }
+            }));
+        }
+
+        let mut last_error = None;
+        for index in 0..probes.len() {
+            let settled = (&mut probes[index]).await;
+            match settled {
+                Ok(Ok(base)) => {
+                    for outstanding in &probes[index + 1..] {
+                        outstanding.abort();
+                    }
+                    tracing::debug!(uri = %base, "connected");
                     return Ok(Server::new(self.clone(), base, token));
                 }
-                Ok(response) => {
-                    last_error = Some(anyhow!("{base} returned HTTP {}", response.status()));
-                }
-                Err(e) => {
-                    last_error = Some(anyhow!("{base}: {e}"));
-                }
+                Ok(Err(e)) => last_error = Some(e),
+                Err(e) => last_error = Some(anyhow!("probe did not run: {e}")),
             }
         }
 

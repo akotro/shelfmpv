@@ -19,6 +19,7 @@ const RECENT_LIMIT: i64 = 12;
 
 // Most rows are items, so boxing the big variant would not buy anything.
 #[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
 pub enum Row {
     Header(String),
     Section {
@@ -217,6 +218,16 @@ pub struct App {
     /// Replaced with `Posters::detect()` once the terminal has been asked what it can
     /// draw. Disabled until then, so nothing fetches artwork it cannot show.
     pub posters: Posters,
+    home: HomeRows,
+}
+
+/// Home's rows, kept apart so that whichever fetch lands first can be shown without
+/// the others, and so a later arrival does not discard what is already on screen.
+#[derive(Default)]
+struct HomeRows {
+    continue_watching: Vec<Row>,
+    recent: Vec<Row>,
+    libraries: Vec<Row>,
 }
 
 impl App {
@@ -235,6 +246,7 @@ impl App {
             tick: 0,
             quit: false,
             posters: Posters::disabled(),
+            home: HomeRows::default(),
         }
     }
 
@@ -610,20 +622,39 @@ impl App {
 
     pub fn load_home(&mut self) {
         self.spawn(|server| async move {
-            let (continue_watching, recent, sections) = tokio::try_join!(
-                server.continue_watching(),
-                server.recently_added(Page {
-                    start: 0,
-                    size: RECENT_LIMIT,
-                }),
-                server.sections(),
-            )?;
-            Ok(Load::Home {
-                continue_watching,
-                recent,
-                sections,
-            })
+            Ok(Load::ContinueWatching(server.continue_watching().await?))
         });
+        self.spawn(|server| async move {
+            let page = Page {
+                start: 0,
+                size: RECENT_LIMIT,
+            };
+            Ok(Load::Recent(server.recently_added(page).await?))
+        });
+        self.spawn(|server| async move { Ok(Load::Libraries(server.sections().await?)) });
+    }
+
+    /// Compose whichever of home's three rows have arrived. Home is the bottom of the
+    /// stack and this also runs as a refresh, so replace only that: rebuilding the whole
+    /// stack would throw the viewer out of the season they were browsing.
+    fn rebuild_home(&mut self) {
+        let rows: Vec<Row> = self
+            .home
+            .continue_watching
+            .iter()
+            .chain(&self.home.recent)
+            .chain(&self.home.libraries)
+            .cloned()
+            .collect();
+
+        let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
+        if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
+            home.select_near(position);
+        }
+        match self.stack.first_mut() {
+            Some(bottom) => *bottom = home,
+            None => self.stack.push(home),
+        }
     }
 
     fn open_library(&mut self, title: String, section: String) {
@@ -677,37 +708,29 @@ impl App {
 
     fn apply(&mut self, load: Load) {
         match load {
-            Load::Home {
-                continue_watching,
-                recent,
-                sections,
-            } => {
-                let mut rows = Vec::new();
-                push_group(&mut rows, "Continue Watching", continue_watching.metadata);
-                push_group(&mut rows, "Recently Added", recent.metadata);
-
-                if !sections.directory.is_empty() {
-                    rows.push(Row::Header("Libraries".into()));
-                    rows.extend(sections.directory.into_iter().filter_map(|dir| {
+            Load::ContinueWatching(container) => {
+                self.home.continue_watching = group("Continue Watching", container.metadata);
+                self.rebuild_home();
+            }
+            Load::Recent(container) => {
+                self.home.recent = group("Recently Added", container.metadata);
+                self.rebuild_home();
+            }
+            Load::Libraries(container) => {
+                self.home.libraries = if container.directory.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut rows = vec![Row::Header("Libraries".into())];
+                    rows.extend(container.directory.into_iter().filter_map(|dir| {
                         Some(Row::Section {
                             key: dir.key?,
                             title: dir.title.unwrap_or_else(|| "Untitled".into()),
                             kind: dir.kind.unwrap_or_default(),
                         })
                     }));
-                }
-
-                // Home is the bottom of the stack, and this also arrives as a refresh
-                // after playback ends, so replace only that: rebuilding the whole stack
-                // would throw the viewer out of the season they were browsing.
-                let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
-                if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
-                    home.select_near(position);
-                }
-                match self.stack.first_mut() {
-                    Some(bottom) => *bottom = home,
-                    None => self.stack.push(home),
-                }
+                    rows
+                };
+                self.rebuild_home();
             }
             Load::Screen {
                 title,
@@ -796,11 +819,18 @@ async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
 }
 
 fn push_group(rows: &mut Vec<Row>, title: &str, items: Vec<Metadata>) {
+    rows.extend(group(title, items));
+}
+
+/// A heading plus its items, or nothing at all: an empty group must not leave a heading
+/// stranded on screen.
+fn group(title: &str, items: Vec<Metadata>) -> Vec<Row> {
     if items.is_empty() {
-        return;
+        return Vec::new();
     }
-    rows.push(Row::Header(title.into()));
+    let mut rows = vec![Row::Header(title.into())];
     rows.extend(items.into_iter().map(Row::Item));
+    rows
 }
 
 fn search_rows(container: MediaContainer) -> Vec<Row> {
@@ -842,22 +872,30 @@ mod tests {
         ))));
     }
 
-    fn home_load() -> Load {
-        Load::Home {
-            continue_watching: container(
+    fn fill_home(app: &mut App) {
+        for load in home_loads() {
+            app.handle(Msg::Loaded(Box::new(load)));
+        }
+    }
+
+    /// Home's three rows arrive separately now, so a test that wants a full home
+    /// screen has to hand over all three.
+    fn home_loads() -> [Load; 3] {
+        [
+            Load::ContinueWatching(container(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Half Watched","year":2001,"ratingKey":"55",
                      "duration":1000,"viewOffset":500}
                 ]}}"#,
-            ),
-            recent: container(r#"{"MediaContainer":{}}"#),
-            sections: container(
+            )),
+            Load::Recent(container(r#"{"MediaContainer":{}}"#)),
+            Load::Libraries(container(
                 r#"{"MediaContainer":{"Directory":[
                     {"key":"1","title":"Movies","type":"movie"},
                     {"key":"2","title":"TV Shows","type":"show"}
                 ]}}"#,
-            ),
-        }
+            )),
+        ]
     }
 
     fn labels(app: &App) -> Vec<String> {
@@ -875,7 +913,7 @@ mod tests {
     #[test]
     fn home_leads_with_continue_watching_and_skips_empty_groups() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         assert_eq!(
             labels(&app),
@@ -892,14 +930,14 @@ mod tests {
     #[test]
     fn the_cursor_starts_on_the_first_real_row_not_a_header() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         assert_eq!(app.screen().unwrap().state.selected(), Some(1));
     }
 
     #[test]
     fn moving_down_steps_over_headers() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.screen().unwrap().state.selected(), Some(3));
@@ -908,7 +946,7 @@ mod tests {
     #[test]
     fn the_cursor_stops_at_the_ends_instead_of_wrapping() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         // Row 0 is a header, so moving up from row 1 has nowhere to land.
         press(&mut app, KeyCode::Char('k'));
@@ -922,7 +960,7 @@ mod tests {
     #[test]
     fn first_and_last_jumps_land_on_real_rows() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.screen().unwrap().state.selected(), Some(4));
@@ -959,7 +997,7 @@ mod tests {
     #[tokio::test]
     async fn drilling_into_a_show_pushes_a_screen_and_going_back_pops_it() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "The Bear".into(),
@@ -983,7 +1021,7 @@ mod tests {
     #[test]
     fn back_at_the_root_is_a_no_op() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.stack.len(), 1);
@@ -993,7 +1031,7 @@ mod tests {
     #[tokio::test]
     async fn opening_a_library_issues_a_request() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('G'));
         press(&mut app, KeyCode::Enter);
@@ -1088,7 +1126,7 @@ mod tests {
     #[test]
     fn an_item_with_no_file_explains_itself_rather_than_starting_mpv() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Enter);
 
@@ -1124,7 +1162,7 @@ mod tests {
     #[test]
     fn moving_to_the_next_episode_records_the_last_one_without_stopping_the_player() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         app.handle(Msg::Playback(Playback::Started {
             title: "Andor - s01e01".into(),
         }));
@@ -1174,7 +1212,7 @@ mod tests {
     #[tokio::test]
     async fn finishing_an_item_marks_it_watched_in_the_loaded_rows() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         app.handle(Msg::Playback(Playback::Ended {
             rating_key: "55".into(),
@@ -1193,15 +1231,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_home_row_paints_without_waiting_for_the_others() {
+        let (mut app, _rx) = test_app();
+        let [continue_watching, _, _] = home_loads();
+
+        app.handle(Msg::Loaded(Box::new(continue_watching)));
+
+        assert_eq!(
+            labels(&app),
+            vec![
+                "# Continue Watching".to_string(),
+                "Half Watched (2001)".to_string()
+            ],
+            "the fast row is on screen before the slow one has landed"
+        );
+    }
+
+    #[tokio::test]
+    async fn home_rows_hold_their_order_whichever_arrives_first() {
+        let (mut app, _rx) = test_app();
+        let recent = Load::Recent(container(
+            r#"{"MediaContainer":{"Metadata":[
+                {"type":"movie","title":"Solaris","year":1972,"ratingKey":"9"}
+            ]}}"#,
+        ));
+        let [continue_watching, _, libraries] = home_loads();
+
+        app.handle(Msg::Loaded(Box::new(libraries)));
+        app.handle(Msg::Loaded(Box::new(recent)));
+        app.handle(Msg::Loaded(Box::new(continue_watching)));
+
+        assert_eq!(
+            labels(&app),
+            vec![
+                "# Continue Watching".to_string(),
+                "Half Watched (2001)".to_string(),
+                "# Recently Added".to_string(),
+                "Solaris (1972)".to_string(),
+                "# Libraries".to_string(),
+                "[Movies]".to_string(),
+                "[TV Shows]".to_string(),
+            ],
+            "arrival order must not decide the layout"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_late_home_row_does_not_discard_the_ones_already_shown() {
+        let (mut app, _rx) = test_app();
+        let [continue_watching, _, libraries] = home_loads();
+        app.handle(Msg::Loaded(Box::new(continue_watching)));
+
+        app.handle(Msg::Loaded(Box::new(libraries)));
+
+        let shown = labels(&app);
+        assert!(
+            shown.contains(&"Half Watched (2001)".to_string()),
+            "continue watching survived: {shown:?}"
+        );
+        assert!(shown.contains(&"[Movies]".to_string()), "libraries arrived");
+    }
+
+    #[tokio::test]
+    async fn an_empty_home_row_leaves_no_heading_behind() {
+        let (mut app, _rx) = test_app();
+
+        app.handle(Msg::Loaded(Box::new(Load::Recent(container(
+            r#"{"MediaContainer":{}}"#,
+        )))));
+
+        assert!(labels(&app).is_empty(), "no stranded heading");
+    }
+
+    #[tokio::test]
     async fn refreshing_home_keeps_the_cursor_where_the_viewer_left_it() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Char('j'));
         let before = app.screen().expect("home").state.selected();
         assert_eq!(before, Some(4), "parked on a library row");
 
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         assert_eq!(
             app.screen().expect("home").state.selected(),
@@ -1213,7 +1324,7 @@ mod tests {
     #[tokio::test]
     async fn marking_an_item_watched_refetches_home_once_plex_has_it() {
         let (mut app, mut rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('w'));
         // The scrobble cannot reach a real server, so it reports instead of refreshing.
@@ -1234,18 +1345,22 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_message_refetches_home() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         let before = app.pending;
 
         app.handle(Msg::Refresh);
 
-        assert_eq!(app.pending, before + 1, "a home fetch is in flight");
+        assert_eq!(
+            app.pending,
+            before + 3,
+            "all three of home's rows are refetched"
+        );
     }
 
     #[tokio::test]
     async fn refreshing_home_after_playback_leaves_the_viewer_where_they_were() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         press(&mut app, KeyCode::Enter);
         app.handle(Msg::Loaded(Box::new(library_load())));
         let browsing = app.screen().expect("a library screen").title.clone();
@@ -1256,7 +1371,7 @@ mod tests {
             duration_ms: 1000,
         }));
         // The refetch that Ended kicked off comes back.
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         assert_eq!(
             app.screen().expect("still somewhere").title,
@@ -1270,7 +1385,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_partway_records_the_resume_point() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         app.handle(Msg::Playback(Playback::Ended {
             rating_key: "55".into(),
@@ -1303,7 +1418,7 @@ mod tests {
     #[tokio::test]
     async fn w_toggles_watched_state_immediately() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('w'));
         let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
@@ -1347,7 +1462,7 @@ mod tests {
     #[test]
     fn the_search_prompt_edits_and_cancels() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('f'));
         assert_eq!(typed(&app), Some(""));
@@ -1363,7 +1478,7 @@ mod tests {
     #[test]
     fn keys_typed_into_the_search_prompt_do_not_reach_the_list() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         let before = app.screen().unwrap().state.selected();
 
         press(&mut app, KeyCode::Char('f'));
@@ -1378,7 +1493,7 @@ mod tests {
     #[test]
     fn an_empty_search_does_not_open_a_screen() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('f'));
         press(&mut app, KeyCode::Char(' '));
@@ -1424,7 +1539,7 @@ mod tests {
     #[tokio::test]
     async fn enter_keeps_the_filter_but_escape_lifts_it_before_leaving() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
         app.handle(Msg::Loaded(Box::new(library_load())));
 
         press(&mut app, KeyCode::Char('/'));
@@ -1458,7 +1573,7 @@ mod tests {
     #[test]
     fn help_opens_on_question_mark_and_any_key_dismisses_it() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('?'));
         assert!(app.help);
@@ -1472,7 +1587,7 @@ mod tests {
     #[test]
     fn quitting_sets_the_flag() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(home_load())));
+        fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('q'));
         assert!(app.quit);

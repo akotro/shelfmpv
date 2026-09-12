@@ -13,6 +13,14 @@ pub struct Config {
     pub token: Option<String>,
     /// `clientIdentifier` of the chosen server resource.
     pub server_id: Option<String>,
+    /// Address the server last answered on, remembered so startup can skip asking
+    /// plex.tv which is by far the slowest part of connecting.
+    #[serde(default)]
+    pub server_uri: Option<String>,
+    /// The server's own access token, which arrives with the plex.tv resource and so
+    /// has to be kept alongside the address for the shortcut to be usable.
+    #[serde(default)]
+    pub server_token: Option<String>,
 }
 
 impl Config {
@@ -36,6 +44,8 @@ impl Config {
                     client_id: uuid::Uuid::new_v4().to_string(),
                     token: None,
                     server_id: None,
+                    server_uri: None,
+                    server_token: None,
                 };
                 cfg.save()?;
                 Ok(cfg)
@@ -59,6 +69,30 @@ impl Config {
         self.token
             .as_deref()
             .context("not signed in - run `plexmpv login`")
+    }
+
+    /// The remembered address, usable only if the matching token came with it.
+    pub fn connection(&self) -> Option<(&str, &str)> {
+        Some((self.server_uri.as_deref()?, self.server_token.as_deref()?))
+    }
+
+    pub fn cache_connection(&mut self, uri: &str, token: &str) {
+        self.server_uri = Some(uri.to_string());
+        self.server_token = Some(token.to_string());
+    }
+
+    pub fn clear_connection(&mut self) {
+        self.server_uri = None;
+        self.server_token = None;
+    }
+
+    /// Pointing at a different server has to drop the remembered address, which belongs
+    /// to the old one.
+    pub fn select_server(&mut self, id: &str) {
+        if self.server_id.as_deref() != Some(id) {
+            self.clear_connection();
+        }
+        self.server_id = Some(id.to_string());
     }
 }
 

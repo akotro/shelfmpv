@@ -2,6 +2,7 @@
 pub use image;
 
 pub mod config;
+pub mod connect;
 pub mod event;
 pub mod mpv;
 pub mod playback;

@@ -3,13 +3,13 @@ use serde::Deserialize;
 use super::de;
 
 /// Every Plex response is `{"MediaContainer": {...}}`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Envelope {
     #[serde(rename = "MediaContainer")]
     pub media_container: MediaContainer,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaContainer {
     #[serde(default, deserialize_with = "de::opt_i64")]
@@ -39,7 +39,7 @@ impl MediaContainer {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Directory {
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -54,7 +54,7 @@ pub struct Directory {
     pub agent: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hub {
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -73,7 +73,7 @@ pub struct Hub {
     pub directory: Vec<Directory>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metadata {
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -188,7 +188,7 @@ impl Metadata {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Media {
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -211,7 +211,7 @@ pub struct Media {
     pub part: Vec<Part>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Part {
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -231,7 +231,7 @@ pub struct Part {
     pub stream: Vec<Stream>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stream {
     #[serde(default, deserialize_with = "de::opt_string")]

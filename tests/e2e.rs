@@ -97,6 +97,25 @@ impl Session {
         self.writer.flush().expect("flush keys");
     }
 
+    /// Home's rows are fetched independently and land in any order, so waiting on one of
+    /// them says nothing about the others.
+    fn wait_for_all(&mut self, needles: &[&str]) -> String {
+        let deadline = Instant::now() + READY;
+        while Instant::now() < deadline {
+            let seen = self.output();
+            if needles.iter().all(|needle| seen.contains(needle)) {
+                return seen;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let seen = self.output();
+        let missing: Vec<&&str> = needles
+            .iter()
+            .filter(|needle| !seen.contains(**needle))
+            .collect();
+        panic!("timed out waiting for {missing:?}\n--- screen ---\n{seen}");
+    }
+
     fn wait_for_exit(&mut self) -> u32 {
         let deadline = Instant::now() + READY;
         while Instant::now() < deadline {
@@ -259,11 +278,9 @@ async fn browse_drill_down_search_and_quit() {
 
     let mut session = Session::start(&config, &stub.uri());
 
-    let home = session.wait_for("CONTINUE WATCHING");
+    let home = session.wait_for_all(&["CONTINUE WATCHING", "RECENTLY ADDED", "LIBRARIES"]);
     assert!(home.contains("Andor - s01e04 - Reckoning"), "{home}");
     assert!(home.contains("50%"), "resume progress should show: {home}");
-    assert!(home.contains("RECENTLY ADDED"), "{home}");
-    assert!(home.contains("LIBRARIES"), "{home}");
 
     // Four rows down from Continue Watching lands on TV Shows, skipping headers.
     session.send("jjjj\r");

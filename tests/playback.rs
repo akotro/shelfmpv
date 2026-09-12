@@ -462,15 +462,11 @@ async fn quitting_right_after_w_still_marks_the_item_watched() {
 
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
     let mut app = App::new(test_server(stub.uri()), tx);
-    app.handle(Msg::Loaded(Box::new(Load::Home {
-        continue_watching: container(
-            r#"{"MediaContainer":{"Metadata":[
+    app.handle(Msg::Loaded(Box::new(Load::ContinueWatching(container(
+        r#"{"MediaContainer":{"Metadata":[
                 {"type":"movie","title":"Stalker","ratingKey":"77","duration":100,"viewOffset":50}
             ]}}"#,
-        ),
-        recent: container(r#"{"MediaContainer":{}}"#),
-        sections: container(r#"{"MediaContainer":{}}"#),
-    })));
+    )))));
 
     app.handle(Msg::Input(Event::Key(KeyEvent::new(
         KeyCode::Char('w'),

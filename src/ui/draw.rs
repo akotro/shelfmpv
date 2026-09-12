@@ -78,9 +78,11 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let tally = tally(app);
-    let [crumbs, count] =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(tally.width() as u16 + 1)])
-            .areas(area);
+    let [crumbs, count] = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(tally.width() as u16 + 1),
+    ])
+    .areas(area);
 
     frame.render_widget(Paragraph::new(Line::from(spans)), crumbs);
     frame.render_widget(Paragraph::new(tally.right_aligned()), count);
@@ -133,7 +135,10 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Paragraph::new(lines).block(
             Block::bordered()
                 .border_style(Style::new().fg(theme::RULE))
-                .title(Span::styled(" keys ", Style::new().fg(theme::ACCENT).bold())),
+                .title(Span::styled(
+                    " keys ",
+                    Style::new().fg(theme::ACCENT).bold(),
+                )),
         ),
         popup,
     );
@@ -266,8 +271,7 @@ fn draw_facts(frame: &mut Frame, item: &Metadata, area: Rect) {
     frame.render_widget(Paragraph::new(Text::from(heading)), top);
 
     if let Some(progress) = progress {
-        let [line, _] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bar);
+        let [line, _] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bar);
         frame.render_widget(
             LineGauge::default()
                 .filled_symbol("━")
@@ -285,11 +289,17 @@ fn draw_facts(frame: &mut Frame, item: &Metadata, area: Rect) {
 
     let mut lines = Vec::new();
     if let Some(summary) = item.summary.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(Line::styled(summary.to_string(), Style::new().fg(theme::TEXT)));
+        lines.push(Line::styled(
+            summary.to_string(),
+            Style::new().fg(theme::TEXT),
+        ));
     }
     if let Some(media) = item.best_media() {
         let specs: Vec<String> = [
-            media.width.zip(media.height).map(|(w, h)| format!("{w}x{h}")),
+            media
+                .width
+                .zip(media.height)
+                .map(|(w, h)| format!("{w}x{h}")),
             media.video_codec.clone(),
             media.audio_codec.clone(),
             media.container.clone(),
@@ -347,12 +357,14 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         let [top, bar] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
 
-        let elapsed = format!("{} / {} ", clock(playing.position_ms), clock(playing.duration_ms));
-        let [title, clock] = Layout::horizontal([
-            Constraint::Min(0),
-            Constraint::Length(elapsed.len() as u16),
-        ])
-        .areas(top);
+        let elapsed = format!(
+            "{} / {} ",
+            clock(playing.position_ms),
+            clock(playing.duration_ms)
+        );
+        let [title, clock] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(elapsed.len() as u16)])
+                .areas(top);
 
         let marker = if playing.paused { "⏸" } else { "▶" };
         frame.render_widget(

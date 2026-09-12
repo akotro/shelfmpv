@@ -1,8 +1,10 @@
 //! Integration tests for the Plex HTTP layer, against a stub server.
 
+use std::time::{Duration, Instant};
+
 use plexmpv::plex::client::{Connection, Resource};
 use plexmpv::plex::{auth, Http, Page};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn http(server: &MockServer) -> Http {
@@ -481,4 +483,209 @@ async fn a_rejected_track_choice_is_reported_rather_than_swallowed() {
         .await;
 
     assert!(server.select_streams("77", None, Some("0")).await.is_err());
+}
+
+#[tokio::test]
+async fn a_remembered_address_that_still_answers_needs_no_trip_to_plex_tv() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/identity"))
+        .and(header("X-Plex-Token", "SERVER_TOKEN"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "machineIdentifier": "server-id" }
+        })))
+        .expect(1)
+        .mount(&stub)
+        .await;
+
+    assert!(
+        http(&stub).reachable(&stub.uri(), "SERVER_TOKEN").await,
+        "the shortcut should be taken"
+    );
+}
+
+#[tokio::test]
+async fn a_remembered_address_that_rejects_the_token_is_not_reused() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/identity"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&stub)
+        .await;
+
+    assert!(
+        !http(&stub).reachable(&stub.uri(), "STALE_TOKEN").await,
+        "a rejected token has to fall back to discovery"
+    );
+}
+
+#[tokio::test]
+async fn a_remembered_address_that_has_gone_away_is_not_reused() {
+    // Nothing is listening on this port, so the probe fails rather than hanging.
+    assert!(
+        !Http::new("test-client")
+            .expect("client builds")
+            .reachable("http://127.0.0.1:1", "SERVER_TOKEN")
+            .await,
+        "an address that no longer answers has to fall back to discovery"
+    );
+}
+
+/// Accepts connections and then says nothing, so a probe waits out its timeout rather
+/// than failing immediately the way a closed port does.
+async fn blackhole_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn identity_after(server: &MockServer, delay: Duration) {
+    Mock::given(method("GET"))
+        .and(path("/identity"))
+        .respond_with(ResponseTemplate::new(200).set_delay(delay).set_body_json(
+            serde_json::json!({
+                "MediaContainer": { "machineIdentifier": "server-id" }
+            }),
+        ))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_slow_local_address_still_wins_over_a_quick_remote_one() {
+    let slow = MockServer::start().await;
+    identity_after(&slow, Duration::from_millis(300)).await;
+    let quick = MockServer::start().await;
+    identity_ok(&quick).await;
+
+    let resource = resource(
+        vec![
+            connection(&quick.uri(), false),
+            connection(&slow.uri(), true),
+        ],
+        Some("SERVER"),
+    );
+
+    let stub = MockServer::start().await;
+    let server = http(&stub).connect(&resource).await.expect("connects");
+
+    assert_eq!(
+        server.base,
+        slow.uri(),
+        "the better-ranked address should win even when it answers later"
+    );
+}
+
+#[tokio::test]
+async fn the_best_ranked_answer_returns_without_waiting_for_the_rest() {
+    let quick = MockServer::start().await;
+    identity_ok(&quick).await;
+    let crawling = MockServer::start().await;
+    identity_after(&crawling, Duration::from_secs(10)).await;
+
+    let resource = resource(
+        vec![
+            connection(&quick.uri(), true),
+            connection(&crawling.uri(), false),
+        ],
+        Some("SERVER"),
+    );
+
+    let stub = MockServer::start().await;
+    let started = Instant::now();
+    let server = http(&stub).connect(&resource).await.expect("connects");
+    let waited = started.elapsed();
+
+    assert_eq!(server.base, quick.uri());
+    assert!(
+        waited < Duration::from_secs(2),
+        "should not have waited on the losing probe, took {waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_local_address_that_hangs_gives_up_early_and_the_remote_answer_is_already_in() {
+    let quick = MockServer::start().await;
+    identity_ok(&quick).await;
+
+    let resource = resource(
+        vec![
+            connection(&blackhole_url().await, true),
+            connection(&quick.uri(), false),
+        ],
+        Some("SERVER"),
+    );
+
+    let stub = MockServer::start().await;
+    let started = Instant::now();
+    let server = http(&stub).connect(&resource).await.expect("connects");
+    let waited = started.elapsed();
+
+    assert_eq!(server.base, quick.uri());
+    assert!(
+        waited >= Duration::from_millis(300),
+        "the local probe should have been waited out to keep the ranking, took {waited:?}"
+    );
+    assert!(
+        waited < Duration::from_millis(1500),
+        "a hanging local address should cost its own short timeout, not the remote one's, \
+         and the remote probe should have run alongside it; took {waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_usable_connection_reports_which_server_could_not_be_reached() {
+    let resource = resource(vec![connection(&blackhole_url().await, true)], Some("T"));
+
+    let stub = MockServer::start().await;
+    let started = Instant::now();
+    let failure = http(&stub)
+        .connect(&resource)
+        .await
+        .expect_err("nothing answers");
+    let waited = started.elapsed();
+
+    assert!(
+        waited < Duration::from_millis(1500),
+        "a local probe should not be given the full remote timeout, took {waited:?}"
+    );
+    assert!(
+        format!("{failure:#}").contains("could not reach server 'poemu'"),
+        "unhelpful error: {failure:#}"
+    );
+}
+
+#[tokio::test]
+async fn two_dead_addresses_cost_one_timeout_between_them_not_one_each() {
+    let quick = MockServer::start().await;
+    identity_ok(&quick).await;
+
+    let resource = resource(
+        vec![
+            connection(&blackhole_url().await, true),
+            connection(&blackhole_url().await, true),
+            connection(&quick.uri(), false),
+        ],
+        Some("SERVER"),
+    );
+
+    let stub = MockServer::start().await;
+    let started = Instant::now();
+    let server = http(&stub).connect(&resource).await.expect("connects");
+    let waited = started.elapsed();
+
+    assert_eq!(server.base, quick.uri());
+    assert!(
+        waited < Duration::from_millis(800),
+        "the two dead probes should have been in flight together, so their timeouts \
+         overlap instead of adding up; took {waited:?}"
+    );
 }

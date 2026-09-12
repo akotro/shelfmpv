@@ -7,9 +7,9 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use plexmpv::event::{Load, Msg, Playback, Source};
+use plexmpv::image::{DynamicImage, Rgb, RgbImage};
 use plexmpv::plex::models::{Envelope, MediaContainer};
 use plexmpv::plex::{Http, Server};
-use plexmpv::image::{DynamicImage, Rgb, RgbImage};
 use plexmpv::ui::app::{App, Prompt, PromptKind};
 use plexmpv::ui::draw;
 use plexmpv::ui::poster::Posters;
@@ -79,9 +79,17 @@ fn press(app: &mut App, code: KeyCode) {
     ))));
 }
 
-fn home_load() -> Load {
-    Load::Home {
-        continue_watching: container(
+fn fill_home(app: &mut App) {
+    for load in home_loads() {
+        app.handle(Msg::Loaded(Box::new(load)));
+    }
+}
+
+/// Home's three rows arrive separately now, so a test that wants a full home
+/// screen has to hand over all three.
+fn home_loads() -> [Load; 3] {
+    [
+        Load::ContinueWatching(container(
             r#"{"MediaContainer":{"Metadata":[
                 {"type":"episode","title":"Junk Jungle","ratingKey":"1",
                  "grandparentTitle":"Ghost in the Shell","parentIndex":1,"index":3,
@@ -89,25 +97,25 @@ fn home_load() -> Load {
                  "summary":"Kusanagi and Togusa take their suspect into custody.",
                  "Media":[{"width":1920,"height":1080,"videoCodec":"h264","audioCodec":"eac3"}]}
             ]}}"#,
-        ),
-        recent: container(
+        )),
+        Load::Recent(container(
             r#"{"MediaContainer":{"Metadata":[
                 {"type":"movie","title":"The Last Duel","year":2021,"ratingKey":"2"}
             ]}}"#,
-        ),
-        sections: container(
+        )),
+        Load::Libraries(container(
             r#"{"MediaContainer":{"Directory":[
                 {"key":"1","title":"Movies","type":"movie"},
                 {"key":"2","title":"TV Shows","type":"show"}
             ]}}"#,
-        ),
-    }
+        )),
+    ]
 }
 
 #[test]
 fn the_home_screen_leads_with_continue_watching() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let screen = render(&mut app, 100, 12);
 
@@ -131,11 +139,14 @@ fn the_home_screen_leads_with_continue_watching() {
 #[test]
 fn the_detail_pane_describes_the_selected_item() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let detail = detail_pane(&mut app);
 
-    assert!(detail.contains("Ghost in the Shell \u{b7} S01E03"), "{detail}");
+    assert!(
+        detail.contains("Ghost in the Shell \u{b7} S01E03"),
+        "{detail}"
+    );
     assert!(detail.contains("Junk Jungle"), "{detail}");
     assert!(detail.contains("episode"), "{detail}");
     assert!(
@@ -152,7 +163,7 @@ fn the_detail_pane_describes_the_selected_item() {
 #[test]
 fn the_detail_pane_is_blank_for_a_library_row() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     assert!(detail_pane(&mut app).contains("Junk Jungle"));
 
@@ -164,7 +175,7 @@ fn the_detail_pane_is_blank_for_a_library_row() {
 #[test]
 fn the_breadcrumb_tracks_the_navigation_stack() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "TV Shows".into(),
         source: Source::Section("2".into()),
@@ -225,7 +236,7 @@ fn watch_state_markers_distinguish_seen_partial_and_unseen() {
 #[test]
 fn the_status_bar_shows_hints_when_idle() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let screen = render(&mut app, 100, 8);
     assert_eq!(
@@ -237,7 +248,7 @@ fn the_status_bar_shows_hints_when_idle() {
 #[test]
 fn the_status_bar_shows_the_position_while_mpv_plays() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
     app.handle(Msg::Playback(Playback::Started {
         title: "Stalker (1979)".into(),
     }));
@@ -250,7 +261,10 @@ fn the_status_bar_shows_the_position_while_mpv_plays() {
     let screen = render(&mut app, 100, 8);
     let (transport, bar) = (screen[6].clone(), screen[7].clone());
 
-    assert!(transport.starts_with(" \u{25b6} Stalker (1979)"), "{transport:?}");
+    assert!(
+        transport.starts_with(" \u{25b6} Stalker (1979)"),
+        "{transport:?}"
+    );
     assert!(transport.contains("1:02:03 / 2:41:00"), "{transport:?}");
     assert!(
         bar.starts_with(" \u{2501}"),
@@ -265,7 +279,7 @@ fn the_status_bar_shows_the_position_while_mpv_plays() {
 #[test]
 fn a_paused_player_looks_different_from_a_playing_one() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
     app.handle(Msg::Playback(Playback::Started {
         title: "Stalker".into(),
     }));
@@ -286,7 +300,7 @@ fn a_paused_player_looks_different_from_a_playing_one() {
 #[test]
 fn an_error_takes_the_status_bar_back_from_the_player() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
     app.handle(Msg::Playback(Playback::Started {
         title: "Stalker".into(),
     }));
@@ -299,7 +313,7 @@ fn an_error_takes_the_status_bar_back_from_the_player() {
 #[test]
 fn the_header_spins_while_a_request_is_in_flight() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let idle = render(&mut app, 100, 8)[0].clone();
 
@@ -315,7 +329,7 @@ fn the_header_spins_while_a_request_is_in_flight() {
 #[test]
 fn the_status_bar_distinguishes_the_two_prompts_while_typing() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     app.prompt = Some(Prompt {
         kind: PromptKind::Filter,
@@ -333,7 +347,7 @@ fn the_status_bar_distinguishes_the_two_prompts_while_typing() {
 #[test]
 fn the_help_popup_covers_the_list_and_lists_the_keys() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let before = render(&mut app, 100, 24);
     assert!(before.iter().any(|l| l.contains("Kusanagi and Togusa")));
@@ -357,7 +371,7 @@ fn the_help_popup_covers_the_list_and_lists_the_keys() {
 #[test]
 fn an_error_replaces_the_hints() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
     app.pending = 1;
     app.handle(Msg::Failed("could not reach server 'poemu'".into()));
 
@@ -379,7 +393,7 @@ fn nothing_loaded_yet_renders_a_loading_frame_rather_than_panicking() {
 async fn artwork_gets_a_slot_of_its_own_above_the_text() {
     let (mut app, _rx) = test_app();
     app.posters = Posters::halfblocks();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let detail = detail_pane(&mut app);
     let heading = detail
@@ -397,7 +411,7 @@ async fn artwork_gets_a_slot_of_its_own_above_the_text() {
 async fn a_poster_fills_its_slot_once_it_arrives() {
     let (mut app, _rx) = test_app();
     app.posters = Posters::halfblocks();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let waiting = detail_pane(&mut app);
     app.handle(Msg::Poster("1".into(), Box::new(swatch())));
@@ -412,7 +426,7 @@ async fn a_poster_fills_its_slot_once_it_arrives() {
 #[tokio::test]
 async fn no_artwork_slot_is_reserved_when_the_terminal_cannot_draw_one() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let detail = detail_pane(&mut app);
     let heading = detail
@@ -420,7 +434,10 @@ async fn no_artwork_slot_is_reserved_when_the_terminal_cannot_draw_one() {
         .position(|line| line.contains("Junk Jungle"))
         .expect("the heading should be somewhere in the pane");
 
-    assert_eq!(heading, 2, "the text should start at the top of the pane: {detail}");
+    assert_eq!(
+        heading, 2,
+        "the text should start at the top of the pane: {detail}"
+    );
 }
 
 #[test]
@@ -439,7 +456,7 @@ fn an_empty_library_renders_an_empty_list_without_panicking() {
 #[test]
 fn a_narrow_terminal_still_renders() {
     let (mut app, _rx) = test_app();
-    app.handle(Msg::Loaded(Box::new(home_load())));
+    fill_home(&mut app);
 
     let screen = render(&mut app, 20, 5);
     assert_eq!(screen.len(), 5);

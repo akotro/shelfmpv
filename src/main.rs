@@ -1,7 +1,8 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use plexmpv::config::Config;
+use plexmpv::connect;
 use plexmpv::plex::models::{MediaContainer, Metadata};
 use plexmpv::plex::{auth, Http, Page, Server};
 use plexmpv::ui;
@@ -181,7 +182,7 @@ async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
     match resources.as_slice() {
         [] => println!("No servers found on this account."),
         [only] => {
-            cfg.server_id = Some(only.client_identifier.clone());
+            cfg.select_server(&only.client_identifier);
             cfg.save()?;
             println!("Using server '{}'.", only.name);
         }
@@ -199,6 +200,7 @@ fn logout() -> Result<()> {
     let mut cfg = Config::load()?;
     cfg.token = None;
     cfg.server_id = None;
+    cfg.clear_connection();
     cfg.save()?;
     println!("Signed out. Client identifier kept so progress stays attributed.");
     Ok(())
@@ -240,30 +242,42 @@ async fn use_server(needle: &str) -> Result<()> {
         .find(|r| r.name.eq_ignore_ascii_case(needle) || r.client_identifier == needle)
         .with_context(|| format!("no server matching '{needle}'"))?;
 
-    cfg.server_id = Some(found.client_identifier.clone());
+    cfg.select_server(&found.client_identifier);
     cfg.save()?;
     println!("Using server '{}'.", found.name);
     Ok(())
 }
 
 async fn connect() -> Result<Server> {
-    let cfg = Config::load()?;
+    let mut cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;
-    let resources = http.resources(cfg.token()?).await?;
 
-    let resource = match cfg.server_id.as_deref() {
-        Some(id) => resources
-            .iter()
-            .find(|r| r.client_identifier == id)
-            .with_context(|| format!("saved server {id} is no longer available"))?,
-        None => match resources.as_slice() {
-            [only] => only,
-            [] => bail!("no servers on this account"),
-            _ => bail!("multiple servers - pick one with `plexmpv use-server <name>`"),
-        },
-    };
+    match connect::reach(&http, &cfg).await? {
+        connect::Reached::Cache(server) => {
+            refresh_in_background(http, cfg);
+            Ok(server)
+        }
+        connect::Reached::Discovery { server, token } => {
+            cfg.cache_connection(&server.base, &token);
+            cfg.save()?;
+            Ok(server)
+        }
+    }
+}
 
-    http.connect(resource).await
+/// A remembered address that still answers is not necessarily the one the server wants
+/// used, and it may move while nothing is looking. Re-check off the critical path so the
+/// cache heals before anyone waits on it failing.
+fn refresh_in_background(http: Http, cfg: Config) {
+    tokio::spawn(async move {
+        let refreshed = connect::discover(&http, &cfg)
+            .await
+            .and_then(|(server, token)| connect::remember(&cfg, &server.base, &token));
+
+        if let Err(e) = refreshed {
+            tracing::debug!(error = format!("{e:#}"), "background rediscovery failed");
+        }
+    });
 }
 
 fn open_browser(url: &str) {
