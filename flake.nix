@@ -10,13 +10,16 @@
   };
 
   outputs =
-    { nixpkgs, rust-overlay, ... }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+      ...
+    }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
-        "aarch64-darwin"
       ];
       forAllSystems =
         f:
@@ -63,14 +66,19 @@
         }
       );
 
+      checks = forAllSystems (pkgs: {
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.plexmpv;
+      });
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          # Deliberately no mpv: plexmpv launches whichever mpv is on PATH, and a
-          # pinned one here would shadow the user's own scripts and config.
           packages = [
             (toolchainOf pkgs)
+            pkgs.cargo-nextest
             pkgs.cargo-watch
             pkgs.pkg-config
+
+            pkgs.nix-fast-build
           ];
         };
       });
