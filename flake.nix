@@ -73,12 +73,13 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [
+            pkgs.just
+            pkgs.nix-fast-build
+
             (toolchainOf pkgs)
             pkgs.cargo-nextest
             pkgs.cargo-watch
             pkgs.pkg-config
-
-            pkgs.nix-fast-build
           ];
         };
       });
