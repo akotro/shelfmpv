@@ -21,6 +21,10 @@ pub struct Config {
     /// has to be kept alongside the address for the shortcut to be usable.
     #[serde(default)]
     pub server_token: Option<String>,
+    #[serde(default)]
+    pub cast: crate::cast::Options,
+    #[serde(flatten)]
+    pub settings: crate::settings::Options,
 }
 
 impl Config {
@@ -46,6 +50,8 @@ impl Config {
                     server_id: None,
                     server_uri: None,
                     server_token: None,
+                    cast: Default::default(),
+                    settings: Default::default(),
                 };
                 cfg.save()?;
                 Ok(cfg)

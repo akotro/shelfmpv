@@ -4,8 +4,9 @@ use ratatui::widgets::ListState;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use crate::cast;
 use crate::event::{Load, Msg, Playback, Source};
-use crate::playback;
+use crate::playback::{self, Kind};
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline;
 use crate::plex::{Page, Server};
@@ -195,6 +196,9 @@ impl Screen {
 /// What the status bar shows while mpv runs.
 pub struct Playing {
     pub title: String,
+    pub rating_key: String,
+    pub key: String,
+    pub kind: Kind,
     pub position_ms: i64,
     pub duration_ms: i64,
     pub paused: bool,
@@ -218,6 +222,12 @@ pub struct App {
     /// Replaced with `Posters::detect()` once the terminal has been asked what it can
     /// draw. Disabled until then, so nothing fetches artwork it cannot show.
     pub posters: Posters,
+    /// Set when plexmpv is castable. Everything that happens to playback is mirrored
+    /// here so remote controllers see it.
+    pub cast: Option<std::sync::Arc<cast::Shared>>,
+    /// How to launch mpv. Defaulted here so tests need not care, and replaced by
+    /// `ui::run` with what the config, environment and command line settled on.
+    pub mpv: crate::mpv::Settings,
     home: HomeRows,
 }
 
@@ -247,6 +257,8 @@ impl App {
             quit: false,
             posters: Posters::disabled(),
             home: HomeRows::default(),
+            cast: None,
+            mpv: crate::mpv::Settings::default(),
         }
     }
 
@@ -281,6 +293,7 @@ impl App {
                 }
             }
             Msg::Playback(playback) => self.on_playback(playback),
+            Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster(key, image) => self.posters.insert(key, *image),
         }
         // Every message that can move the cursor lands here, so this is the one place
@@ -320,12 +333,31 @@ impl App {
 
     fn on_playback(&mut self, playback: Playback) {
         match playback {
-            Playback::Started { title } => {
+            Playback::Started {
+                title,
+                rating_key,
+                key,
+                kind,
+                duration_ms,
+            } => {
                 self.status = None;
+                if let Some(cast) = self.cast.as_ref() {
+                    cast.started(cast::Snapshot {
+                        kind,
+                        rating_key: rating_key.clone(),
+                        key: key.clone(),
+                        time_ms: 0,
+                        duration_ms,
+                        paused: false,
+                    });
+                }
                 self.playing = Some(Playing {
                     title,
+                    rating_key,
+                    key,
+                    kind,
                     position_ms: 0,
-                    duration_ms: 0,
+                    duration_ms,
                     paused: false,
                 });
             }
@@ -339,6 +371,9 @@ impl App {
                     playing.duration_ms = duration_ms;
                     playing.paused = paused;
                 }
+                if let Some(cast) = self.cast.as_ref() {
+                    cast.progress(position_ms, duration_ms, paused);
+                }
             }
             Playback::Advanced {
                 rating_key,
@@ -350,14 +385,14 @@ impl App {
                 position_ms,
                 duration_ms,
             } => {
-                self.playing = None;
                 self.player = None;
+                self.clear_playing();
                 self.mark_progress(&rating_key, position_ms, duration_ms);
                 self.load_home();
             }
             Playback::Failed(error) => {
-                self.playing = None;
                 self.player = None;
+                self.clear_playing();
                 self.status = Some(error);
             }
         }
@@ -570,16 +605,66 @@ impl App {
         };
         match play_request(&self.server, item) {
             Err(reason) => self.status = Some(reason),
-            Ok(request) => {
-                self.status = Some(format!("starting {}", request.entry.title));
-                self.stop_player();
-                self.player = Some(playback::play(
-                    self.server.clone(),
-                    request,
-                    self.tx.clone(),
-                ));
-            }
+            Ok(request) => self.launch(request),
         }
+    }
+
+    fn launch(&mut self, request: playback::Request) {
+        self.status = Some(format!("starting {}", request.entry.title));
+        self.stop_player();
+        self.player = Some(playback::play(
+            self.server.clone(),
+            self.mpv.clone(),
+            request,
+            self.tx.clone(),
+        ));
+    }
+
+    /// Do as another device asks. Commands take the same route a keypress does, so the
+    /// task that owns the mpv socket remains its only writer.
+    fn on_cast(&mut self, remote: cast::Remote) {
+        match remote {
+            cast::Remote::Play { key, offset_ms } => {
+                self.spawn(move |server| async move {
+                    Ok(Load::Cast {
+                        container: server.container(&key, None).await?,
+                        offset_ms,
+                    })
+                });
+            }
+            cast::Remote::Stop => self.stop_player(),
+            cast::Remote::Player(command) => {
+                // mpv is never asked what its volume is, so the timeline only knows
+                // what we set it to and has to be told here.
+                if let (playback::Command::Volume(percent), Some(cast)) =
+                    (&command, self.cast.as_ref())
+                {
+                    cast.volume(*percent);
+                }
+                if let Some(player) = self.player.as_ref() {
+                    player.command(command);
+                }
+            }
+            cast::Remote::Navigate(nav) => self.navigate(nav),
+        }
+    }
+
+    fn navigate(&mut self, nav: cast::Nav) {
+        let code = match nav {
+            cast::Nav::Up => KeyCode::Up,
+            cast::Nav::Down => KeyCode::Down,
+            cast::Nav::Left => KeyCode::Left,
+            cast::Nav::Right => KeyCode::Right,
+            cast::Nav::Select => KeyCode::Enter,
+            cast::Nav::Back => KeyCode::Esc,
+            // Home is the bottom of the stack, so going there is unwinding rather than
+            // a keypress; `KeyCode::Home` means "top of the list" to the keyboard.
+            cast::Nav::Home => {
+                self.stack.truncate(1);
+                return;
+            }
+        };
+        self.on_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
     /// Tear down any running mpv without blocking the draw loop. The task still posts
@@ -588,7 +673,14 @@ impl App {
         if let Some(player) = self.player.take() {
             self.writes.spawn(player.shutdown());
         }
+        self.clear_playing();
+    }
+
+    fn clear_playing(&mut self) {
         self.playing = None;
+        if let Some(cast) = self.cast.as_ref() {
+            cast.stopped();
+        }
     }
 
     fn maybe_load_more(&mut self) {
@@ -764,6 +856,19 @@ impl App {
                 screen.paged = paged;
                 self.stack.push(screen);
             }
+            Load::Cast {
+                container,
+                offset_ms,
+            } => {
+                let Some(item) = container.metadata.first() else {
+                    self.status = Some("that item is not on this server".into());
+                    return;
+                };
+                match cast_request(&self.server, item, offset_ms) {
+                    Err(reason) => self.status = Some(reason),
+                    Ok(request) => self.launch(request),
+                }
+            }
             Load::Page { container } => {
                 if let Some(screen) = self.stack.last_mut() {
                     screen.paged += container.metadata.len();
@@ -783,20 +888,38 @@ impl App {
 fn play_request(server: &Server, item: &Metadata) -> Result<playback::Request, String> {
     Ok(playback::Request {
         entry: playback::Entry::from_metadata(server, item)?,
-        season: season_of(item),
+        siblings: siblings_of(item),
     })
 }
 
-/// Only episodes get a playlist; a film has nothing to step to.
-fn season_of(item: &Metadata) -> Option<playback::Season> {
-    if item.kind.as_deref() != Some("episode") {
-        return None;
+/// The same, for an item a controller chose. Its offset wins over Plex's stored resume
+/// point, because it is what the person just picked.
+fn cast_request(
+    server: &Server,
+    item: &Metadata,
+    offset_ms: i64,
+) -> Result<playback::Request, String> {
+    let mut request = play_request(server, item)?;
+    request.entry.start_ms = offset_ms;
+    Ok(request)
+}
+
+/// An episode queues its season and a track queues its album; a film has nothing to
+/// step to.
+fn siblings_of(item: &Metadata) -> Option<playback::Siblings> {
+    match item.kind.as_deref() {
+        Some("episode") => Some(playback::Siblings {
+            rating_key: item.parent_rating_key.clone()?,
+            show: item.grandparent_rating_key.clone(),
+            index: item.parent_index,
+        }),
+        Some("track") => Some(playback::Siblings {
+            rating_key: item.parent_rating_key.clone()?,
+            show: None,
+            index: None,
+        }),
+        _ => None,
     }
-    Some(playback::Season {
-        rating_key: item.parent_rating_key.clone()?,
-        show: item.grandparent_rating_key.clone(),
-        index: item.parent_index,
-    })
 }
 
 async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
@@ -896,6 +1019,16 @@ mod tests {
                 ]}}"#,
             )),
         ]
+    }
+
+    fn started(title: &str) -> Msg {
+        Msg::Playback(Playback::Started {
+            title: title.into(),
+            rating_key: "1".into(),
+            key: "/library/metadata/1".into(),
+            kind: Kind::Video,
+            duration_ms: 0,
+        })
     }
 
     fn labels(app: &App) -> Vec<String> {
@@ -1039,6 +1172,246 @@ mod tests {
         assert_eq!(app.pending, 1);
     }
 
+    fn of_kind(kind: &str) -> Metadata {
+        let mut item = playable();
+        item.kind = Some(kind.into());
+        item.parent_rating_key = Some("500".into());
+        item.grandparent_rating_key = Some("10135".into());
+        item.parent_index = Some(2);
+        item
+    }
+
+    #[test]
+    fn an_episode_queues_its_season_and_remembers_which_show_it_came_from() {
+        let siblings = siblings_of(&of_kind("episode")).expect("an episode has siblings");
+        assert_eq!(siblings.rating_key, "500");
+        assert_eq!(siblings.show.as_deref(), Some("10135"));
+        assert_eq!(siblings.index, Some(2));
+    }
+
+    /// An album is the end of the line: there is no next album to roll into.
+    #[test]
+    fn a_track_queues_its_album_and_nothing_beyond_it() {
+        let siblings = siblings_of(&of_kind("track")).expect("a track has siblings");
+        assert_eq!(siblings.rating_key, "500");
+        assert_eq!(siblings.show, None);
+        assert_eq!(siblings.index, None);
+    }
+
+    #[test]
+    fn a_film_has_nothing_to_step_on_to() {
+        assert!(siblings_of(&of_kind("movie")).is_none());
+    }
+
+    #[test]
+    fn something_with_no_parent_is_played_on_its_own() {
+        let mut orphan = of_kind("track");
+        orphan.parent_rating_key = None;
+        assert!(siblings_of(&orphan).is_none());
+    }
+
+    #[test]
+    fn picking_a_track_asks_for_music_playback_of_the_whole_album() {
+        let (app, _rx) = test_app();
+        let request = play_request(&app.server, &of_kind("track")).expect("playable");
+        assert_eq!(request.entry.kind, Kind::Music);
+        assert_eq!(request.siblings.expect("the album").rating_key, "500");
+    }
+
+    fn castable() -> std::sync::Arc<cast::Shared> {
+        cast::Shared::new(
+            cast::Player::new("player-1", "workshop", 3005),
+            cast::Target::new("server-1", "https://pms.example.com:32400"),
+        )
+    }
+
+    /// The `Timeline` element for this media type, as raw text.
+    fn line(document: &str, kind: &str) -> String {
+        document
+            .split("<Timeline ")
+            .find(|part| part.starts_with(&format!("type=\"{kind}\"")))
+            .unwrap_or_else(|| panic!("no {kind} timeline in {document}"))
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_remote_asking_for_an_item_sends_us_to_look_it_up() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Cast(cast::Remote::Play {
+            key: "/library/metadata/901".into(),
+            offset_ms: 61_000,
+        }));
+        assert_eq!(app.pending, 1);
+    }
+
+    #[test]
+    fn an_item_a_remote_chose_starts_where_the_remote_said_not_where_plex_left_off() {
+        let (app, _rx) = test_app();
+        // The stored resume point on this item is two minutes in.
+        let request = cast_request(&app.server, &playable(), 61_000).expect("playable");
+        assert_eq!(request.entry.start_ms, 61_000);
+    }
+
+    #[test]
+    fn a_remote_asking_for_the_beginning_gets_the_beginning() {
+        let (app, _rx) = test_app();
+        let request = cast_request(&app.server, &playable(), 0).expect("playable");
+        assert_eq!(request.entry.start_ms, 0);
+    }
+
+    #[test]
+    fn a_remote_asking_for_something_this_server_does_not_have_says_so() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(Load::Cast {
+            container: container(r#"{"MediaContainer":{}}"#),
+            offset_ms: 0,
+        })));
+
+        assert!(app.player.is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("that item is not on this server")
+        );
+    }
+
+    #[test]
+    fn a_remote_asking_for_something_unplayable_reports_why() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(Load::Cast {
+            container: container(
+                r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"Andor","ratingKey":"1"}]}}"#,
+            ),
+            offset_ms: 0,
+        })));
+
+        assert!(app.player.is_none());
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn a_remote_stopping_playback_clears_what_is_playing() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        app.handle(started("Stalker"));
+        assert!(app.playing.is_some());
+
+        app.handle(Msg::Cast(cast::Remote::Stop));
+        assert!(app.playing.is_none());
+        assert!(
+            line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("state=\"stopped\"")
+        );
+    }
+
+    #[test]
+    fn a_remotes_volume_shows_up_on_the_timeline_even_though_mpv_is_never_asked() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        app.handle(started("Stalker"));
+
+        app.handle(Msg::Cast(cast::Remote::Player(playback::Command::Volume(
+            40,
+        ))));
+        assert!(line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("volume=\"40\""));
+    }
+
+    #[test]
+    fn a_direction_from_a_remote_moves_the_list_like_a_keypress_would() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        let before = app.screen().unwrap().state.selected();
+
+        app.handle(Msg::Cast(cast::Remote::Navigate(cast::Nav::Down)));
+        assert_ne!(app.screen().unwrap().state.selected(), before);
+    }
+
+    #[test]
+    fn a_remote_can_go_back_out_of_a_screen() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        assert_eq!(app.stack.len(), 2);
+
+        app.handle(Msg::Cast(cast::Remote::Navigate(cast::Nav::Back)));
+        assert_eq!(app.stack.len(), 1);
+    }
+
+    /// Home is the bottom of the stack, so one press unwinds however deep we are.
+    #[test]
+    fn a_remote_can_go_home_from_anywhere() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        assert_eq!(app.stack.len(), 3);
+
+        app.handle(Msg::Cast(cast::Remote::Navigate(cast::Nav::Home)));
+        assert_eq!(app.stack.len(), 1);
+    }
+
+    #[test]
+    fn what_is_playing_locally_is_what_remotes_are_told() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        app.handle(started("Stalker"));
+        app.handle(Msg::Playback(Playback::Progress {
+            position_ms: 61_000,
+            duration_ms: 9_660_000,
+            paused: true,
+        }));
+
+        let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
+        assert!(video.contains("state=\"paused\""), "{video}");
+        assert!(video.contains("time=\"61000\""), "{video}");
+        assert!(video.contains("ratingKey=\"1\""), "{video}");
+    }
+
+    #[tokio::test]
+    async fn reaching_the_end_leaves_remotes_showing_nothing_playing() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        app.handle(started("Stalker"));
+        app.handle(Msg::Playback(Playback::Ended {
+            rating_key: "1".into(),
+            position_ms: 9_660_000,
+            duration_ms: 9_660_000,
+        }));
+
+        assert!(
+            line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("state=\"stopped\"")
+        );
+    }
+
+    #[test]
+    fn playback_failing_leaves_remotes_showing_nothing_playing() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        app.handle(started("Stalker"));
+        app.handle(Msg::Playback(Playback::Failed("no such file".into())));
+
+        assert!(
+            line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("state=\"stopped\"")
+        );
+    }
+
+    /// Casting is optional, so every path that touches the timeline has to cope with
+    /// there not being one.
+    #[test]
+    fn playback_works_the_same_when_nothing_is_castable() {
+        let (mut app, _rx) = test_app();
+        assert!(app.cast.is_none());
+        app.handle(started("Stalker"));
+        app.handle(Msg::Playback(Playback::Progress {
+            position_ms: 1_000,
+            duration_ms: 9_660_000,
+            paused: false,
+        }));
+        app.handle(Msg::Cast(cast::Remote::Player(playback::Command::Volume(
+            40,
+        ))));
+        app.handle(Msg::Cast(cast::Remote::Stop));
+        assert!(app.playing.is_none());
+    }
+
     /// An item with a real file attached, as a library would return it.
     fn playable() -> Metadata {
         let mut container = container(
@@ -1094,7 +1467,7 @@ mod tests {
     #[test]
     fn only_an_episode_brings_its_season_along_as_a_playlist() {
         let film = play_request(&test_server(), &playable()).expect("playable");
-        assert_eq!(film.season, None, "a film has nothing to step to");
+        assert_eq!(film.siblings, None, "a film has nothing to step to");
 
         let mut episode = playable();
         episode.kind = Some("episode".into());
@@ -1104,8 +1477,8 @@ mod tests {
 
         let request = play_request(&test_server(), &episode).expect("playable");
         assert_eq!(
-            request.season,
-            Some(playback::Season {
+            request.siblings,
+            Some(playback::Siblings {
                 rating_key: "300".into(),
                 show: Some("10135".into()),
                 index: Some(2),
@@ -1120,7 +1493,7 @@ mod tests {
         episode.parent_rating_key = None;
 
         let request = play_request(&test_server(), &episode).expect("playable");
-        assert_eq!(request.season, None);
+        assert_eq!(request.siblings, None);
     }
 
     #[test]
@@ -1142,9 +1515,7 @@ mod tests {
     fn playback_progress_drives_the_status_bar() {
         let (mut app, _rx) = test_app();
 
-        app.handle(Msg::Playback(Playback::Started {
-            title: "Stalker (1979)".into(),
-        }));
+        app.handle(started("Stalker (1979)"));
         assert!(app.playing.is_some());
 
         app.handle(Msg::Playback(Playback::Progress {
@@ -1163,9 +1534,7 @@ mod tests {
     fn moving_to_the_next_episode_records_the_last_one_without_stopping_the_player() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
-        app.handle(Msg::Playback(Playback::Started {
-            title: "Andor - s01e01".into(),
-        }));
+        app.handle(started("Andor - s01e01"));
 
         app.handle(Msg::Playback(Playback::Advanced {
             rating_key: "55".into(),
@@ -1403,9 +1772,7 @@ mod tests {
     #[test]
     fn a_playback_failure_surfaces_in_the_status_bar() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Playback(Playback::Started {
-            title: "Stalker".into(),
-        }));
+        app.handle(started("Stalker"));
 
         app.handle(Msg::Playback(Playback::Failed(
             "could not start mpv".into(),

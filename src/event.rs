@@ -3,6 +3,8 @@ use std::time::Duration;
 use ratatui::crossterm::event::{self, Event};
 use tokio::sync::mpsc;
 
+use crate::cast;
+use crate::playback::Kind;
 use crate::plex::models::MediaContainer;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -13,6 +15,8 @@ pub enum Msg {
     Loaded(Box<Load>),
     Failed(String),
     Playback(Playback),
+    /// Another device is driving us.
+    Cast(cast::Remote),
     /// Artwork for a rating key, already decoded so the UI thread only has to encode it
     /// for the terminal.
     Poster(String, Box<image::DynamicImage>),
@@ -24,8 +28,14 @@ pub enum Msg {
 /// Progress of the mpv session, for the status bar and the watch markers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Playback {
+    /// A new entry is on screen. Sent again each time the playlist moves on, because
+    /// to everything downstream that is the start of a different item.
     Started {
         title: String,
+        rating_key: String,
+        key: String,
+        kind: Kind,
+        duration_ms: i64,
     },
     Progress {
         position_ms: i64,
@@ -78,6 +88,11 @@ pub enum Load {
     },
     Page {
         container: MediaContainer,
+    },
+    /// An item a remote controller asked for, resolved to something playable.
+    Cast {
+        container: MediaContainer,
+        offset_ms: i64,
     },
 }
 

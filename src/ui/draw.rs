@@ -88,9 +88,16 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(tally.right_aligned()), count);
 }
 
-/// How much of the current screen is on show, plus the spinner while more is on its way.
+/// Who is driving from elsewhere, how much of the current screen is on show, and the
+/// spinner while more is on its way.
 fn tally(app: &App) -> Line<'static> {
     let mut spans = Vec::new();
+    let controllers = app
+        .cast
+        .as_ref()
+        .map(|cast| cast.controllers())
+        .unwrap_or_default();
+    spans.extend(controlling(&controllers));
     if app.pending > 0 {
         spans.push(Span::styled(
             format!("{} ", SPINNER[app.tick % SPINNER.len()]),
@@ -106,6 +113,18 @@ fn tally(app: &App) -> Line<'static> {
         spans.push(Span::styled(text, Style::new().fg(theme::FAINT)));
     }
     Line::from(spans)
+}
+
+/// Nothing on screen otherwise says that a phone across the room is the one deciding
+/// what plays, so whoever is driving is named.
+fn controlling(names: &[String]) -> Option<Span<'static>> {
+    match names {
+        [] => None,
+        names => Some(Span::styled(
+            format!("◉ {}  ", names.join(", ")),
+            Style::new().fg(theme::ACCENT),
+        )),
+    }
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
@@ -443,6 +462,20 @@ fn format_ms(ms: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_controlling_us_takes_up_no_room() {
+        assert!(controlling(&[]).is_none());
+    }
+
+    #[test]
+    fn whoever_is_driving_from_elsewhere_is_named() {
+        let one = controlling(&["Pixel 7".into()]).expect("a controller shows");
+        assert!(one.content.contains("◉ Pixel 7"), "{}", one.content);
+
+        let two = controlling(&["Pixel 7".into(), "Plex Web".into()]).expect("both show");
+        assert!(two.content.contains("Pixel 7, Plex Web"), "{}", two.content);
+    }
 
     #[test]
     fn durations_render_as_hours_and_minutes() {

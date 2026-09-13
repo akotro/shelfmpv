@@ -15,7 +15,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
-use crate::playback::Tracks;
+use crate::playback::{Kind, Tracks};
 
 /// Observation ids, echoed back in every `property-change`.
 const TIME_POS: u64 = 1;
@@ -152,6 +152,35 @@ impl Ipc {
         self.send(json!(["set_property", "pause", paused])).await
     }
 
+    pub async fn seek_to(&mut self, secs: f64) -> Result<()> {
+        self.send(json!(["seek", secs, "absolute"])).await
+    }
+
+    pub async fn seek_by(&mut self, secs: f64) -> Result<()> {
+        self.send(json!(["seek", secs, "relative"])).await
+    }
+
+    pub async fn playlist_next(&mut self) -> Result<()> {
+        self.send(json!(["playlist-next", "force"])).await
+    }
+
+    pub async fn playlist_prev(&mut self) -> Result<()> {
+        self.send(json!(["playlist-prev", "force"])).await
+    }
+
+    pub async fn set_volume(&mut self, percent: i64) -> Result<()> {
+        self.send(json!(["set_property", "volume", percent.clamp(0, 100)]))
+            .await
+    }
+
+    pub async fn set_audio(&mut self, id: i64) -> Result<()> {
+        self.send(json!(["set_property", "aid", id])).await
+    }
+
+    pub async fn set_subtitle(&mut self, id: i64) -> Result<()> {
+        self.send(json!(["set_property", "sid", id])).await
+    }
+
     /// Next event worth acting on, or `None` once mpv closes the socket. Command
     /// replies and uninteresting events are skipped.
     pub async fn next(&mut self) -> Result<Option<Event>> {
@@ -205,36 +234,23 @@ pub struct Mpv {
 
 impl Mpv {
     pub async fn spawn(
+        settings: &Settings,
         url: &str,
         title: &str,
         start_secs: f64,
         tracks: Option<&Tracks>,
+        kind: Kind,
     ) -> Result<(Self, Ipc)> {
         let socket = std::env::temp_dir().join(format!("plexmpv-{}.sock", uuid::Uuid::new_v4()));
-        let binary = std::env::var("PLEXMPV_MPV").unwrap_or_else(|_| "mpv".into());
-        let mut command = Command::new(binary);
+        let mut command = Command::new(&settings.binary);
         command
-            .arg(format!("--input-ipc-server={}", socket.display()))
-            .arg(format!("--force-media-title={title}"))
-            // Without this mpv writes over the TUI.
-            .arg("--no-terminal")
+            .args(args(
+                settings, &socket, url, title, start_secs, tracks, kind,
+            ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-
-        if start_secs > 0.0 {
-            command.arg(format!("--start={start_secs}"));
-        }
-        if let Some(tracks) = tracks {
-            command
-                .arg(format!("--aid={}", tracks.audio_arg()))
-                .arg(format!("--sid={}", tracks.subtitle_arg()));
-            if let Some(url) = tracks.sub_file() {
-                command.arg(format!("--sub-file={url}"));
-            }
-        }
-        command.arg(url);
 
         let child = command
             .spawn()
@@ -264,6 +280,67 @@ impl Drop for Mpv {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.socket);
     }
+}
+
+/// Everything mpv is told at launch, apart from which binary to be.
+/// How to launch mpv, once every layer has had its say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub binary: String,
+    pub args: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            binary: "mpv".into(),
+            args: Vec::new(),
+        }
+    }
+}
+
+fn args(
+    settings: &Settings,
+    socket: &std::path::Path,
+    url: &str,
+    title: &str,
+    start_secs: f64,
+    tracks: Option<&Tracks>,
+    kind: Kind,
+) -> Vec<String> {
+    let mut args = vec![
+        format!("--input-ipc-server={}", socket.display()),
+        format!("--force-media-title={title}"),
+        // Without this mpv writes over the TUI.
+        "--no-terminal".into(),
+    ];
+
+    if kind == Kind::Music {
+        // An album is one performance, so the decoder carries across a track boundary
+        // rather than the player being torn down and rebuilt at it.
+        args.push("--gapless-audio=yes".into());
+        // and the next track is opened while the current one plays, so that boundary is
+        // not a network round trip.
+        args.push("--prefetch-playlist=yes".into());
+        // Audio alone would leave mpv with nothing to draw on and no way to be seen.
+        args.push("--force-window=yes".into());
+    }
+
+    if start_secs > 0.0 {
+        args.push(format!("--start={start_secs}"));
+    }
+    if let Some(tracks) = tracks {
+        args.push(format!("--aid={}", tracks.audio_arg()));
+        args.push(format!("--sid={}", tracks.subtitle_arg()));
+        if let Some(url) = tracks.sub_file() {
+            args.push(format!("--sub-file={url}"));
+        }
+    }
+    // Last, so where they collide with ours the user's win, and before the url, which
+    // mpv takes as the thing to play rather than as an option.
+    args.extend(settings.args.iter().cloned());
+    args.push(url.into());
+    args
 }
 
 #[cfg(test)]
@@ -322,6 +399,149 @@ mod tests {
         assert_eq!(
             event(r#"{"event":"property-change","id":99,"name":"volume","data":50}"#),
             None
+        );
+    }
+
+    /// mpv reads later options over earlier ones, so anything the user asked for has to
+    /// come after ours; the url has to stay last or mpv takes an option as the file.
+    #[test]
+    fn extra_arguments_land_after_our_own_and_before_the_url() {
+        let settings = Settings {
+            binary: "mpv".into(),
+            args: vec!["--vo=gpu".into(), "--force-window=no".into()],
+        };
+
+        let args = args(
+            &settings,
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "http://server:32400/album.flac",
+            "Selected Ambient Works",
+            0.0,
+            None,
+            Kind::Music,
+        );
+
+        let ours = args
+            .iter()
+            .position(|a| a == "--force-window=yes")
+            .expect("music opens a window");
+        let theirs = args
+            .iter()
+            .position(|a| a == "--force-window=no")
+            .expect("the extra argument is passed on");
+        assert!(theirs > ours, "the user's argument has to win: {args:?}");
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("http://server:32400/album.flac")
+        );
+    }
+
+    fn launched(kind: Kind) -> Vec<String> {
+        args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "http://server:32400/file.mkv",
+            "Stalker",
+            0.0,
+            None,
+            kind,
+        )
+    }
+
+    #[test]
+    fn mpv_is_told_where_to_listen_what_to_call_it_and_what_to_open() {
+        let args = launched(Kind::Video);
+        assert!(args.contains(&"--input-ipc-server=/tmp/plexmpv.sock".into()));
+        assert!(args.contains(&"--force-media-title=Stalker".into()));
+        assert!(args.contains(&"--no-terminal".into()));
+        // The url goes last, so nothing that follows can be read as an option.
+        assert_eq!(args.last().unwrap(), "http://server:32400/file.mkv");
+    }
+
+    /// An album should play as one performance rather than as a list of files.
+    #[test]
+    fn music_is_launched_gapless_and_reading_ahead() {
+        let args = launched(Kind::Music);
+        assert!(args.contains(&"--gapless-audio=yes".into()), "{args:?}");
+        assert!(args.contains(&"--prefetch-playlist=yes".into()), "{args:?}");
+        assert!(args.contains(&"--force-window=yes".into()), "{args:?}");
+    }
+
+    #[test]
+    fn video_is_left_on_mpvs_own_defaults() {
+        let args = launched(Kind::Video);
+        assert!(!args.contains(&"--gapless-audio=yes".into()), "{args:?}");
+        assert!(
+            !args.contains(&"--prefetch-playlist=yes".into()),
+            "{args:?}"
+        );
+        assert!(!args.contains(&"--force-window=yes".into()), "{args:?}");
+    }
+
+    #[test]
+    fn starting_from_the_beginning_does_not_ask_mpv_to_seek() {
+        assert!(!launched(Kind::Video)
+            .iter()
+            .any(|a| a.starts_with("--start")));
+    }
+
+    #[test]
+    fn a_resume_point_is_passed_as_a_start_position() {
+        let args = args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "http://server:32400/file.mkv",
+            "Stalker",
+            61.5,
+            None,
+            Kind::Video,
+        );
+        assert!(args.contains(&"--start=61.5".into()), "{args:?}");
+    }
+
+    #[test]
+    fn chosen_tracks_are_named_at_launch_rather_than_set_afterwards() {
+        let args = args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "http://server:32400/file.mkv",
+            "Stalker",
+            0.0,
+            Some(&Tracks {
+                audio: Some(2),
+                subtitle: crate::playback::Subtitle::Off,
+                ids: Default::default(),
+            }),
+            Kind::Video,
+        );
+        assert!(args.contains(&"--aid=2".into()), "{args:?}");
+        assert!(args.contains(&"--sid=no".into()), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("--sub-file")),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_subtitle_that_is_its_own_file_is_handed_to_mpv_as_a_url() {
+        let args = args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "http://server:32400/file.mkv",
+            "Stalker",
+            0.0,
+            Some(&Tracks {
+                audio: Some(1),
+                subtitle: crate::playback::Subtitle::External(
+                    "http://server:32400/subs.srt".into(),
+                ),
+                ids: Default::default(),
+            }),
+            Kind::Video,
+        );
+        assert!(
+            args.contains(&"--sub-file=http://server:32400/subs.srt".into()),
+            "{args:?}"
         );
     }
 }

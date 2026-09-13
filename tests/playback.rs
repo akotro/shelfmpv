@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use plexmpv::mpv::{Event, Ipc, Mpv, Track};
-use plexmpv::playback::{StreamIds, Subtitle, Tracks};
+use plexmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
 use plexmpv::plex::timeline::{self, Item, Report, State};
 use plexmpv::plex::{Http, Server};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -269,20 +269,27 @@ async fn a_socket_that_never_appears_is_an_error_not_a_hang() {
     assert!(format!("{error:#}").contains("IPC socket"), "{error:#}");
 }
 
-/// `PLEXMPV_MPV` is process-global, so spawn tests take turns.
-static MPV_BINARY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+fn player(binary: &str) -> plexmpv::mpv::Settings {
+    plexmpv::mpv::Settings {
+        binary: binary.into(),
+        args: Vec::new(),
+    }
+}
 
 #[tokio::test]
 async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
-    let _guard = MPV_BINARY.lock().await;
-    std::env::set_var("PLEXMPV_MPV", "false");
-
     let spawned = tokio::time::timeout(
         Duration::from_secs(5),
-        Mpv::spawn("http://server/file.mkv", "Stalker", 0.0, None),
+        Mpv::spawn(
+            &player("false"),
+            "http://server/file.mkv",
+            "Stalker",
+            0.0,
+            None,
+            Kind::Video,
+        ),
     )
     .await;
-    std::env::remove_var("PLEXMPV_MPV");
 
     let error = spawned
         .expect("spawn should not wait out the connect timeout")
@@ -296,11 +303,15 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
 
 #[tokio::test]
 async fn a_missing_player_says_so() {
-    let _guard = MPV_BINARY.lock().await;
-    std::env::set_var("PLEXMPV_MPV", "plexmpv-no-such-player");
-
-    let spawned = Mpv::spawn("http://server/file.mkv", "Stalker", 0.0, None).await;
-    std::env::remove_var("PLEXMPV_MPV");
+    let spawned = Mpv::spawn(
+        &player("plexmpv-no-such-player"),
+        "http://server/file.mkv",
+        "Stalker",
+        0.0,
+        None,
+        Kind::Video,
+    )
+    .await;
 
     let error = spawned.err().expect("there is no such binary");
     assert!(

@@ -20,8 +20,16 @@ fn config(server_uri: Option<&str>, server_token: Option<&str>) -> Config {
         server_id: Some("server-id".into()),
         server_uri: server_uri.map(str::to_string),
         server_token: server_token.map(str::to_string),
+        cast: Default::default(),
+        settings: Default::default(),
     }
 }
+
+/// An address nothing can be listening on, since binding port 1 needs privileges no
+/// test has. Starting a mock server and dropping it would look more realistic but is
+/// flaky: the port goes straight back in the pool, and the next mock server to start -
+/// in this process or another test's - is readily handed it.
+const DEAD: &str = "http://127.0.0.1:1";
 
 /// `Reached` carries a `Server`, which has no `Debug`, so `expect_err` is unavailable.
 fn failed(result: Result<Reached>) -> String {
@@ -108,12 +116,7 @@ async fn a_stale_remembered_address_falls_back_to_plex_tv() {
     let plex_tv = MockServer::start().await;
     one_server(&plex_tv, &moved_to.uri()).await;
 
-    // Nothing is listening here, standing in for a server that has moved.
-    let gone = MockServer::start().await;
-    let dead = gone.uri();
-    drop(gone);
-
-    let cfg = config(Some(&dead), Some("OLD"));
+    let cfg = config(Some(DEAD), Some("OLD"));
     let reached = reach(&http(&plex_tv), &cfg).await.expect("rediscovers");
 
     match reached {

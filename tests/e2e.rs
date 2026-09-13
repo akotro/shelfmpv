@@ -20,11 +20,16 @@ struct Session {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
     screen: Arc<Mutex<vt100::Parser>>,
-    _pair: portable_pty::PtyPair,
+    reader: Option<std::thread::JoinHandle<()>>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
 impl Session {
     fn start(config: &std::path::Path, plex_tv: &str) -> Self {
+        Self::start_with(config, plex_tv, &[])
+    }
+
+    fn start_with(config: &std::path::Path, plex_tv: &str, extra: &[&str]) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -35,6 +40,7 @@ impl Session {
             .expect("open pty");
 
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_plexmpv"));
+        command.args(extra);
         command.env("PLEXMPV_CONFIG", config);
         command.env("PLEXMPV_PLEX_TV", plex_tv);
         command.env("TERM", "xterm-256color");
@@ -51,9 +57,14 @@ impl Session {
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
         let writer = pair.master.take_writer().expect("take writer");
 
+        // The read side only ends once every handle to the slave is gone. The child has
+        // inherited its own, so ours has to go or the drain below would wait out its
+        // deadline on every run.
+        drop(pair.slave);
+
         let screen = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
         let sink = Arc::clone(&screen);
-        std::thread::spawn(move || {
+        let pump = std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
             while let Ok(n) = reader.read(&mut buffer) {
                 if n == 0 {
@@ -67,7 +78,8 @@ impl Session {
             child,
             writer,
             screen,
-            _pair: pair,
+            reader: Some(pump),
+            _master: pair.master,
         }
     }
 
@@ -116,10 +128,27 @@ impl Session {
         panic!("timed out waiting for {missing:?}\n--- screen ---\n{seen}");
     }
 
+    /// Exiting says nothing about the pty having been read to the end. Whatever the
+    /// binary printed on its way out may still be in flight on the reading thread, so
+    /// give that thread a chance to finish before anyone looks at the screen.
+    fn drain(&mut self) {
+        let Some(pump) = self.reader.take() else {
+            return;
+        };
+        let deadline = Instant::now() + READY;
+        while !pump.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if pump.is_finished() {
+            let _ = pump.join();
+        }
+    }
+
     fn wait_for_exit(&mut self) -> u32 {
         let deadline = Instant::now() + READY;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
+                self.drain();
                 return status.exit_code();
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -238,6 +267,22 @@ async fn fake_plex() -> MockServer {
             { "ratingKey": "501", "type": "season", "title": "Season 1", "parentTitle": "Andor" },
             { "ratingKey": "502", "type": "season", "title": "Season 2", "parentTitle": "Andor" }
         ]}})))
+        .mount(&stub)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/901"))
+        .respond_with(json(
+            serde_json::json!({ "MediaContainer": { "size": 1, "Metadata": [{
+                "ratingKey": "901",
+                "type": "movie",
+                "title": "Stalker",
+                "year": 1979,
+                "duration": 9_540_000,
+                "key": "/library/metadata/901",
+                "Media": [{ "Part": [{ "id": 9001, "key": "/library/parts/901/file.mkv" }] }]
+            }]}}),
+        ))
         .mount(&stub)
         .await;
 
@@ -401,4 +446,214 @@ async fn a_signed_out_config_says_how_to_sign_in() {
         "{}",
         session.output()
     );
+}
+
+/// A stand-in for mpv that records how it was called and then fails, so the arguments
+/// can be read back without a video window ever appearing.
+fn recording_player(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let record = dir.join("argv");
+    let script = dir.join("fake-mpv");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 1\n",
+            record.display()
+        ),
+    )
+    .expect("write the stand-in player");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make it runnable");
+    (script, record)
+}
+
+/// Poll a growing file until the line we are waiting for turns up in it.
+fn wait_for_line(path: &std::path::Path, needle: &str) -> String {
+    let deadline = Instant::now() + READY;
+    while Instant::now() < deadline {
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            if let Some(line) = contents.lines().find(|line| line.contains(needle)) {
+                return line.to_string();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let seen = std::fs::read_to_string(path).unwrap_or_default();
+    panic!("never saw {needle:?}, only:\n{seen}");
+}
+
+fn wait_for_file(path: &std::path::Path) -> String {
+    let deadline = Instant::now() + READY;
+    while Instant::now() < deadline {
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            if !contents.is_empty() {
+                return contents;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the player was never launched");
+}
+
+/// The command line has to beat the environment, which here asks for a player that
+/// records nothing, and the extra arguments have to survive the whole way down.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_player_and_its_arguments_come_from_the_command_line() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+    let (player, record) = recording_player(dir.path());
+
+    let mut session = Session::start_with(
+        &config,
+        &stub.uri(),
+        &[
+            "--mpv",
+            player.to_str().expect("path is utf8"),
+            "--mpv-arg",
+            "--vo=null",
+        ],
+    );
+    session.wait_for("CONTINUE WATCHING");
+    session.send("\r");
+
+    let argv: Vec<String> = wait_for_file(&record).lines().map(String::from).collect();
+
+    assert!(
+        argv.iter().any(|a| a == "--vo=null"),
+        "the extra argument should reach mpv: {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a.starts_with("--force-media-title=")),
+        "our own arguments should still be there: {argv:?}"
+    );
+    assert!(
+        argv.last().is_some_and(|a| a.starts_with("http")),
+        "the url has to stay last: {argv:?}"
+    );
+}
+
+/// The lossy parse would drop a bad directive and carry on producing no logs, which is
+/// the sort of thing nobody notices until they need the logs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_log_filter_is_refused_at_startup() {
+    let stub = MockServer::start().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+
+    let mut session = Session::start_with(&config, &stub.uri(), &["--log", "plexmpv=notalevel"]);
+
+    assert_ne!(session.wait_for_exit(), 0);
+    let output = session.output();
+    assert!(output.contains("not a usable log filter"), "{output}");
+}
+
+/// Headless has no terminal and nothing to press, so it is driven entirely from
+/// outside: a controller hands it a key and it has to put that in front of the player.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_plays_what_a_controller_sends_it() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+    let (player, record) = recording_player(dir.path());
+    let log = dir.path().join("stderr");
+
+    let mut child = Headless(
+        std::process::Command::new(env!("CARGO_BIN_EXE_plexmpv"))
+            .arg("serve")
+            // Loopback and a kernel-chosen port: the test must not open a door on the LAN,
+            // and must not fight another copy of itself for a fixed one.
+            .args(["--cast-bind", "127.0.0.1", "--cast-port", "0"])
+            .arg("--mpv")
+            .arg(&player)
+            .env("PLEXMPV_CONFIG", &config)
+            .env("PLEXMPV_PLEX_TV", stub.uri())
+            .stderr(std::fs::File::create(&log).expect("create log"))
+            // Not inherited: an orphan holding cargo's output pipe open outlives the test
+            // and the run never ends.
+            .stdout(std::process::Stdio::null())
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn plexmpv serve"),
+    );
+
+    let announced = wait_for_line(&log, "listening for cast commands on");
+    let address = announced
+        .rsplit_once(' ')
+        .map(|(_, address)| address.to_string())
+        .expect("an address to talk to");
+
+    let query = "key=%2Flibrary%2Fmetadata%2F901&offset=0&machineIdentifier=SERVER-1";
+    let sent = reqwest::Client::new()
+        .get(format!(
+            "http://{address}/player/playback/playMedia?{query}"
+        ))
+        .header("X-Plex-Client-Identifier", "e2e-controller")
+        .header("X-Plex-Device-Name", "Pixel 7")
+        .send()
+        .await
+        .expect("the cast player answers");
+    assert_eq!(sent.status(), 200, "{:?}", sent.text().await);
+
+    let argv = wait_for_file(&record);
+    assert!(
+        argv.contains("/library/parts/901/file.mkv"),
+        "the controller's choice never reached the player: {argv}"
+    );
+    assert!(
+        argv.contains("--force-media-title=Stalker"),
+        "the player was not told what it was playing: {argv}"
+    );
+
+    // The way a service manager would stop it, rather than the way the guard would.
+    assert_eq!(terminate(&mut child), 0, "SIGTERM was not a clean stop");
+}
+
+/// SIGTERM, then the exit status. Killing it outright would throw away whatever
+/// progress has not been reported to Plex yet, so the graceful path has to work.
+fn terminate(child: &mut Headless) -> i32 {
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &child.0.id().to_string()])
+        .status()
+        .expect("send SIGTERM");
+    assert!(sent.success());
+
+    let deadline = Instant::now() + READY;
+    while Instant::now() < deadline {
+        match child.0.try_wait().expect("check on plexmpv") {
+            Some(done) => return done.code().unwrap_or(-1),
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    panic!("plexmpv ignored SIGTERM");
+}
+
+/// A background process that has to die even when an assertion above it fails, or the
+/// orphan keeps cargo's output pipe open and the whole run hangs.
+struct Headless(std::process::Child);
+
+impl Drop for Headless {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_with_casting_turned_off_says_so_rather_than_sitting_there() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+
+    let done = std::process::Command::new(env!("CARGO_BIN_EXE_plexmpv"))
+        .args(["serve", "--no-cast"])
+        .env("PLEXMPV_CONFIG", &config)
+        .env("PLEXMPV_PLEX_TV", stub.uri())
+        .output()
+        .expect("run plexmpv serve");
+
+    assert!(!done.status.success());
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.contains("nothing for `serve` to do"), "{said}");
 }

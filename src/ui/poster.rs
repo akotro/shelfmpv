@@ -32,11 +32,7 @@ pub struct Posters {
 impl Posters {
     /// Asks the terminal what it can draw. Must run before the alternate screen is
     /// entered: the query writes an escape sequence to stdout and reads the reply back.
-    pub fn detect() -> Self {
-        let wanted = !matches!(
-            std::env::var("PLEXMPV_POSTERS").as_deref(),
-            Ok("0") | Ok("off")
-        );
+    pub fn detect(wanted: bool) -> Self {
         let picker = wanted.then(Picker::from_query_stdio).and_then(Result::ok);
         if let Some(picker) = &picker {
             tracing::debug!(protocol = ?picker.protocol_type(), font = ?picker.font_size(), "posters");

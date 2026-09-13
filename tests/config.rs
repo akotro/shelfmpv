@@ -94,6 +94,8 @@ fn asking_for_a_token_before_signing_in_points_at_the_login_command() {
         server_id: None,
         server_uri: None,
         server_token: None,
+        cast: Default::default(),
+        settings: Default::default(),
     };
 
     let error = config.token().expect_err("no token yet");
@@ -108,6 +110,8 @@ fn a_remembered_address_is_only_offered_with_its_token() {
         server_id: None,
         server_uri: Some("http://server:32400".into()),
         server_token: None,
+        cast: Default::default(),
+        settings: Default::default(),
     };
     assert!(
         config.connection().is_none(),
@@ -130,6 +134,8 @@ fn pointing_at_a_different_server_forgets_the_old_address() {
         server_id: Some("first".into()),
         server_uri: Some("http://first:32400".into()),
         server_token: Some("FIRST_TOKEN".into()),
+        cast: Default::default(),
+        settings: Default::default(),
     };
 
     config.select_server("second");
@@ -149,6 +155,8 @@ fn reselecting_the_same_server_keeps_its_address() {
         server_id: Some("first".into()),
         server_uri: Some("http://first:32400".into()),
         server_token: Some("FIRST_TOKEN".into()),
+        cast: Default::default(),
+        settings: Default::default(),
     };
 
     config.select_server("first");
@@ -227,5 +235,51 @@ fn a_refresh_that_finds_the_same_address_leaves_the_file_alone() {
             untouched, after,
             "nothing changed, so nothing should be rewritten"
         );
+    });
+}
+
+#[test]
+fn cast_settings_survive_being_written_and_read_back() {
+    with_config_dir(|_| {
+        let mut config = Config::load().expect("first load");
+        config.cast = plexmpv::cast::Options {
+            enabled: Some(false),
+            name: Some("workshop".into()),
+            bind: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+            port: Some(32501),
+            interface: Some(std::net::Ipv4Addr::new(192, 168, 68, 81)),
+        };
+        config.save().expect("save");
+
+        assert_eq!(Config::load().expect("reload").cast, config.cast);
+    });
+}
+
+/// Casting arrived after the config file did, so an older one has to keep working.
+#[test]
+fn a_config_written_before_casting_existed_still_loads() {
+    with_config_dir(|path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, r#"{"client_id":"id","token":null}"#).unwrap();
+
+        let config = Config::load().expect("an older config still loads");
+
+        assert_eq!(config.cast, plexmpv::cast::Options::default());
+    });
+}
+
+#[test]
+fn the_rest_of_the_settings_survive_being_written_and_read_back() {
+    with_config_dir(|_| {
+        let mut config = Config::load().expect("first load");
+        config.settings = plexmpv::settings::Options {
+            mpv: Some("/opt/mpv".into()),
+            mpv_args: Some(vec!["--vo=gpu".into()]),
+            posters: Some(false),
+            log: Some("plexmpv=debug".into()),
+        };
+        config.save().expect("save");
+
+        assert_eq!(Config::load().expect("reload").settings, config.settings);
     });
 }

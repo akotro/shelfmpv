@@ -114,13 +114,64 @@ fn to_ms(secs: f64) -> i64 {
     }
 }
 
+/// What is being played. Music is not video with a different icon: an album is meant to
+/// be heard end to end, so it is handed to mpv whole and decoded across track boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Video,
+    Music,
+}
+
+impl Kind {
+    pub fn of(item: &Metadata) -> Self {
+        match item.kind.as_deref() {
+            Some("track" | "album" | "artist") => Self::Music,
+            _ => Self::Video,
+        }
+    }
+
+    /// What Plex calls this in a timeline. Its vocabulary is narrower than ours.
+    pub fn as_plex(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Music => "music",
+        }
+    }
+}
+
+/// Something to do to a playback that is already running. Commands arrive from the TUI
+/// and from remote controllers alike, and are carried out by the task that owns mpv
+/// rather than by whoever asked, so there is only ever one writer on the socket.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Play,
+    Pause,
+    TogglePause,
+    SeekTo(i64),
+    SeekBy(i64),
+    Next,
+    Previous,
+    Volume(i64),
+    SetStreams {
+        audio: Option<i64>,
+        subtitle: Option<i64>,
+    },
+}
+
 /// A running playback. Held by the app so it can be shut down cleanly.
 pub struct Handle {
     stop: Option<oneshot::Sender<()>>,
+    commands: mpsc::UnboundedSender<Command>,
     join: JoinHandle<()>,
 }
 
 impl Handle {
+    /// Ask the running playback to do something. A closed channel means it has already
+    /// finished, which is not worth reporting: the command has simply been overtaken.
+    pub fn command(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
     /// Stop mpv and wait for the final `stopped` ping to land. Without this the watch
     /// would not be recorded.
     pub async fn shutdown(mut self) {
@@ -140,6 +191,7 @@ pub struct Entry {
     pub start_ms: i64,
     pub duration_ms: i64,
     pub tracks: Option<Tracks>,
+    pub kind: Kind,
     /// The file a track choice would be remembered against.
     pub part_id: Option<String>,
 }
@@ -277,8 +329,20 @@ impl Entry {
             tracks: item
                 .best_part()
                 .and_then(|part| Tracks::from_part(server, part)),
+            kind: Kind::of(item),
             part_id: item.best_part().and_then(|part| part.id.clone()),
         })
+    }
+
+    /// How this entry announces itself to the rest of the program.
+    pub fn started(&self) -> Playback {
+        Playback::Started {
+            title: self.title.clone(),
+            rating_key: self.item.rating_key.clone(),
+            key: self.item.key.clone(),
+            kind: self.kind,
+            duration_ms: self.duration_ms,
+        }
     }
 
     fn start_secs(&self) -> f64 {
@@ -397,10 +461,14 @@ fn stream_id(ids: &[String], n: i64) -> Option<String> {
     ids.get(index).cloned()
 }
 
-/// Where an episode sits in its show, so the rest of the season can follow it into
-/// mpv's playlist and `<` / `>` step between episodes without restarting the player.
+/// The container to build a playlist from: the season around an episode, or the album
+/// around a track. It goes into mpv's playlist whole, so `<` / `>` step within it
+/// without restarting the player, and so music can be decoded across the boundaries.
+///
+/// `show` and `index` only apply to a season, and only so a finale can roll into the
+/// next one; an album has nothing to roll into.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Season {
+pub struct Siblings {
     pub rating_key: String,
     pub show: Option<String>,
     pub index: Option<i64>,
@@ -408,7 +476,7 @@ pub struct Season {
 
 pub struct Request {
     pub entry: Entry,
-    pub season: Option<Season>,
+    pub siblings: Option<Siblings>,
 }
 
 /// The files handed to mpv, and which one is playing. Kept in step with mpv's own
@@ -416,17 +484,17 @@ pub struct Request {
 struct Playlist {
     entries: Vec<Entry>,
     pos: usize,
-    season: Option<Season>,
+    siblings: Option<Siblings>,
     /// The next season is fetched at most once, when the finale is reached.
     extended: bool,
 }
 
 impl Playlist {
-    fn new(entry: Entry, season: Option<Season>) -> Self {
+    fn new(entry: Entry, siblings: Option<Siblings>) -> Self {
         Self {
             entries: vec![entry],
             pos: 0,
-            season,
+            siblings,
             extended: false,
         }
     }
@@ -452,10 +520,10 @@ impl Playlist {
     /// Load the rest of the season around the chosen episode. Anything that cannot be
     /// played is skipped, and a failure here costs the playlist, not the playback.
     async fn fill(&mut self, server: &Server, ipc: &mut Ipc) {
-        let Some(season) = self.season.clone() else {
+        let Some(container) = self.siblings.clone() else {
             return;
         };
-        let siblings = match server.children(&season.rating_key).await {
+        let siblings = match server.children(&container.rating_key).await {
             Ok(siblings) => siblings,
             Err(e) => {
                 tracing::warn!("could not load the season for the playlist: {e:#}");
@@ -472,10 +540,14 @@ impl Playlist {
         };
 
         for (index, entry) in before.iter().enumerate() {
-            self.send(ipc, entry, Some(index)).await;
+            if !self.send(ipc, entry, Some(index)).await {
+                return;
+            }
         }
         for entry in &after {
-            self.send(ipc, entry, None).await;
+            if !self.send(ipc, entry, None).await {
+                return;
+            }
         }
 
         self.pos = before.len();
@@ -491,22 +563,26 @@ impl Playlist {
         }
         self.extended = true;
 
-        let Some(season) = self.season.clone() else {
+        let Some(container) = self.siblings.clone() else {
             return;
         };
-        let (Some(show), Some(index)) = (season.show, season.index) else {
+        let (Some(show), Some(index)) = (container.show, container.index) else {
             return;
         };
         let Some(entry) = next_season_opener(server, &show, index).await else {
             return;
         };
 
-        self.send(ipc, &entry, None).await;
+        if !self.send(ipc, &entry, None).await {
+            return;
+        }
         self.entries.push(entry);
     }
 
-    async fn send(&self, ipc: &mut Ipc, entry: &Entry, index: Option<usize>) {
-        if let Err(e) = ipc
+    /// `false` once the player has stopped listening, which means there is no point
+    /// offering it the rest of the season.
+    async fn send(&self, ipc: &mut Ipc, entry: &Entry, index: Option<usize>) -> bool {
+        let Err(e) = ipc
             .load(
                 &entry.url,
                 &entry.title,
@@ -515,10 +591,31 @@ impl Playlist {
                 index,
             )
             .await
-        {
+        else {
+            return true;
+        };
+
+        // Quitting mpv part way through a season is an ordinary thing to do, and is not
+        // worth a warning per episode that consequently never got queued.
+        if gone(&e) {
+            tracing::debug!("mpv closed before the playlist was filled");
+        } else {
             tracing::warn!("could not add {} to the playlist: {e:#}", entry.title);
         }
+        false
     }
+}
+
+/// Whether talking to mpv failed because mpv is no longer there.
+fn gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::NotConnected
+        )
+    })
 }
 
 /// Split a season into the episodes before and after the one already playing.
@@ -612,18 +709,25 @@ async fn next_season_opener(server: &Server, show: &str, index: i64) -> Option<E
 }
 
 /// Start mpv and report progress until it exits or is shut down.
-pub fn play(server: Server, request: Request, tx: mpsc::Sender<Msg>) -> Handle {
+pub fn play(
+    server: Server,
+    settings: crate::mpv::Settings,
+    request: Request,
+    tx: mpsc::Sender<Msg>,
+) -> Handle {
     let (stop_tx, stop_rx) = oneshot::channel();
+    let (command_tx, command_rx) = mpsc::unbounded_channel();
     let join = tokio::spawn(async move {
-        let (report, item) = match session(server, request, &tx, stop_rx).await {
-            Ok(finished) => finished,
-            Err(e) => {
-                let _ = tx
-                    .send(Msg::Playback(Playback::Failed(format!("{e:#}"))))
-                    .await;
-                return;
-            }
-        };
+        let (report, item) =
+            match session(server, settings, request, &tx, stop_rx, command_rx).await {
+                Ok(finished) => finished,
+                Err(e) => {
+                    let _ = tx
+                        .send(Msg::Playback(Playback::Failed(format!("{e:#}"))))
+                        .await;
+                    return;
+                }
+            };
         let _ = tx
             .send(Msg::Playback(Playback::Ended {
                 rating_key: item.rating_key,
@@ -635,35 +739,67 @@ pub fn play(server: Server, request: Request, tx: mpsc::Sender<Msg>) -> Handle {
 
     Handle {
         stop: Some(stop_tx),
+        commands: command_tx,
         join,
+    }
+}
+
+/// Carry out one remote command. A failed write means mpv has gone, which the loop is
+/// about to notice by itself, so it is logged rather than propagated.
+async fn obey(ipc: &mut Ipc, command: Command, paused: bool) {
+    let result = match command {
+        Command::Play => ipc.set_pause(false).await,
+        Command::Pause => ipc.set_pause(true).await,
+        Command::TogglePause => ipc.set_pause(!paused).await,
+        Command::SeekTo(ms) => ipc.seek_to(ms as f64 / 1000.0).await,
+        Command::SeekBy(ms) => ipc.seek_by(ms as f64 / 1000.0).await,
+        Command::Next => ipc.playlist_next().await,
+        Command::Previous => ipc.playlist_prev().await,
+        Command::Volume(percent) => ipc.set_volume(percent).await,
+        Command::SetStreams { audio, subtitle } => {
+            let mut result = Ok(());
+            if let Some(audio) = audio {
+                result = ipc.set_audio(audio).await;
+            }
+            if let (Ok(()), Some(subtitle)) = (&result, subtitle) {
+                result = ipc.set_subtitle(subtitle).await;
+            }
+            result
+        }
+    };
+    if let Err(e) = result {
+        tracing::warn!("could not carry out {command:?}: {e:#}");
     }
 }
 
 async fn session(
     server: Server,
+    settings: crate::mpv::Settings,
     request: Request,
     tx: &mpsc::Sender<Msg>,
     mut stop: oneshot::Receiver<()>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(Report, Item)> {
-    let Request { mut entry, season } = request;
+    let Request {
+        mut entry,
+        siblings,
+    } = request;
     with_tracks(&server, &mut entry).await;
     let (mut mpv, mut ipc) = Mpv::spawn(
+        &settings,
         &entry.url,
         &entry.title,
         entry.start_secs(),
         entry.tracks.as_ref(),
+        entry.kind,
     )
     .await?;
 
-    let _ = tx
-        .send(Msg::Playback(Playback::Started {
-            title: entry.title.clone(),
-        }))
-        .await;
+    let _ = tx.send(Msg::Playback(entry.started())).await;
 
     let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
-    let mut playlist = Playlist::new(entry, season);
+    let mut playlist = Playlist::new(entry, siblings);
     let mut selection = Selection::new(playlist.current());
     playlist.fill(&server, &mut ipc).await;
     playlist.extend(&server, &mut ipc).await;
@@ -678,6 +814,10 @@ async fn session(
             },
             _ = mpv.wait() => break,
             _ = &mut stop => break,
+            Some(command) = commands.recv() => {
+                obey(&mut ipc, command, reporter.paused()).await;
+                continue;
+            }
         };
 
         if let mpv::Event::PlaylistPos(pos) = event {
@@ -701,11 +841,7 @@ async fn session(
             let current = playlist.current();
             reporter = Reporter::new(current.start_ms, current.duration_ms);
             selection = Selection::new(current);
-            let _ = tx
-                .send(Msg::Playback(Playback::Started {
-                    title: current.title.clone(),
-                }))
-                .await;
+            let _ = tx.send(Msg::Playback(current.started())).await;
             continue;
         }
 
@@ -775,6 +911,20 @@ fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, JoinHandle<()>
 
 #[cfg(test)]
 mod tests {
+
+    /// The difference between "you quit mpv" and "something is wrong", which decides
+    /// whether the user gets told about it.
+    #[test]
+    fn a_player_that_has_quit_is_told_apart_from_a_real_failure() {
+        let pipe = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        assert!(gone(&pipe));
+
+        let refused =
+            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!gone(&refused));
+
+        assert!(!gone(&anyhow::anyhow!("nothing to do with io")));
+    }
     use super::*;
 
     fn stub_server(mock: &MockServer) -> Server {
@@ -915,6 +1065,7 @@ mod tests {
             start_ms: 0,
             duration_ms: 1000,
             tracks,
+            kind: Kind::Video,
             part_id: Some("77".into()),
         }
     }
@@ -1346,6 +1497,63 @@ mod tests {
     #[test]
     fn a_listing_without_streams_leaves_mpv_to_its_own_defaults() {
         assert_eq!(Tracks::from_part(&test_server(), &part(vec![])), None);
+    }
+
+    fn track(rating_key: &str, index: i64) -> Metadata {
+        Metadata {
+            rating_key: Some(rating_key.into()),
+            key: Some(format!("/library/metadata/{rating_key}")),
+            kind: Some("track".into()),
+            title: Some(format!("Track {index}")),
+            index: Some(index),
+            parent_rating_key: Some("500".into()),
+            media: vec![Media {
+                part: vec![Part {
+                    key: Some(format!("/library/parts/{rating_key}/file.flac")),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_album_is_split_around_the_track_already_playing_just_as_a_season_is() {
+        let album: Vec<_> = (1..=4).map(|i| track(&(200 + i).to_string(), i)).collect();
+
+        let (before, after) = arrange(&test_server(), &album, "202").expect("on this album");
+
+        assert_eq!(keys(&before), ["201"]);
+        assert_eq!(keys(&after), ["203", "204"]);
+    }
+
+    #[test]
+    fn a_track_is_music_and_an_episode_is_not() {
+        assert_eq!(Kind::of(&track("201", 1)), Kind::Music);
+        assert_eq!(Kind::of(&episode("101", 1)), Kind::Video);
+    }
+
+    /// The whole container counts as music, so picking an album plays it as one.
+    #[test]
+    fn everything_under_an_artist_counts_as_music() {
+        for kind in ["track", "album", "artist"] {
+            let mut item = track("201", 1);
+            item.kind = Some(kind.into());
+            assert_eq!(Kind::of(&item), Kind::Music, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_queued_track_carries_music_with_it_so_mpv_is_launched_for_music() {
+        let entry = Entry::from_metadata(&test_server(), &track("201", 1)).expect("playable");
+        assert_eq!(entry.kind, Kind::Music);
+    }
+
+    #[test]
+    fn plex_is_told_music_is_music_so_it_scrobbles_to_the_right_place() {
+        assert_eq!(Kind::Music.as_plex(), "music");
+        assert_eq!(Kind::Video.as_plex(), "video");
     }
 
     #[test]

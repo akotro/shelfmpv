@@ -247,6 +247,10 @@ impl Server {
         Self { http, base, token }
     }
 
+    pub fn http(&self) -> &Http {
+        &self.http
+    }
+
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
             .request(method, &format!("{}{}", self.base, path))
