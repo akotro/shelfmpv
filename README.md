@@ -1,0 +1,178 @@
+# plexmpv
+
+A terminal UI for browsing Plex and playing it in mpv, with watch progress reported
+back to Plex.
+
+## Features
+
+- Browse Continue Watching, Recently Added and library sections, down through shows,
+  seasons and episodes.
+- Direct play in mpv, resuming where you left off.
+- Progress reported to Plex while watching, and on pause, seek and exit.
+- Audio and subtitle tracks start on what Plex remembered, and track changes in mpv are
+  written back.
+- Whole season loaded into mpv's playlist, so `<` and `>` and autoplay do not restart
+  the player between episodes.
+- Gapless music: picking a track queues the rest of the album.
+- Mark watched and unwatched from the list.
+- Acts as a cast target for phones, other Plex apps and the web UI.
+- Headless mode with no terminal UI at all.
+
+Direct play only, one server at a time.
+
+## Requirements
+
+`mpv` on your `PATH`. It is deliberately not pinned by the flake, so plexmpv uses the
+mpv you have configured.
+
+To be cast to, plexmpv needs inbound UDP `32412` and TCP `32500`:
+
+```nix
+networking.firewall.allowedUDPPorts = [ 32412 ];
+networking.firewall.allowedTCPPorts = [ 32500 ];
+```
+
+## Install
+
+```
+nix run .
+```
+
+Or add the flake's `packages.default` to your configuration. To hack on it:
+
+```
+nix develop
+cargo test
+```
+
+`nix flake check`, or `nix-fast-build`, builds the package and runs the test suite.
+
+## Getting started
+
+```
+plexmpv login       # sign in to plex.tv with a PIN
+plexmpv servers     # see what this account can reach
+plexmpv use-server <name>
+plexmpv             # open the TUI
+```
+
+The token, server choice and last known address are stored in `plexmpv/config.json` in
+your platform's config directory. If the address stops answering, plexmpv rediscovers
+it.
+
+## Keys
+
+| Key               | Does                            |
+| ----------------- | ------------------------------- |
+| `j` / `k`         | move down / up                  |
+| `ctrl-d`/`ctrl-u` | move by ten                     |
+| `g` / `G`         | first / last row                |
+| `enter`, `l`      | play, or open a show            |
+| `esc`, `h`        | clear filter, then go back      |
+| `/`               | filter rows on screen           |
+| `f`               | search the whole library        |
+| `w`               | toggle watched                  |
+| `<` / `>`         | previous / next episode (in mpv)|
+| `space`           | play / pause (in mpv)           |
+| `?`               | show keys                       |
+| `q`               | quit                            |
+
+## Command line
+
+The same client without the UI, for scripting.
+
+| Command      | Does                                         |
+| ------------ | -------------------------------------------- |
+| `login`      | sign in to plex.tv via the PIN flow           |
+| `logout`     | discard the stored token and server selection |
+| `servers`    | list servers reachable by this account        |
+| `use-server` | choose a server, by name or machine identifier|
+| `sections`   | list library sections                         |
+| `browse`     | list items in a section                       |
+| `item`       | show one item, including media parts          |
+| `children`   | seasons of a show, episodes of a season       |
+| `continue`   | Continue Watching                             |
+| `on-deck`    | On Deck                                       |
+| `recent`     | recently added                                |
+| `search`     | search the library                            |
+| `raw`        | GET any server path and pretty-print the JSON |
+| `serve`      | run headless, with no terminal UI             |
+
+## Settings
+
+Config file, then environment, then command line. Later wins, setting by setting. A
+value that cannot be used is refused at startup rather than ignored.
+
+| Setting             | Command line               | Environment        | Default             |
+| ------------------- | -------------------------- | ------------------ | ------------------- |
+| config file         | `--config`                 | `PLEXMPV_CONFIG`   | platform config dir |
+| player              | `--mpv`                    | `PLEXMPV_MPV`      | `mpv` from path     |
+| extra mpv arguments | `--mpv-arg` (repeat)       | `PLEXMPV_MPV_ARGS` | none                |
+| artwork             | `--posters`/`--no-posters` | `PLEXMPV_POSTERS`  | on                  |
+| log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
+
+Extra arguments are handed to mpv after plexmpv's own, so yours win:
+
+```
+plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
+```
+
+`PLEXMPV_MPV_ARGS` splits on whitespace; an argument containing a space needs
+`--mpv-arg`. In the config file these sit at the top level:
+
+```json
+{
+  "mpv": "/run/current-system/sw/bin/mpv",
+  "mpv_args": ["--vo=gpu-next"],
+  "posters": false,
+  "log": "plexmpv=debug"
+}
+```
+
+Logs go to stderr, which the TUI does not draw over:
+
+```
+plexmpv --log plexmpv=debug 2>/tmp/plexmpv.log
+```
+
+## Casting
+
+plexmpv is castable unless told otherwise.
+
+| Setting      | Command line        | Environment              | Default                       |
+| ------------ | ------------------- | ------------------------ | ----------------------------- |
+| on or off    | `--no-cast`         | `PLEXMPV_CAST`           | on                            |
+| name         | `--cast-name`       | `PLEXMPV_CAST_NAME`      | this machine's hostname       |
+| bind address | `--cast-bind`       | `PLEXMPV_CAST_BIND`      | `0.0.0.0`                     |
+| port         | `--cast-port`       | `PLEXMPV_CAST_PORT`      | `32500`                       |
+| interface    | `--cast-interface`  | `PLEXMPV_CAST_INTERFACE` | whichever the routing table picks |
+
+`--cast-port 0` takes any free port and announces it. `--cast-interface` picks the
+address to be discovered on, for machines on more than one network. Controllers
+currently driving the player are named in the header.
+
+In the config file these live under `cast`:
+
+```json
+{
+  "cast": {
+    "name": "workshop",
+    "bind": "192.168.1.10",
+    "port": 32501
+  }
+}
+```
+
+## Headless
+
+`plexmpv serve` runs the player with no terminal UI. Everything is chosen from a phone,
+another Plex app or the web UI. Ctrl-C or SIGTERM stops it, reporting progress on the
+way out.
+
+```
+plexmpv serve
+```
+
+## License
+
+MIT.
