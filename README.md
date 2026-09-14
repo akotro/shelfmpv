@@ -35,10 +35,22 @@ networking.firewall.allowedTCPPorts = [ 32500 ];
 ## Install
 
 ```
-nix run .
+nix run git+https://git.akotro.dev/akotro/plexmpv.git
 ```
 
-Or add the flake's `packages.default` to your configuration. To hack on it:
+Or add the flake's `packages.default` to your configuration.
+
+```
+plexmpv.url = "git+https://git.akotro.dev/akotro/plexmpv";
+
+# ...
+
+environment.systemPackages = [
+    inputs.plexmpv.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+To hack on it:
 
 ```
 nix develop
@@ -172,6 +184,10 @@ way out.
 ```
 plexmpv serve
 ```
+
+## Hacking
+
+[ARCHITECTURE.md](ARCHITECTURE.md) covers the module layout and code structure.
 
 ## License
 

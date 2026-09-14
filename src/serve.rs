@@ -8,9 +8,9 @@ use anyhow::{Context, Result};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
 
+use crate::app::{self, App};
 use crate::cast;
 use crate::plex::Server;
-use crate::ui::app::App;
 
 pub async fn run(
     server: Server,
@@ -35,16 +35,7 @@ pub async fn run(
     app.cast = Some(cast.shared.clone());
     tracing::info!("listening for cast commands on {address}");
 
-    let result = loop {
-        tokio::select! {
-            msg = rx.recv() => match msg {
-                Some(msg) => app.handle(msg),
-                None => break Ok(()),
-            },
-            _ = tokio::signal::ctrl_c() => break Ok(()),
-            _ = terminate.recv() => break Ok(()),
-        }
-    };
+    let result = app::pump(&mut app, &mut rx, &mut terminate, |_| Ok(())).await;
 
     // Before anything else: this is what records the watch.
     app.shutdown().await;

@@ -1,15 +1,15 @@
-pub mod app;
 pub mod draw;
 pub mod poster;
 pub mod theme;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
 
+use crate::app::{self, App};
 use crate::cast;
 use crate::event::{spawn_input, spawn_ticks};
 use crate::plex::Server;
-use app::App;
 use poster::Posters;
 
 pub async fn run(
@@ -20,6 +20,10 @@ pub async fn run(
     // Before anything else touches stdin: the terminal answers the graphics query on
     // stdin, and the input thread would swallow the reply.
     let posters = Posters::detect(settings.posters);
+
+    // Registered before the slow work below, so being killed during startup still
+    // leaves by the door that records the watch.
+    let mut terminate = signal(SignalKind::terminate()).context("could not listen for SIGTERM")?;
 
     let (tx, mut rx) = mpsc::channel(64);
     spawn_input(tx.clone());
@@ -50,23 +54,11 @@ pub async fn run(
     app.load_home();
     let mut terminal = ratatui::init();
 
-    let result = loop {
-        if let Err(e) = terminal.draw(|frame| draw::draw(frame, &mut app)) {
-            break Err(e.into());
-        }
-        tokio::select! {
-            msg = rx.recv() => match msg {
-                Some(msg) => app.handle(msg),
-                None => break Ok(()),
-            },
-            // Raw mode turns Ctrl-C into a key event, so this is for the signal
-            // arriving some other way. Either path must still report progress.
-            _ = tokio::signal::ctrl_c() => break Ok(()),
-        }
-        if app.quit {
-            break Ok(());
-        }
-    };
+    let result = app::pump(&mut app, &mut rx, &mut terminate, |app| {
+        terminal.draw(|frame| draw::draw(frame, app))?;
+        Ok(())
+    })
+    .await;
 
     // Before restoring the terminal: this is what records the watch.
     app.shutdown().await;

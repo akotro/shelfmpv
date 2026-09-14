@@ -405,6 +405,28 @@ async fn a_player_that_will_not_start_is_reported_without_taking_the_ui_down() {
     assert_eq!(session.wait_for_exit(), 0);
 }
 
+/// The headless mode has always left by this door; the browser now does too. A terminal
+/// closing or a session manager tidying up sends SIGTERM, and whatever progress has not
+/// reached Plex yet is lost if that kills us outright.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_stops_cleanly_on_sigterm() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+
+    let mut session = Session::start(&config, &stub.uri());
+    session.wait_for("Andor - s01e04 - Reckoning");
+
+    let pid = session.child.process_id().expect("the browser has a pid");
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .expect("send SIGTERM");
+    assert!(sent.success());
+
+    assert_eq!(session.wait_for_exit(), 0, "SIGTERM was not a clean stop");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_server_fails_before_the_ui_starts() {
     let stub = MockServer::start().await;

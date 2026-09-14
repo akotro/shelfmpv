@@ -29,7 +29,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::event::Msg;
 use crate::playback::{self, Kind};
 use crate::plex::Http;
-use xml::Element;
 
 /// The port real Plex players listen on. Controllers will try it without being told.
 pub const DEFAULT_PORT: u16 = 32500;
@@ -388,86 +387,16 @@ impl Shared {
         names
     }
 
-    /// The timeline document, as three `Timeline` elements. Controllers expect one per
-    /// media type and read the states together, so the idle ones are stated rather
-    /// than omitted.
+    /// The timeline document controllers poll for. Rendering it is `xml`'s job; this
+    /// is only about handing over the state to render.
     pub fn timeline(&self, command_id: Option<i64>) -> String {
         let (snapshot, volume) = self.snapshot();
-        let location = match snapshot.as_ref().map(|s| s.kind) {
-            Some(Kind::Video) => "fullScreenVideo",
-            Some(Kind::Music) => "fullScreenMusic",
-            None => "navigation",
-        };
-
-        let mut container = Element::new("MediaContainer")
-            .maybe("commandID", command_id)
-            .attr("location", location);
-        for kind in ["video", "music", "photo"] {
-            container = container.child(self.line(kind, snapshot.as_ref(), volume));
-        }
-        container.document()
-    }
-
-    fn line(&self, kind: &'static str, snapshot: Option<&Snapshot>, volume: i64) -> Element {
-        let line = Element::new("Timeline").attr("type", kind);
-        let Some(snapshot) = snapshot.filter(|s| s.kind.as_plex() == kind) else {
-            return line.attr("state", "stopped");
-        };
-
-        // A duration of zero is not a short item, it is an unknown one, and offering a
-        // scrubber for it would let the controller seek somewhere that does not exist.
-        let seekable = snapshot.duration_ms > 0;
-        let mut controllable = vec![
-            "playPause",
-            "stop",
-            "stepBack",
-            "stepForward",
-            "skipNext",
-            "skipPrevious",
-            "volume",
-            "audioStream",
-            "subtitleStream",
-        ];
-        if seekable {
-            controllable.push("seekTo");
-        }
-
-        line.attr("state", if snapshot.paused { "paused" } else { "playing" })
-            .attr("time", snapshot.time_ms)
-            .attr("ratingKey", &snapshot.rating_key)
-            .attr("key", &snapshot.key)
-            .attr("containerKey", &snapshot.key)
-            .maybe("duration", seekable.then_some(snapshot.duration_ms))
-            .maybe(
-                "seekRange",
-                seekable.then(|| format!("0-{}", snapshot.duration_ms)),
-            )
-            .attr("machineIdentifier", &self.target.machine_identifier)
-            .attr("protocol", &self.target.protocol)
-            .attr("address", &self.target.address)
-            .attr("port", self.target.port)
-            .attr("volume", volume)
-            .attr("controllable", controllable.join(","))
+        xml::timeline(&self.target, snapshot.as_ref(), volume, command_id)
     }
 
     /// What plexmpv is, for `/resources`.
     fn resources(&self) -> String {
-        Element::new("MediaContainer")
-            .attr("size", 1)
-            .child(
-                Element::new("Player")
-                    .attr("title", &self.player.name)
-                    .attr("machineIdentifier", &self.player.id)
-                    .attr("product", self.player.product())
-                    .attr("platform", "Linux")
-                    .attr("platformVersion", self.player.version())
-                    .attr("protocol", "plex")
-                    .attr("protocolVersion", 1)
-                    .attr("protocolCapabilities", self.player.capabilities())
-                    .attr("deviceClass", "pc")
-                    .attr("version", self.player.version()),
-            )
-            .document()
+        xml::resources(&self.player)
     }
 }
 
@@ -826,73 +755,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_playing_reports_every_type_as_stopped() {
-        let document = shared().timeline(None);
-        for kind in ["video", "music", "photo"] {
-            assert!(
-                line(&document, kind).contains("state=\"stopped\""),
-                "{kind}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_timeline_says_where_the_item_lives_so_a_controller_can_follow_it() {
-        let shared = shared();
-        shared.started(snapshot(Kind::Video));
-
-        let video = line(&shared.timeline(None), "video");
-        assert!(video.contains("state=\"playing\""), "{video}");
-        assert!(video.contains("ratingKey=\"20472\""), "{video}");
-        assert!(video.contains("key=\"/library/metadata/20472\""), "{video}");
-        assert!(video.contains("machineIdentifier=\"server-1\""), "{video}");
-        assert!(video.contains("address=\"pms.example.com\""), "{video}");
-        assert!(video.contains("port=\"32400\""), "{video}");
-        assert!(video.contains("time=\"61000\""), "{video}");
-        assert!(video.contains("duration=\"2700000\""), "{video}");
-        assert!(video.contains("seekRange=\"0-2700000\""), "{video}");
-    }
-
-    #[test]
-    fn only_the_type_being_played_is_active() {
-        let shared = shared();
-        shared.started(snapshot(Kind::Music));
-
-        assert!(line(&shared.timeline(None), "music").contains("state=\"playing\""));
-        assert!(line(&shared.timeline(None), "video").contains("state=\"stopped\""));
-    }
-
-    #[test]
-    fn music_and_video_put_the_controller_in_different_places() {
-        let shared = shared();
-        shared.started(snapshot(Kind::Video));
-        assert!(shared
-            .timeline(None)
-            .contains("location=\"fullScreenVideo\""));
-
-        shared.started(snapshot(Kind::Music));
-        assert!(shared
-            .timeline(None)
-            .contains("location=\"fullScreenMusic\""));
-    }
-
-    #[test]
-    fn an_item_of_unknown_length_offers_no_scrubber_to_seek_with() {
-        let shared = shared();
-        shared.started(Snapshot {
-            duration_ms: 0,
-            ..snapshot(Kind::Video)
-        });
-
-        let video = line(&shared.timeline(None), "video");
-        assert!(!video.contains("duration="), "{video}");
-        assert!(!video.contains("seekRange="), "{video}");
-        assert!(!video.contains("seekTo"), "{video}");
-        // Everything that does not need a length still works.
-        assert!(video.contains("playPause"), "{video}");
-    }
-
-    #[test]
     fn pausing_shows_up_as_paused_rather_than_stopped() {
         let shared = shared();
         shared.started(snapshot(Kind::Video));
@@ -923,12 +785,6 @@ mod tests {
     }
 
     #[test]
-    fn the_command_number_is_echoed_back_when_there_is_one() {
-        assert!(shared().timeline(Some(7)).contains("commandID=\"7\""));
-        assert!(!shared().timeline(None).contains("commandID"));
-    }
-
-    #[test]
     fn the_volume_reported_is_the_one_last_asked_for() {
         let shared = shared();
         shared.started(snapshot(Kind::Video));
@@ -947,20 +803,6 @@ mod tests {
 
         shared.volume(-20);
         assert!(line(&shared.timeline(None), "video").contains("volume=\"0\""));
-    }
-
-    #[test]
-    fn resources_describe_the_player_the_same_way_discovery_does() {
-        let document = shared().resources();
-        assert!(
-            document.contains("machineIdentifier=\"player-1\""),
-            "{document}"
-        );
-        assert!(document.contains("title=\"workshop\""), "{document}");
-        assert!(
-            document.contains("protocolCapabilities=\"timeline,playback,navigation\""),
-            "{document}"
-        );
     }
 
     #[test]

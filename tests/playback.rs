@@ -456,9 +456,9 @@ async fn scrobbling_marks_watched_and_unwatched_on_different_endpoints() {
 /// dies with the runtime and Plex never hears about it.
 #[tokio::test]
 async fn quitting_right_after_w_still_marks_the_item_watched() {
+    use plexmpv::app::App;
     use plexmpv::event::{Load, Msg};
     use plexmpv::plex::models::{Envelope, MediaContainer};
-    use plexmpv::ui::app::App;
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
     fn container(json: &str) -> MediaContainer {

@@ -6,9 +6,10 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-use super::app::{App, Row, Screen};
 use super::theme;
+use crate::app::App;
 use crate::plex::models::Metadata;
+use crate::screen::{Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const HINTS: &str = "j/k move  enter play  esc back  / filter  f search  ? keys  q quit";

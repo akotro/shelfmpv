@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::widgets::ListState;
+use tokio::signal::unix::Signal;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -10,6 +10,7 @@ use crate::playback::{self, Kind};
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline;
 use crate::plex::{Page, Server};
+use crate::screen::{Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
@@ -17,181 +18,6 @@ const PAGE_SIZE: i64 = 50;
 /// requested.
 const PREFETCH_MARGIN: usize = 10;
 const RECENT_LIMIT: i64 = 12;
-
-// Most rows are items, so boxing the big variant would not buy anything.
-#[allow(clippy::large_enum_variant)]
-#[derive(Clone)]
-pub enum Row {
-    Header(String),
-    Section {
-        key: String,
-        title: String,
-        kind: String,
-    },
-    Item(Metadata),
-}
-
-/// A one-line text prompt. `Filter` narrows the rows already on screen as you type;
-/// `Search` asks the server, and only does anything on Enter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Prompt {
-    pub kind: PromptKind,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptKind {
-    Filter,
-    Search,
-}
-
-impl PromptKind {
-    pub fn sigil(self) -> &'static str {
-        match self {
-            PromptKind::Filter => "/",
-            PromptKind::Search => "search: ",
-        }
-    }
-}
-
-impl Row {
-    pub fn label(&self) -> String {
-        match self {
-            Row::Header(title) => title.clone(),
-            Row::Section { title, .. } => title.clone(),
-            Row::Item(item) => item.display_title(),
-        }
-    }
-}
-
-pub struct Screen {
-    pub title: String,
-    pub source: Source,
-    pub rows: Vec<Row>,
-    pub state: ListState,
-    pub total: i64,
-    pub loading_more: bool,
-    /// How many items of the paginated tail are loaded. Not the same as `rows.len()`
-    /// once shelves sit above the list, and it is this that drives the next offset.
-    pub paged: usize,
-    pub filter: Option<String>,
-    /// Indices into `rows` that survive the filter, in order. The cursor indexes into
-    /// this, not into `rows`, so everything on screen stays reachable.
-    pub view: Vec<usize>,
-}
-
-impl Screen {
-    fn new(title: String, source: Source, rows: Vec<Row>, total: i64) -> Self {
-        let paged = rows
-            .iter()
-            .filter(|row| matches!(row, Row::Item(_)))
-            .count();
-        let mut screen = Self {
-            title,
-            source,
-            rows,
-            state: ListState::default(),
-            total,
-            loading_more: false,
-            paged,
-            filter: None,
-            view: Vec::new(),
-        };
-        screen.refresh_view();
-        screen.select_first();
-        screen
-    }
-
-    /// Recompute which rows survive the filter. A header earns its place only if one of
-    /// the rows beneath it matched, so filtering never leaves a group heading stranded.
-    fn refresh_view(&mut self) {
-        self.view = match self.filter.as_deref().map(str::to_lowercase) {
-            None => (0..self.rows.len()).collect(),
-            Some(needle) => {
-                let mut view = Vec::new();
-                let mut header = None;
-                for (index, row) in self.rows.iter().enumerate() {
-                    match row {
-                        Row::Header(_) => header = Some(index),
-                        _ => {
-                            if row.label().to_lowercase().contains(&needle) {
-                                view.extend(header.take());
-                                view.push(index);
-                            }
-                        }
-                    }
-                }
-                view
-            }
-        };
-
-        let landed_on_a_real_row = self
-            .selected()
-            .is_some_and(|row| !matches!(row, Row::Header(_)));
-        if !landed_on_a_real_row {
-            self.select_first();
-        }
-    }
-
-    fn set_filter(&mut self, filter: Option<String>) {
-        self.filter = filter.filter(|f| !f.is_empty());
-        self.refresh_view();
-    }
-
-    pub fn selected(&self) -> Option<&Row> {
-        self.rows.get(*self.view.get(self.state.selected()?)?)
-    }
-
-    pub fn visible(&self) -> impl Iterator<Item = &Row> {
-        self.view.iter().map(|&index| &self.rows[index])
-    }
-
-    fn is_header(&self, position: usize) -> bool {
-        self.view
-            .get(position)
-            .is_some_and(|&index| matches!(self.rows[index], Row::Header(_)))
-    }
-
-    fn select_first(&mut self) {
-        self.state
-            .select((0..self.view.len()).find(|&i| !self.is_header(i)));
-    }
-
-    /// Land back on `position`, or as close after it as there is room for. Refreshing a
-    /// screen must not move the cursor: marking an item watched drops it out of Continue
-    /// Watching, and the row that slides up into its place is the one wanted next.
-    fn select_near(&mut self, position: usize) {
-        match (position..self.view.len()).find(|&i| !self.is_header(i)) {
-            Some(i) => self.state.select(Some(i)),
-            None => self.select_first(),
-        }
-    }
-
-    fn select_last(&mut self) {
-        self.state
-            .select((0..self.view.len()).rfind(|&i| !self.is_header(i)));
-    }
-
-    /// Move the cursor by `delta`, skipping over headers and stopping at the ends.
-    fn move_by(&mut self, delta: isize) {
-        let len = self.view.len() as isize;
-        if len == 0 {
-            return;
-        }
-        let mut index = self.state.selected().unwrap_or(0) as isize;
-        loop {
-            let next = index + delta;
-            if next < 0 || next >= len {
-                return;
-            }
-            index = next;
-            if !self.is_header(index as usize) {
-                break;
-            }
-        }
-        self.state.select(Some(index as usize));
-    }
-}
 
 /// What the status bar shows while mpv runs.
 pub struct Playing {
@@ -603,7 +429,7 @@ impl App {
         let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
             return;
         };
-        match play_request(&self.server, item) {
+        match playback::Request::new(&self.server, item) {
             Err(reason) => self.status = Some(reason),
             Ok(request) => self.launch(request),
         }
@@ -864,7 +690,7 @@ impl App {
                     self.status = Some("that item is not on this server".into());
                     return;
                 };
-                match cast_request(&self.server, item, offset_ms) {
+                match playback::Request::starting_at(&self.server, item, offset_ms) {
                     Err(reason) => self.status = Some(reason),
                     Ok(request) => self.launch(request),
                 }
@@ -885,43 +711,6 @@ impl App {
 
 /// Everything mpv and the timeline endpoint need for one item, or why it cannot be
 /// played. Kept separate from spawning so the decision is testable on its own.
-fn play_request(server: &Server, item: &Metadata) -> Result<playback::Request, String> {
-    Ok(playback::Request {
-        entry: playback::Entry::from_metadata(server, item)?,
-        siblings: siblings_of(item),
-    })
-}
-
-/// The same, for an item a controller chose. Its offset wins over Plex's stored resume
-/// point, because it is what the person just picked.
-fn cast_request(
-    server: &Server,
-    item: &Metadata,
-    offset_ms: i64,
-) -> Result<playback::Request, String> {
-    let mut request = play_request(server, item)?;
-    request.entry.start_ms = offset_ms;
-    Ok(request)
-}
-
-/// An episode queues its season and a track queues its album; a film has nothing to
-/// step to.
-fn siblings_of(item: &Metadata) -> Option<playback::Siblings> {
-    match item.kind.as_deref() {
-        Some("episode") => Some(playback::Siblings {
-            rating_key: item.parent_rating_key.clone()?,
-            show: item.grandparent_rating_key.clone(),
-            index: item.parent_index,
-        }),
-        Some("track") => Some(playback::Siblings {
-            rating_key: item.parent_rating_key.clone()?,
-            show: None,
-            index: None,
-        }),
-        _ => None,
-    }
-}
-
 async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
     match source {
         Source::Section(id) => {
@@ -963,6 +752,37 @@ fn search_rows(container: MediaContainer) -> Vec<Row> {
         push_group(&mut rows, &title, hub.metadata);
     }
     rows
+}
+
+/// The message loop both front ends run: handle whatever arrives until the channel
+/// closes, a signal lands, or the app asks to quit. `before_each` is the front end's
+/// chance to put something on screen, and does nothing when there is no screen.
+///
+/// `terminate` is passed in rather than registered here because a service manager that
+/// gives up on a slow start must not find the default disposition still in place; the
+/// headless front end installs it before it does any real work.
+pub async fn pump(
+    app: &mut App,
+    rx: &mut mpsc::Receiver<Msg>,
+    terminate: &mut Signal,
+    mut before_each: impl FnMut(&mut App) -> Result<()>,
+) -> Result<()> {
+    loop {
+        before_each(app)?;
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Some(msg) => app.handle(msg),
+                None => return Ok(()),
+            },
+            // Raw mode turns Ctrl-C into a key event, so this is for the signal
+            // arriving some other way. Either path must still report progress.
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+            _ = terminate.recv() => return Ok(()),
+        }
+        if app.quit {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1172,52 +992,6 @@ mod tests {
         assert_eq!(app.pending, 1);
     }
 
-    fn of_kind(kind: &str) -> Metadata {
-        let mut item = playable();
-        item.kind = Some(kind.into());
-        item.parent_rating_key = Some("500".into());
-        item.grandparent_rating_key = Some("10135".into());
-        item.parent_index = Some(2);
-        item
-    }
-
-    #[test]
-    fn an_episode_queues_its_season_and_remembers_which_show_it_came_from() {
-        let siblings = siblings_of(&of_kind("episode")).expect("an episode has siblings");
-        assert_eq!(siblings.rating_key, "500");
-        assert_eq!(siblings.show.as_deref(), Some("10135"));
-        assert_eq!(siblings.index, Some(2));
-    }
-
-    /// An album is the end of the line: there is no next album to roll into.
-    #[test]
-    fn a_track_queues_its_album_and_nothing_beyond_it() {
-        let siblings = siblings_of(&of_kind("track")).expect("a track has siblings");
-        assert_eq!(siblings.rating_key, "500");
-        assert_eq!(siblings.show, None);
-        assert_eq!(siblings.index, None);
-    }
-
-    #[test]
-    fn a_film_has_nothing_to_step_on_to() {
-        assert!(siblings_of(&of_kind("movie")).is_none());
-    }
-
-    #[test]
-    fn something_with_no_parent_is_played_on_its_own() {
-        let mut orphan = of_kind("track");
-        orphan.parent_rating_key = None;
-        assert!(siblings_of(&orphan).is_none());
-    }
-
-    #[test]
-    fn picking_a_track_asks_for_music_playback_of_the_whole_album() {
-        let (app, _rx) = test_app();
-        let request = play_request(&app.server, &of_kind("track")).expect("playable");
-        assert_eq!(request.entry.kind, Kind::Music);
-        assert_eq!(request.siblings.expect("the album").rating_key, "500");
-    }
-
     fn castable() -> std::sync::Arc<cast::Shared> {
         cast::Shared::new(
             cast::Player::new("player-1", "workshop", 3005),
@@ -1242,21 +1016,6 @@ mod tests {
             offset_ms: 61_000,
         }));
         assert_eq!(app.pending, 1);
-    }
-
-    #[test]
-    fn an_item_a_remote_chose_starts_where_the_remote_said_not_where_plex_left_off() {
-        let (app, _rx) = test_app();
-        // The stored resume point on this item is two minutes in.
-        let request = cast_request(&app.server, &playable(), 61_000).expect("playable");
-        assert_eq!(request.entry.start_ms, 61_000);
-    }
-
-    #[test]
-    fn a_remote_asking_for_the_beginning_gets_the_beginning() {
-        let (app, _rx) = test_app();
-        let request = cast_request(&app.server, &playable(), 0).expect("playable");
-        assert_eq!(request.entry.start_ms, 0);
     }
 
     #[test]
@@ -1410,90 +1169,6 @@ mod tests {
         ))));
         app.handle(Msg::Cast(cast::Remote::Stop));
         assert!(app.playing.is_none());
-    }
-
-    /// An item with a real file attached, as a library would return it.
-    fn playable() -> Metadata {
-        let mut container = container(
-            r#"{"MediaContainer":{"Metadata":[{
-                "type":"movie","title":"Stalker","year":1979,
-                "ratingKey":"901","key":"/library/metadata/901",
-                "duration":9660000,"viewOffset":120000,
-                "Media":[
-                    {"height":480,"Part":[{"key":"/library/parts/1/file.mkv"}]},
-                    {"height":1080,"Part":[{"key":"/library/parts/2/file.mkv"}]}
-                ]}]}}"#,
-        );
-        container.metadata.remove(0)
-    }
-
-    fn test_server() -> Server {
-        Server::new(
-            Http::new("test-client").expect("client builds"),
-            "http://server:32400".into(),
-            "token".into(),
-        )
-    }
-
-    #[test]
-    fn a_play_request_carries_the_direct_play_url_and_the_saved_offset() {
-        let entry = play_request(&test_server(), &playable())
-            .expect("playable")
-            .entry;
-
-        assert_eq!(
-            entry.url, "http://server:32400/library/parts/2/file.mkv",
-            "the highest-resolution media should be chosen"
-        );
-        assert_eq!(entry.title, "Stalker (1979)");
-        assert_eq!(
-            entry.start_ms, 120_000,
-            "playback should resume, not restart"
-        );
-        assert_eq!(entry.duration_ms, 9_660_000);
-        assert_eq!(entry.item.rating_key, "901");
-        assert_eq!(entry.item.key, "/library/metadata/901");
-    }
-
-    #[test]
-    fn an_unwatched_item_starts_from_the_beginning() {
-        let mut item = playable();
-        item.view_offset = None;
-
-        let request = play_request(&test_server(), &item).expect("playable");
-        assert_eq!(request.entry.start_ms, 0);
-    }
-
-    #[test]
-    fn only_an_episode_brings_its_season_along_as_a_playlist() {
-        let film = play_request(&test_server(), &playable()).expect("playable");
-        assert_eq!(film.siblings, None, "a film has nothing to step to");
-
-        let mut episode = playable();
-        episode.kind = Some("episode".into());
-        episode.parent_rating_key = Some("300".into());
-        episode.grandparent_rating_key = Some("10135".into());
-        episode.parent_index = Some(2);
-
-        let request = play_request(&test_server(), &episode).expect("playable");
-        assert_eq!(
-            request.siblings,
-            Some(playback::Siblings {
-                rating_key: "300".into(),
-                show: Some("10135".into()),
-                index: Some(2),
-            })
-        );
-    }
-
-    #[test]
-    fn an_episode_with_no_season_still_plays_on_its_own() {
-        let mut episode = playable();
-        episode.kind = Some("episode".into());
-        episode.parent_rating_key = None;
-
-        let request = play_request(&test_server(), &episode).expect("playable");
-        assert_eq!(request.siblings, None);
     }
 
     #[test]
