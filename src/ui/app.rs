@@ -1442,7 +1442,7 @@ mod tests {
             .entry;
 
         assert_eq!(
-            entry.url, "http://server:32400/library/parts/2/file.mkv?X-Plex-Token=token",
+            entry.url, "http://server:32400/library/parts/2/file.mkv",
             "the highest-resolution media should be chosen"
         );
         assert_eq!(entry.title, "Stalker (1979)");

@@ -233,20 +233,11 @@ pub struct Mpv {
 }
 
 impl Mpv {
-    pub async fn spawn(
-        settings: &Settings,
-        url: &str,
-        title: &str,
-        start_secs: f64,
-        tracks: Option<&Tracks>,
-        kind: Kind,
-    ) -> Result<(Self, Ipc)> {
+    pub async fn spawn(settings: &Settings, auth: &str, open: Open<'_>) -> Result<(Self, Ipc)> {
         let socket = std::env::temp_dir().join(format!("plexmpv-{}.sock", uuid::Uuid::new_v4()));
         let mut command = Command::new(&settings.binary);
         command
-            .args(args(
-                settings, &socket, url, title, start_secs, tracks, kind,
-            ))
+            .args(args(settings, &socket, auth, open))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -299,23 +290,25 @@ impl Default for Settings {
     }
 }
 
-fn args(
-    settings: &Settings,
-    socket: &std::path::Path,
-    url: &str,
-    title: &str,
-    start_secs: f64,
-    tracks: Option<&Tracks>,
-    kind: Kind,
-) -> Vec<String> {
+/// What mpv is being asked to open, as opposed to how it is being launched.
+#[derive(Debug, Clone, Copy)]
+pub struct Open<'a> {
+    pub url: &'a str,
+    pub title: &'a str,
+    pub start_secs: f64,
+    pub tracks: Option<&'a Tracks>,
+    pub kind: Kind,
+}
+
+fn args(settings: &Settings, socket: &std::path::Path, auth: &str, open: Open<'_>) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
-        format!("--force-media-title={title}"),
+        format!("--force-media-title={}", open.title),
         // Without this mpv writes over the TUI.
         "--no-terminal".into(),
     ];
 
-    if kind == Kind::Music {
+    if open.kind == Kind::Music {
         // An album is one performance, so the decoder carries across a track boundary
         // rather than the player being torn down and rebuilt at it.
         args.push("--gapless-audio=yes".into());
@@ -326,10 +319,10 @@ fn args(
         args.push("--force-window=yes".into());
     }
 
-    if start_secs > 0.0 {
-        args.push(format!("--start={start_secs}"));
+    if open.start_secs > 0.0 {
+        args.push(format!("--start={}", open.start_secs));
     }
-    if let Some(tracks) = tracks {
+    if let Some(tracks) = open.tracks {
         args.push(format!("--aid={}", tracks.audio_arg()));
         args.push(format!("--sid={}", tracks.subtitle_arg()));
         if let Some(url) = tracks.sub_file() {
@@ -339,7 +332,10 @@ fn args(
     // Last, so where they collide with ours the user's win, and before the url, which
     // mpv takes as the thing to play rather than as an option.
     args.extend(settings.args.iter().cloned());
-    args.push(url.into());
+    // After the user's, and appending rather than setting: the token is not a
+    // preference to be overridden, and without it the server refuses to serve.
+    args.push(format!("--http-header-fields-append={auth}"));
+    args.push(open.url.into());
     args
 }
 
@@ -414,11 +410,14 @@ mod tests {
         let args = args(
             &settings,
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "http://server:32400/album.flac",
-            "Selected Ambient Works",
-            0.0,
-            None,
-            Kind::Music,
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/album.flac",
+                title: "Selected Ambient Works",
+                start_secs: 0.0,
+                tracks: None,
+                kind: Kind::Music,
+            },
         );
 
         let ours = args
@@ -436,15 +435,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_token_goes_in_a_header_the_user_cannot_clobber() {
+        let settings = Settings {
+            binary: "mpv".into(),
+            args: vec!["--http-header-fields=User-Agent: mine".into()],
+        };
+
+        let args = args(
+            &settings,
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/file.mkv",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: None,
+                kind: Kind::Video,
+            },
+        );
+
+        // Appending, and after the user's own, so setting the same option does not
+        // leave mpv with no way to authenticate.
+        let ours = args
+            .iter()
+            .position(|a| a == "--http-header-fields-append=X-Plex-Token: SECRET")
+            .expect("the token is passed to mpv");
+        let theirs = args
+            .iter()
+            .position(|a| a == "--http-header-fields=User-Agent: mine")
+            .expect("the extra argument is passed on");
+        assert!(ours > theirs, "the token has to survive: {args:?}");
+        assert!(
+            !args.iter().any(|a| a.contains("X-Plex-Token=")),
+            "the token must not reach mpv in a url: {args:?}"
+        );
+    }
+
     fn launched(kind: Kind) -> Vec<String> {
         args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "http://server:32400/file.mkv",
-            "Stalker",
-            0.0,
-            None,
-            kind,
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/file.mkv",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: None,
+                kind,
+            },
         )
     }
 
@@ -490,11 +529,14 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "http://server:32400/file.mkv",
-            "Stalker",
-            61.5,
-            None,
-            Kind::Video,
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/file.mkv",
+                title: "Stalker",
+                start_secs: 61.5,
+                tracks: None,
+                kind: Kind::Video,
+            },
         );
         assert!(args.contains(&"--start=61.5".into()), "{args:?}");
     }
@@ -504,15 +546,18 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "http://server:32400/file.mkv",
-            "Stalker",
-            0.0,
-            Some(&Tracks {
-                audio: Some(2),
-                subtitle: crate::playback::Subtitle::Off,
-                ids: Default::default(),
-            }),
-            Kind::Video,
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/file.mkv",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: Some(&Tracks {
+                    audio: Some(2),
+                    subtitle: crate::playback::Subtitle::Off,
+                    ids: Default::default(),
+                }),
+                kind: Kind::Video,
+            },
         );
         assert!(args.contains(&"--aid=2".into()), "{args:?}");
         assert!(args.contains(&"--sid=no".into()), "{args:?}");
@@ -527,17 +572,20 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "http://server:32400/file.mkv",
-            "Stalker",
-            0.0,
-            Some(&Tracks {
-                audio: Some(1),
-                subtitle: crate::playback::Subtitle::External(
-                    "http://server:32400/subs.srt".into(),
-                ),
-                ids: Default::default(),
-            }),
-            Kind::Video,
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/file.mkv",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: Some(&Tracks {
+                    audio: Some(1),
+                    subtitle: crate::playback::Subtitle::External(
+                        "http://server:32400/subs.srt".into(),
+                    ),
+                    ids: Default::default(),
+                }),
+                kind: Kind::Video,
+            },
         );
         assert!(
             args.contains(&"--sub-file=http://server:32400/subs.srt".into()),

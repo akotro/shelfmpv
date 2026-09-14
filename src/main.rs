@@ -507,12 +507,7 @@ fn print_item_detail(server: &Server, item: &Metadata) {
     if let Some(part) = item.best_part() {
         println!("  file:      {}", part.file.as_deref().unwrap_or("-"));
         match part.key.as_deref() {
-            Some(key) => {
-                // Redact the token so this output stays safe to paste.
-                let full = server.part_url(key);
-                let without_token = full.split('?').next().unwrap_or(&full);
-                println!("  play url:  {without_token}?X-Plex-Token=***");
-            }
+            Some(key) => println!("  play url:  {}", server.part_url(key)),
             None => println!("  play url:  <no part key>"),
         }
         for stream in &part.stream {

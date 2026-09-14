@@ -123,9 +123,7 @@ async fn connect_binds_the_per_server_token_not_the_account_token() {
     let resource = resource(vec![connection(&stub.uri(), true)], Some("SERVER_TOKEN"));
     let server = http(&stub).connect(&resource).await.expect("connects");
 
-    assert!(server
-        .part_url("/p.mkv")
-        .ends_with("?X-Plex-Token=SERVER_TOKEN"));
+    assert_eq!(server.auth_header(), "X-Plex-Token: SERVER_TOKEN");
 
     let probe = &stub.received_requests().await.expect("recorded")[0];
     assert_eq!(probe.headers["X-Plex-Token"], "SERVER_TOKEN");

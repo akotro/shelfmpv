@@ -390,7 +390,13 @@ impl Server {
     }
 
     pub fn part_url(&self, part_key: &str) -> String {
-        format!("{}{}?X-Plex-Token={}", self.base, part_key, self.token)
+        format!("{}{}", self.base, part_key)
+    }
+
+    /// The token travels as a header rather than in the url, so it stays out of mpv's
+    /// playlist menu, its window title and its log.
+    pub fn auth_header(&self) -> String {
+        format!("X-Plex-Token: {}", self.token)
     }
 }
 
@@ -442,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn part_urls_carry_the_server_token() {
+    fn part_urls_leave_the_token_out_and_carry_it_in_a_header() {
         let http = Http::new("test-client").expect("client builds");
         let server = Server::new(
             http,
@@ -452,7 +458,8 @@ mod tests {
 
         assert_eq!(
             server.part_url("/library/parts/1/2/file.mkv"),
-            "https://example.plex.direct:32400/library/parts/1/2/file.mkv?X-Plex-Token=SECRET"
+            "https://example.plex.direct:32400/library/parts/1/2/file.mkv"
         );
+        assert_eq!(server.auth_header(), "X-Plex-Token: SECRET");
     }
 }

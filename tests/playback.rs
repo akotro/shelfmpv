@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use plexmpv::mpv::{Event, Ipc, Mpv, Track};
+use plexmpv::mpv::{Event, Ipc, Mpv, Open, Track};
 use plexmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
 use plexmpv::plex::timeline::{self, Item, Report, State};
 use plexmpv::plex::{Http, Server};
@@ -282,11 +282,14 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
         Duration::from_secs(5),
         Mpv::spawn(
             &player("false"),
-            "http://server/file.mkv",
-            "Stalker",
-            0.0,
-            None,
-            Kind::Video,
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server/file.mkv",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: None,
+                kind: Kind::Video,
+            },
         ),
     )
     .await;
@@ -305,11 +308,14 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
 async fn a_missing_player_says_so() {
     let spawned = Mpv::spawn(
         &player("plexmpv-no-such-player"),
-        "http://server/file.mkv",
-        "Stalker",
-        0.0,
-        None,
-        Kind::Video,
+        "X-Plex-Token: SECRET",
+        Open {
+            url: "http://server/file.mkv",
+            title: "Stalker",
+            start_secs: 0.0,
+            tracks: None,
+            kind: Kind::Video,
+        },
     )
     .await;
 

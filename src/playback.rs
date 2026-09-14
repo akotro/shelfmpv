@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::event::{Msg, Playback};
-use crate::mpv::{self, Ipc, Mpv};
+use crate::mpv::{self, Ipc, Mpv, Open};
 use crate::plex::models::{Metadata, Part, Stream};
 use crate::plex::timeline::{self, Item, Report, State};
 use crate::plex::Server;
@@ -787,11 +787,14 @@ async fn session(
     with_tracks(&server, &mut entry).await;
     let (mut mpv, mut ipc) = Mpv::spawn(
         &settings,
-        &entry.url,
-        &entry.title,
-        entry.start_secs(),
-        entry.tracks.as_ref(),
-        entry.kind,
+        &server.auth_header(),
+        Open {
+            url: &entry.url,
+            title: &entry.title,
+            start_secs: entry.start_secs(),
+            tracks: entry.tracks.as_ref(),
+            kind: entry.kind,
+        },
     )
     .await?;
 
@@ -1466,9 +1469,11 @@ mod tests {
 
         let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
 
+        // No token in the url: mpv carries it as a header, which covers the sidecar
+        // fetch as much as it covers the media itself.
         assert_eq!(
             tracks.sub_file(),
-            Some("http://server:32400/library/streams/77?X-Plex-Token=token")
+            Some("http://server:32400/library/streams/77")
         );
         assert_eq!(
             tracks.subtitle_arg(),
