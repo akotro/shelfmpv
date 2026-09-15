@@ -79,7 +79,7 @@ it.
 | `j` / `k`         | move down / up                  |
 | `ctrl-d`/`ctrl-u` | move by ten                     |
 | `g` / `G`         | first / last row                |
-| `enter`, `l`      | play, or open a show            |
+| `enter`, `l`      | play, or open a show or shelf   |
 | `esc`, `h`        | clear filter, then go back      |
 | `/`               | filter rows on screen           |
 | `f`               | search the whole library        |

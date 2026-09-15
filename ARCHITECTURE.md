@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:105`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:107`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -43,8 +43,8 @@ only by `App`, read by the cast server.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 550 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 910 | **The state machine.** Nav stack, keys, and all `Msg` handling |
-| `src/screen.rs` | 230 | One list: its rows, its filter, its cursor |
+| `src/app.rs` | 951 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/screen.rs` | 257 | One list: its rows, its filter, its cursor |
 | `src/ui/draw.rs` | 472 | Rendering. Reads `App`, never writes it |
 | `src/ui/mod.rs` | 70 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
@@ -70,7 +70,7 @@ only by `App`, read by the cast server.
 | `src/config.rs` | 116 | The on-disk config file |
 | `src/settings.rs` | 114 | Player and display settings, and their layering |
 | `src/connect.rs` | 78 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 138 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 140 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 44 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
@@ -99,7 +99,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:702`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:721`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -118,6 +118,13 @@ Screens carry an id, and a fetched page carries the id of the screen that asked 
 Navigating away, refreshing or switching servers all leave a page in flight whose offset
 means nothing to whatever is on top by the time it lands, so a page that no longer matches
 is dropped rather than appended.
+
+A library screen leads with the server's shelves, and a shelf is only ever the first
+handful of a longer list. Where the server says it has more, the heading carries the
+query those items came from and becomes somewhere the cursor can stop; where it does not,
+the heading stays a label the cursor glides past. Opening one is an ordinary screen on
+the stack, sourced from `Source::Hub`, and it pages on scroll through the same
+`page_of` a library does, so the two differ only in the address of the list.
 
 Marking something watched and finishing a video both go through `App::catch_up`, which
 refreshes the screen in front of the viewer and, if that is not home, home underneath it
@@ -216,7 +223,7 @@ Casting is **non-fatal in the TUI** (a warning; you still get a browser) and **f
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:887`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:928`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

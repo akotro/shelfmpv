@@ -66,6 +66,8 @@ pub enum Source {
     Home,
     Section(String),
     Children(String),
+    /// A shelf opened out into the full list it was a window onto.
+    Hub(String),
     Search(String),
     /// The server list. Not fetched from a server at all, so it never paginates.
     Servers,

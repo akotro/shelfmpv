@@ -63,6 +63,13 @@ pub struct Hub {
     pub hub_identifier: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub hub_key: Option<String>,
+    /// Where the shelf goes on in full. `hub_key` is only the handful of items already
+    /// shown, listed again; this is the query they were taken from.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub key: Option<String>,
+    /// Whether the server has more than it put on the shelf.
+    #[serde(default, deserialize_with = "de::opt_bool")]
+    pub more: Option<bool>,
     #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
     pub kind: Option<String>,
     #[serde(default, deserialize_with = "de::opt_i64")]

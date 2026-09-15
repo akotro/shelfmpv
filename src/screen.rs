@@ -14,7 +14,12 @@ use crate::plex::models::Metadata;
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum Row {
-    Header(String),
+    Header {
+        title: String,
+        /// Set when the shelf is a window onto a longer list. A heading with nothing
+        /// here is a label rather than a place.
+        key: Option<String>,
+    },
     Section {
         key: String,
         title: String,
@@ -56,11 +61,25 @@ impl PromptKind {
 impl Row {
     pub fn label(&self) -> String {
         match self {
-            Row::Header(title) => title.clone(),
+            Row::Header { title, .. } => title.clone(),
             Row::Section { title, .. } => title.clone(),
             Row::Item(item) => item.display_title(),
             Row::Server { name, .. } => name.clone(),
         }
+    }
+
+    /// The list this row opens onto, for rows that are a way somewhere.
+    pub fn shelf(&self) -> Option<&str> {
+        match self {
+            Row::Header { key, .. } => key.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// A heading with nowhere to go is a label, not a stop, and the cursor glides past
+    /// it. One that opens a list is somewhere you can be.
+    fn lands(&self) -> bool {
+        !matches!(self, Row::Header { key: None, .. })
     }
 }
 
@@ -118,7 +137,7 @@ impl Screen {
                 let mut header = None;
                 for (index, row) in self.rows.iter().enumerate() {
                     match row {
-                        Row::Header(_) => header = Some(index),
+                        Row::Header { .. } => header = Some(index),
                         _ => {
                             if row.label().to_lowercase().contains(&needle) {
                                 view.extend(header.take());
@@ -131,9 +150,7 @@ impl Screen {
             }
         };
 
-        let landed_on_a_real_row = self
-            .selected()
-            .is_some_and(|row| !matches!(row, Row::Header(_)));
+        let landed_on_a_real_row = self.selected().is_some_and(Row::lands);
         if !landed_on_a_real_row {
             self.select_first();
         }
@@ -155,7 +172,14 @@ impl Screen {
     fn is_header(&self, position: usize) -> bool {
         self.view
             .get(position)
-            .is_some_and(|&index| matches!(self.rows[index], Row::Header(_)))
+            .is_some_and(|&index| matches!(self.rows[index], Row::Header { .. }))
+    }
+
+    /// Whether the cursor can come to rest here.
+    fn lands(&self, position: usize) -> bool {
+        self.view
+            .get(position)
+            .is_some_and(|&index| self.rows[index].lands())
     }
 
     /// Pull the view up far enough to show the header sitting directly above the cursor.
@@ -175,6 +199,8 @@ impl Screen {
         }
     }
 
+    /// Arriving somewhere puts the cursor on something to watch rather than on a way to
+    /// more things, even though a heading that opens can be moved onto afterwards.
     pub(crate) fn select_first(&mut self) {
         self.state
             .select((0..self.view.len()).find(|&i| !self.is_header(i)));
@@ -185,7 +211,7 @@ impl Screen {
     /// screen must not move the cursor: marking an item watched drops it out of Continue
     /// Watching, and the row that slides up into its place is the one wanted next.
     pub(crate) fn select_near(&mut self, position: usize) {
-        match (position..self.view.len()).find(|&i| !self.is_header(i)) {
+        match (position..self.view.len()).find(|&i| self.lands(i)) {
             Some(i) => {
                 self.state.select(Some(i));
                 self.reveal_heading();
@@ -196,11 +222,12 @@ impl Screen {
 
     pub(crate) fn select_last(&mut self) {
         self.state
-            .select((0..self.view.len()).rfind(|&i| !self.is_header(i)));
+            .select((0..self.view.len()).rfind(|&i| self.lands(i)));
         self.reveal_heading();
     }
 
-    /// Move the cursor by `delta`, skipping over headers. A jump that overshoots lands on
+    /// Move the cursor by `delta`, skipping headings that go nowhere. A jump that
+    /// overshoots lands on
     /// the last row it can reach rather than refusing to move: `ctrl-u` a few rows from
     /// the top should still get you to the top.
     pub(crate) fn move_by(&mut self, delta: isize) {
@@ -211,10 +238,10 @@ impl Screen {
         let from = self.state.selected().unwrap_or(0) as isize;
         let target = (from + delta).clamp(0, last as isize) as usize;
 
-        // Headers cannot be sat on, so carry on past them in the direction of travel and
-        // only turn back if that runs out of rows.
-        let forwards = |from: usize| (from..=last).find(|&i| !self.is_header(i));
-        let backwards = |from: usize| (0..=from).rfind(|&i| !self.is_header(i));
+        // Carry on past anything unlandable in the direction of travel, and only turn
+        // back if that runs out of rows.
+        let forwards = |from: usize| (from..=last).find(|&i| self.lands(i));
+        let backwards = |from: usize| (0..=from).rfind(|&i| self.lands(i));
         let landed = if delta < 0 {
             backwards(target).or_else(|| forwards(target))
         } else {
@@ -241,10 +268,16 @@ mod tests {
             })
         };
         let rows = vec![
-            Row::Header("Recently Released Movies".into()),
+            Row::Header {
+                title: "Recently Released Movies".into(),
+                key: None,
+            },
             item("Solaris"),
             item("Stalker"),
-            Row::Header("All Movies".into()),
+            Row::Header {
+                title: "All Movies".into(),
+                key: None,
+            },
             item("Andrei Rublev"),
             item("Mirror"),
         ];

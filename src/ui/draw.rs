@@ -24,7 +24,7 @@ const KEYS: [(&str, &str); 15] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
-    ("enter, l", "play, or open a show"),
+    ("enter, l", "play, or open a show or shelf"),
     ("esc, h", "clear the filter, then go back"),
     ("/", "filter the rows on screen"),
     ("f", "search the whole library"),
@@ -209,10 +209,14 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn row_line(row: &Row) -> Line<'_> {
     match row {
-        Row::Header(title) => Line::from(Span::styled(
-            title.to_uppercase(),
-            Style::new().fg(theme::ACCENT).bold(),
-        )),
+        Row::Header { title, key } => Line::from(vec![
+            Span::styled(title.to_uppercase(), Style::new().fg(theme::ACCENT).bold()),
+            // A heading that opens onto more says so, since the rest cannot be reached.
+            Span::styled(
+                if key.is_some() { "  →" } else { "" },
+                Style::new().fg(theme::FAINT),
+            ),
+        ]),
         Row::Section { title, kind, .. } => Line::from(vec![
             Span::raw("     "),
             Span::styled(title.as_str(), Style::new().fg(theme::TEXT)),

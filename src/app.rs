@@ -19,6 +19,8 @@ const PAGE_SIZE: i64 = 50;
 /// How close to the end of the loaded rows the cursor gets before the next page is
 /// requested.
 const PREFETCH_MARGIN: usize = 10;
+/// Home's Recently Added shelf is a slice of this, and its heading opens the whole of it.
+const RECENT_ALL: &str = "/library/recentlyAdded";
 const RECENT_LIMIT: i64 = 12;
 
 /// What the status bar shows while mpv runs.
@@ -408,6 +410,13 @@ impl App {
             return;
         };
         match screen.selected() {
+            Some(Row::Header {
+                title,
+                key: Some(key),
+            }) => {
+                let (title, key) = (title.clone(), key.clone());
+                self.open(title, Source::Hub(key));
+            }
             Some(Row::Section { key, title, .. }) => {
                 let (key, title) = (key.clone(), title.clone());
                 self.open_library(title, key);
@@ -573,7 +582,7 @@ impl App {
         let Some(screen) = self.stack.last() else {
             return;
         };
-        let paginated = matches!(screen.source, Source::Section(_));
+        let paginated = matches!(screen.source, Source::Section(_) | Source::Hub(_));
         let near_end = screen.state.selected().unwrap_or(0) + PREFETCH_MARGIN >= screen.view.len();
         let more_available = (screen.paged as i64) < screen.total;
 
@@ -581,9 +590,7 @@ impl App {
             return;
         }
 
-        let Source::Section(id) = screen.source.clone() else {
-            return;
-        };
+        let source = screen.source.clone();
         let start = screen.paged as i64;
         let screen_id = screen.id;
 
@@ -595,7 +602,7 @@ impl App {
             };
             Ok(Load::Page {
                 screen: screen_id,
-                container: server.section_items(&id, page).await?,
+                container: page_of(&server, &source, page).await?,
             })
         });
     }
@@ -658,7 +665,9 @@ impl App {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Section(section) => self.open_library(title, section),
-            source @ (Source::Children(_) | Source::Search(_)) => self.open(title, source),
+            source @ (Source::Children(_) | Source::Search(_) | Source::Hub(_)) => {
+                self.open(title, source)
+            }
         }
     }
 
@@ -729,18 +738,25 @@ impl App {
     fn apply(&mut self, load: Load) {
         match load {
             Load::ContinueWatching(container) => {
-                self.home.continue_watching = group("Continue Watching", container.metadata);
+                self.home.continue_watching = group("Continue Watching", None, container.metadata);
                 self.rebuild_home();
             }
             Load::Recent(container) => {
-                self.home.recent = group("Recently Added", container.metadata);
+                self.home.recent = group(
+                    "Recently Added",
+                    Some(RECENT_ALL.into()),
+                    container.metadata,
+                );
                 self.rebuild_home();
             }
             Load::Libraries(container) => {
                 self.home.libraries = if container.directory.is_empty() {
                     Vec::new()
                 } else {
-                    let mut rows = vec![Row::Header("Libraries".into())];
+                    let mut rows = vec![Row::Header {
+                        title: "Libraries".into(),
+                        key: None,
+                    }];
                     rows.extend(container.directory.into_iter().filter_map(|dir| {
                         Some(Row::Section {
                             key: dir.key?,
@@ -773,12 +789,14 @@ impl App {
                 let mut rows = Vec::new();
                 for hub in hubs.hub {
                     let Some(hub_title) = hub.title else { continue };
-                    push_group(&mut rows, &hub_title, hub.metadata);
+                    // Only a shelf the server says it has more of is worth opening.
+                    let key = hub.more.unwrap_or(false).then_some(hub.key).flatten();
+                    push_group(&mut rows, &hub_title, key, hub.metadata);
                 }
 
                 let total = container.total();
                 let paged = container.metadata.len();
-                push_group(&mut rows, &format!("All {title}"), container.metadata);
+                push_group(&mut rows, &format!("All {title}"), None, container.metadata);
 
                 let mut screen = Screen::new(title, Source::Section(section), rows, total);
                 screen.paged = paged;
@@ -841,20 +859,30 @@ impl App {
     }
 }
 
+/// One page of whatever a source lists. A library and a shelf opened out are both
+/// windows onto a longer list, and differ only in the address of that list.
+async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaContainer> {
+    match source {
+        Source::Section(id) => server.section_items(id, page).await,
+        Source::Hub(key) => server.container(key, Some(page)).await,
+        other => bail!("{other:?} is not a list that can be paged through"),
+    }
+}
+
 /// Everything mpv and the timeline endpoint need for one item, or why it cannot be
 /// played. Kept separate from spawning so the decision is testable on its own.
 async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
     match source {
-        Source::Section(id) => {
-            server
-                .section_items(
-                    id,
-                    Page {
-                        start: 0,
-                        size: PAGE_SIZE,
-                    },
-                )
-                .await
+        Source::Section(_) | Source::Hub(_) => {
+            page_of(
+                server,
+                source,
+                Page {
+                    start: 0,
+                    size: PAGE_SIZE,
+                },
+            )
+            .await
         }
         Source::Children(rating_key) => server.children(rating_key).await,
         Source::Search(query) => server.search(query).await,
@@ -863,17 +891,20 @@ async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
     }
 }
 
-fn push_group(rows: &mut Vec<Row>, title: &str, items: Vec<Metadata>) {
-    rows.extend(group(title, items));
+fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<String>, items: Vec<Metadata>) {
+    rows.extend(group(title, key, items));
 }
 
 /// A heading plus its items, or nothing at all: an empty group must not leave a heading
 /// stranded on screen.
-fn group(title: &str, items: Vec<Metadata>) -> Vec<Row> {
+fn group(title: &str, key: Option<String>, items: Vec<Metadata>) -> Vec<Row> {
     if items.is_empty() {
         return Vec::new();
     }
-    let mut rows = vec![Row::Header(title.into())];
+    let mut rows = vec![Row::Header {
+        title: title.into(),
+        key,
+    }];
     rows.extend(items.into_iter().map(Row::Item));
     rows
 }
@@ -882,7 +913,7 @@ fn search_rows(container: MediaContainer) -> Vec<Row> {
     let mut rows = Vec::new();
     for hub in container.hub {
         let title = hub.title.unwrap_or_else(|| "Results".into());
-        push_group(&mut rows, &title, hub.metadata);
+        push_group(&mut rows, &title, None, hub.metadata);
     }
     rows
 }
@@ -989,7 +1020,7 @@ mod tests {
             .expect("a screen is loaded")
             .visible()
             .map(|row| match row {
-                Row::Header(title) => format!("# {title}"),
+                Row::Header { title, .. } => format!("# {title}"),
                 Row::Section { title, .. } => format!("[{title}]"),
                 Row::Item(item) => item.display_title(),
                 Row::Server { name, .. } => format!("<{name}>"),
@@ -1069,7 +1100,7 @@ mod tests {
         let rendered: Vec<String> = rows
             .iter()
             .map(|row| match row {
-                Row::Header(title) => format!("# {title}"),
+                Row::Header { title, .. } => format!("# {title}"),
                 Row::Item(item) => item.display_title(),
                 Row::Section { title, .. } => title.clone(),
                 Row::Server { name, .. } => name.clone(),
@@ -1848,7 +1879,8 @@ mod tests {
             section: "1".into(),
             hubs: container(
                 r#"{"MediaContainer":{"Hub":[
-                    {"title":"Recently Added","Metadata":[
+                    {"title":"Recently Added","more":true,
+                     "key":"/library/sections/1/all?sort=addedAt:desc","Metadata":[
                         {"type":"movie","title":"Alien","year":1979,"ratingKey":"1"},
                         {"type":"movie","title":"Aliens","year":1986,"ratingKey":"2"}
                     ]},
@@ -2042,6 +2074,103 @@ mod tests {
                 ]}}"#,
             ),
         }))
+    }
+
+    fn shelf_load() -> Msg {
+        Msg::Loaded(Box::new(Load::Screen {
+            title: "Recently Added".into(),
+            source: Source::Hub("/library/sections/1/all?sort=addedAt:desc".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":2,"totalSize":40,"Metadata":[
+                    {"type":"movie","title":"Solaris","year":1972,"ratingKey":"11"},
+                    {"type":"movie","title":"Stalker","year":1979,"ratingKey":"12"}
+                ]}}"#,
+            ),
+        }))
+    }
+
+    #[tokio::test]
+    async fn only_a_shelf_the_server_has_more_of_is_somewhere_you_can_go() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        let shelves: Vec<Option<&str>> = app
+            .screen()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| matches!(row, Row::Header { .. }))
+            .map(Row::shelf)
+            .collect();
+
+        assert_eq!(
+            shelves,
+            [Some("/library/sections/1/all?sort=addedAt:desc"), None],
+            "the shelf with more behind it opens; `All Movies` is already the whole list"
+        );
+    }
+
+    #[tokio::test]
+    async fn browsing_starts_on_something_to_watch_rather_than_on_a_heading() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        assert_eq!(
+            app.screen().unwrap().selected().map(Row::label),
+            Some("Alien (1979)".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heading_that_opens_can_be_moved_onto_and_one_that_does_not_cannot() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(
+            app.screen().unwrap().selected().map(Row::label),
+            Some("Recently Added".into())
+        );
+
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(
+            app.screen().unwrap().selected().map(Row::label),
+            Some("Aliens (1986)".into()),
+            "moving up off the full list skips the heading that goes nowhere"
+        );
+    }
+
+    #[tokio::test]
+    async fn opening_a_shelf_asks_for_the_list_behind_it() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('k'));
+        app.pending = 0;
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.pending, 1);
+
+        app.handle(shelf_load());
+        let screen = app.screen().unwrap();
+        assert_eq!(screen.title, "Recently Added");
+        assert_eq!(
+            screen.source,
+            Source::Hub("/library/sections/1/all?sort=addedAt:desc".into())
+        );
+        assert_eq!(labels(&app), ["Solaris (1972)", "Stalker (1979)"]);
+    }
+
+    #[tokio::test]
+    async fn a_shelf_opened_out_pages_on_to_the_end_like_a_library_does() {
+        let (mut app, _rx) = test_app();
+        app.handle(shelf_load());
+        app.pending = 0;
+
+        press(&mut app, KeyCode::Char('G'));
+
+        assert_eq!(app.pending, 1, "reaching the end asks for the next page");
+        assert!(app.screen().unwrap().loading_more);
     }
 
     fn resource(name: &str, id: &str, provides: &str) -> crate::plex::client::Resource {
