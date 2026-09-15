@@ -193,4 +193,4 @@ plexmpv serve
 
 ## License
 
-MIT.
+[LICENSE](LICENSE)
