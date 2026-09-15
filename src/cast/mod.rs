@@ -267,7 +267,7 @@ struct Now {
 /// The bit of cast state the rest of the program touches: what is playing, and who
 /// wants to be told about it.
 pub struct Shared {
-    target: Target,
+    target: Mutex<Target>,
     player: Player,
     now: Mutex<Now>,
     controllers: Mutex<HashMap<String, Controller>>,
@@ -279,7 +279,7 @@ pub struct Shared {
 impl Shared {
     pub(crate) fn new(player: Player, target: Target) -> Arc<Self> {
         Arc::new(Self {
-            target,
+            target: Mutex::new(target),
             player,
             now: Mutex::new(Now {
                 snapshot: None,
@@ -391,7 +391,19 @@ impl Shared {
     /// is only about handing over the state to render.
     pub fn timeline(&self, command_id: Option<i64>) -> String {
         let (snapshot, volume) = self.snapshot();
-        xml::timeline(&self.target, snapshot.as_ref(), volume, command_id)
+        xml::timeline(
+            &self.target.lock().unwrap(),
+            snapshot.as_ref(),
+            volume,
+            command_id,
+        )
+    }
+
+    /// Point remote controllers at a different server. Whatever they are told to play
+    /// next has to be looked up somewhere that actually holds it.
+    pub(crate) fn retarget(&self, target: Target) {
+        *self.target.lock().unwrap() = target;
+        self.changed();
     }
 
     /// What plexmpv is, for `/resources`.
@@ -752,6 +764,18 @@ mod tests {
     fn a_target_without_an_explicit_port_takes_the_one_implied_by_the_scheme() {
         assert_eq!(Target::new("abc", "https://plex.example.com").port, 443);
         assert_eq!(Target::new("abc", "http://plex.example.com").port, 80);
+    }
+
+    #[test]
+    fn retargeting_sends_controllers_to_the_server_we_switched_to() {
+        let shared = shared();
+        shared.started(snapshot(Kind::Video));
+        shared.retarget(Target::new("server-2", "http://spare:32400"));
+
+        let video = line(&shared.timeline(None), "video");
+        assert!(video.contains("machineIdentifier=\"server-2\""), "{video}");
+        assert!(video.contains("address=\"spare\""), "{video}");
+        assert!(video.contains("port=\"32400\""), "{video}");
     }
 
     #[test]

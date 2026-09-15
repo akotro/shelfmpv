@@ -63,6 +63,14 @@ impl Posters {
         }
     }
 
+    /// Rating keys are only unique within one server, so everything cached has to go
+    /// when the server changes or the wrong artwork is served under the right key.
+    pub fn clear(&mut self) {
+        self.ready.clear();
+        self.order.clear();
+        self.asked.clear();
+    }
+
     pub fn enabled(&self) -> bool {
         self.picker.is_some()
     }

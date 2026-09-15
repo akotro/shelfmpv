@@ -12,14 +12,15 @@ use crate::plex::models::Metadata;
 use crate::screen::{Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const HINTS: &str = "j/k move  enter play  esc back  / filter  f search  ? keys  q quit";
+const HINTS: &str =
+    "j/k move  enter play  esc back  / filter  f search  tab server  ? keys  q quit";
 
 /// Share of the detail pane the artwork may take, and a ceiling so a tall terminal does
 /// not turn the poster into a billboard.
 const POSTER_SHARE: u16 = 45;
 const POSTER_MAX: u16 = 20;
 
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 14] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
@@ -28,6 +29,7 @@ const KEYS: [(&str, &str); 13] = [
     ("/", "filter the rows on screen"),
     ("f", "search the whole library"),
     ("w", "toggle watched"),
+    ("tab", "switch server"),
     ("< / >", "previous / next episode (in mpv)"),
     ("space", "play / pause (in mpv)"),
     ("q", "quit"),
@@ -214,6 +216,13 @@ fn row_line(row: &Row) -> Line<'_> {
             Span::raw("     "),
             Span::styled(title.as_str(), Style::new().fg(theme::TEXT)),
             Span::styled(format!("  ({kind})"), Style::new().fg(theme::FAINT)),
+        ]),
+        Row::Server { name, current, .. } => Line::from(vec![
+            Span::styled(
+                if *current { "* " } else { "  " },
+                Style::default().fg(theme::ACCENT),
+            ),
+            Span::raw(name.clone()),
         ]),
         Row::Item(item) => Line::from(vec![
             marker(item),

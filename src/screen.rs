@@ -19,6 +19,13 @@ pub enum Row {
         kind: String,
     },
     Item(Metadata),
+    /// A server to switch to, from the Tab list.
+    Server {
+        id: String,
+        name: String,
+        /// The one already in use, so the list can say which.
+        current: bool,
+    },
 }
 
 /// A one-line text prompt. `Filter` narrows the rows already on screen as you type;
@@ -50,6 +57,7 @@ impl Row {
             Row::Header(title) => title.clone(),
             Row::Section { title, .. } => title.clone(),
             Row::Item(item) => item.display_title(),
+            Row::Server { name, .. } => name.clone(),
         }
     }
 }

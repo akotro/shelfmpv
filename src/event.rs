@@ -5,7 +5,9 @@ use tokio::sync::mpsc;
 
 use crate::cast;
 use crate::playback::Kind;
+use crate::plex::client::Resource;
 use crate::plex::models::MediaContainer;
+use crate::plex::Server;
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -65,6 +67,8 @@ pub enum Source {
     Section(String),
     Children(String),
     Search(String),
+    /// The server list. Not fetched from a server at all, so it never paginates.
+    Servers,
 }
 
 // Variant sizes differ a lot, but these are one-shot messages.
@@ -93,6 +97,17 @@ pub enum Load {
     Cast {
         container: MediaContainer,
         offset_ms: i64,
+    },
+    /// The account's servers, for the switcher.
+    Servers {
+        resources: Vec<Resource>,
+        current: Option<String>,
+    },
+    /// A different server, already reached and written down.
+    Switched {
+        server: Box<Server>,
+        id: String,
+        name: String,
     },
 }
 

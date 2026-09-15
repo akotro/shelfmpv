@@ -5,11 +5,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::cast;
+use crate::config::Config;
+use crate::connect;
 use crate::event::{Load, Msg, Playback, Source};
 use crate::playback::{self, Kind};
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline;
-use crate::plex::{Page, Server};
+use crate::plex::{Http, Page, Server};
 use crate::screen::{Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
 
@@ -297,6 +299,7 @@ impl App {
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Tab => self.open_servers(),
             KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => self.move_by(10),
@@ -408,6 +411,14 @@ impl App {
                 let (key, title) = (key.clone(), title.clone());
                 self.open_library(title, key);
             }
+            Some(Row::Server { id, name, current }) => {
+                if *current {
+                    self.back();
+                    return;
+                }
+                let (id, name) = (id.clone(), name.clone());
+                self.switch_to(id, name);
+            }
             Some(Row::Item(item)) => {
                 let Some(rating_key) = item.rating_key.clone() else {
                     self.status = Some("item has no ratingKey".into());
@@ -423,6 +434,54 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The server list. Switching tears down everything tied to the current server, so
+    /// it is refused outright while something is playing rather than half-done.
+    fn open_servers(&mut self) {
+        if let Some(reason) = self.busy_playing() {
+            self.status = Some(reason);
+            return;
+        }
+        self.spawn(|_| async move {
+            let cfg = Config::load()?;
+            let http = Http::new(&cfg.client_id)?;
+            let resources = http.resources(cfg.token()?).await?;
+            Ok(Load::Servers {
+                resources,
+                current: cfg.server_id,
+            })
+        });
+    }
+
+    /// `player` covers mpv being up before it has reported anything; `playing` covers a
+    /// cast session this run did not launch. Either one means a switch would strand it.
+    fn busy_playing(&self) -> Option<String> {
+        (self.player.is_some() || self.playing.is_some())
+            .then(|| "stop playback before switching servers".into())
+    }
+
+    /// Reach the chosen server and write it down, so the next run starts there too. The
+    /// switch itself only happens once this lands, so a failure leaves the run untouched.
+    fn switch_to(&mut self, id: String, name: String) {
+        if let Some(reason) = self.busy_playing() {
+            self.status = Some(reason);
+            return;
+        }
+        self.status = Some(format!("switching to {name}..."));
+        self.spawn(move |_| async move {
+            let mut cfg = Config::load()?;
+            cfg.select_server(&id);
+            let http = Http::new(&cfg.client_id)?;
+            let (server, token) = connect::discover(&http, &cfg).await?;
+            cfg.cache_connection(&server.base, &token);
+            cfg.save()?;
+            Ok(Load::Switched {
+                server: Box::new(server),
+                id,
+                name,
+            })
+        });
     }
 
     fn play(&mut self) {
@@ -695,6 +754,32 @@ impl App {
                     Ok(request) => self.launch(request),
                 }
             }
+            Load::Servers { resources, current } => {
+                let rows = resources
+                    .into_iter()
+                    .filter(|resource| resource.provides.contains("server"))
+                    .map(|resource| Row::Server {
+                        current: current.as_deref() == Some(resource.client_identifier.as_str()),
+                        id: resource.client_identifier,
+                        name: resource.name,
+                    })
+                    .collect::<Vec<_>>();
+                let total = rows.len() as i64;
+                self.stack
+                    .push(Screen::new("Servers".into(), Source::Servers, rows, total));
+            }
+            Load::Switched { server, id, name } => {
+                self.server = *server;
+                if let Some(cast) = &self.cast {
+                    cast.retarget(cast::Target::new(&id, &self.server.base));
+                }
+                // Rating keys only mean anything on the server they came from.
+                self.posters.clear();
+                self.stack.clear();
+                self.home = HomeRows::default();
+                self.status = Some(format!("on {name}"));
+                self.load_home();
+            }
             Load::Page { container } => {
                 if let Some(screen) = self.stack.last_mut() {
                     screen.paged += container.metadata.len();
@@ -727,6 +812,7 @@ async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
         Source::Children(rating_key) => server.children(rating_key).await,
         Source::Search(query) => server.search(query).await,
         Source::Home => bail!("home is not fetched through this path"),
+        Source::Servers => bail!("the server list does not come from a server"),
     }
 }
 
@@ -859,6 +945,7 @@ mod tests {
                 Row::Header(title) => format!("# {title}"),
                 Row::Section { title, .. } => format!("[{title}]"),
                 Row::Item(item) => item.display_title(),
+                Row::Server { name, .. } => format!("<{name}>"),
             })
             .collect()
     }
@@ -938,6 +1025,7 @@ mod tests {
                 Row::Header(title) => format!("# {title}"),
                 Row::Item(item) => item.display_title(),
                 Row::Section { title, .. } => title.clone(),
+                Row::Server { name, .. } => name.clone(),
             })
             .collect();
 
@@ -1759,5 +1847,97 @@ mod tests {
 
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.pending, 0);
+    }
+
+    fn resource(name: &str, id: &str, provides: &str) -> crate::plex::client::Resource {
+        crate::plex::client::Resource {
+            name: name.into(),
+            client_identifier: id.into(),
+            provides: provides.into(),
+            access_token: Some("t".into()),
+            owned: true,
+            connections: Vec::new(),
+        }
+    }
+
+    fn server_list() -> Msg {
+        Msg::Loaded(Box::new(Load::Servers {
+            resources: vec![
+                resource("poemu", "server-1", "server"),
+                resource("someones phone", "phone-9", "player,controller"),
+                resource("spare", "server-2", "server"),
+            ],
+            current: Some("server-1".into()),
+        }))
+    }
+
+    fn switched_to(name: &str, id: &str, base: &str) -> Msg {
+        Msg::Loaded(Box::new(Load::Switched {
+            server: Box::new(Server::new(
+                Http::new("test-client").expect("client builds"),
+                base.into(),
+                "token".into(),
+            )),
+            id: id.into(),
+            name: name.into(),
+        }))
+    }
+
+    #[tokio::test]
+    async fn the_server_list_offers_servers_only_and_says_which_is_in_use() {
+        let (mut app, _rx) = test_app();
+        app.handle(server_list());
+
+        assert_eq!(labels(&app), vec!["<poemu>", "<spare>"]);
+        let Some(Row::Server { current, .. }) = app.screen().unwrap().visible().next() else {
+            panic!("expected a server row");
+        };
+        assert!(current, "the server in use should be marked");
+    }
+
+    #[tokio::test]
+    async fn choosing_the_server_already_in_use_just_closes_the_list() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(server_list());
+        assert_eq!(app.stack.len(), 2);
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.stack.len(), 1, "should be back on home");
+        assert_eq!(app.status, None, "nothing to report");
+    }
+
+    #[tokio::test]
+    async fn switching_servers_is_refused_while_something_is_playing() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(started("Andor"));
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("stop playback before switching servers")
+        );
+        assert_eq!(app.stack.len(), 1, "the list should not have opened");
+    }
+
+    #[tokio::test]
+    async fn a_switch_drops_everything_that_belonged_to_the_old_server() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        app.posters = Posters::halfblocks();
+        assert!(app.posters.claim("20472"), "first ask goes through");
+        assert_eq!(app.stack.len(), 2);
+
+        app.handle(switched_to("spare", "server-2", "http://spare:32400"));
+
+        assert_eq!(app.server.base, "http://spare:32400");
+        assert!(app.stack.is_empty(), "screens belonged to the old server");
+        assert_eq!(app.status.as_deref(), Some("on spare"));
+        assert!(
+            app.posters.claim("20472"),
+            "the same rating key means something else now, so it must be asked about again"
+        );
     }
 }

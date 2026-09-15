@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:103`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:105`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -43,11 +43,11 @@ only by `App`, read by the cast server.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 550 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 787 | **The state machine.** Nav stack, keys, and all `Msg` handling |
-| `src/screen.rs` | 184 | One list: its rows, its filter, its cursor |
-| `src/ui/draw.rs` | 462 | Rendering. Reads `App`, never writes it |
+| `src/app.rs` | 873 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/screen.rs` | 192 | One list: its rows, its filter, its cursor |
+| `src/ui/draw.rs` | 470 | Rendering. Reads `App`, never writes it |
 | `src/ui/mod.rs` | 70 | TUI startup and teardown |
-| `src/ui/poster.rs` | 110 | Artwork decoding and terminal graphics detection |
+| `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 18 | Colours |
 | `src/playback/mod.rs` | 14 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 115 | What Plex says a file contains, and what to start it on |
@@ -63,14 +63,14 @@ only by `App`, read by the cast server.
 | `src/plex/de.rs` | 58 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 91 | PIN login flow |
 | `src/plex/timeline.rs` | 95 | The progress-reporting request |
-| `src/cast/mod.rs` | 534 | Cast options, identity, shared state, lifecycle |
+| `src/cast/mod.rs` | 546 | Cast options, identity, shared state, lifecycle |
 | `src/cast/http.rs` | 336 | The control API a remote talks to (axum) |
 | `src/cast/gdm.rs` | 121 | UDP discovery, so remotes can find us |
 | `src/cast/xml.rs` | 179 | The documents Plex controllers read, and the writer for them |
 | `src/config.rs` | 116 | The on-disk config file |
 | `src/settings.rs` | 114 | Player and display settings, and their layering |
 | `src/connect.rs` | 78 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 121 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 135 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 44 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
@@ -99,7 +99,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:610`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:669`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -109,6 +109,19 @@ filter, and its cursor, so going back restores exactly what you left.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Recent`, `Libraries`) held in
 `HomeRows` so the quick ones paint immediately instead of waiting on Recently Added.
+
+### Switching servers
+
+`Tab` lists the account's servers (`Load::Servers`), and picking one reaches it through
+`connect::discover`, writes the address down, and arrives as `Load::Switched`. Because the
+new `Server` only replaces the old one once that lands, a failed switch leaves the run
+exactly as it was.
+
+Everything keyed by the old server then has to go: the nav stack, `HomeRows`, and the
+poster cache, whose rating keys only mean something on the server they came from. The cast
+`Target` is swapped too, so a remote controller looks the next item up where it now lives.
+Switching is refused outright while anything is playing, rather than stranding an mpv
+process pointed at a server the app has forgotten.
 
 ### Playing something
 
@@ -161,7 +174,7 @@ which is why `App::shutdown` drains `writes: JoinSet<()>` before the terminal is
 
 ### Casting
 
-`cast::start` (`src/cast/mod.rs:517`) binds two things:
+`cast::start` (`src/cast/mod.rs:458`) binds two things:
 
 - **TCP** — an axum app (`src/cast/http.rs`) serving the Plex control protocol:
   `/resources`, `/player/playback/playMedia`, `seekTo`, `setStreams`,
@@ -186,7 +199,7 @@ Casting is **non-fatal in the TUI** (a warning; you still get a browser) and **f
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:764`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:850`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 
