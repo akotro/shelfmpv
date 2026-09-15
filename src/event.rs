@@ -61,7 +61,7 @@ pub enum Playback {
 }
 
 /// Where a screen's rows come from. Doubles as the request description.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Home,
     Section(String),
@@ -90,7 +90,10 @@ pub enum Load {
         hubs: MediaContainer,
         container: MediaContainer,
     },
+    /// The screen that asked, so a page that outlived it can be dropped instead of
+    /// appended at an offset the screen on top no longer has.
     Page {
+        screen: u64,
         container: MediaContainer,
     },
     /// An item a remote controller asked for, resolved to something playable.

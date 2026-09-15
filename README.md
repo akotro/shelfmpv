@@ -84,6 +84,7 @@ it.
 | `/`               | filter rows on screen           |
 | `f`               | search the whole library        |
 | `w`               | toggle watched                  |
+| `r`               | refresh this screen             |
 | `tab`             | switch server                   |
 | `<` / `>`         | previous / next episode (in mpv)|
 | `space`           | play / pause (in mpv)           |

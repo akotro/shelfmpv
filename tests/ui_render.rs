@@ -253,7 +253,7 @@ fn the_status_bar_shows_hints_when_idle() {
     let screen = render(&mut app, 100, 8);
     assert_eq!(
         screen[7],
-        " j/k move  enter play  esc back  / filter  f search  tab server  ? keys  q quit"
+        " j/k move  enter play  esc back  / filter  f search  r refresh  tab server  ? keys  q quit"
     );
 }
 

@@ -105,7 +105,7 @@ impl App {
     pub fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
-            Msg::Refresh => self.load_home(),
+            Msg::Refresh => self.catch_up(),
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
             Msg::Input(_) => {}
             Msg::Loaded(load) => {
@@ -216,7 +216,7 @@ impl App {
                 self.player = None;
                 self.clear_playing();
                 self.mark_progress(&rating_key, position_ms, duration_ms);
-                self.load_home();
+                self.catch_up();
             }
             Playback::Failed(error) => {
                 self.player = None;
@@ -319,6 +319,7 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.activate(),
             KeyCode::Char('w') => self.toggle_watched(),
+            KeyCode::Char('r') => self.refresh(),
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => self.back(),
             KeyCode::Char('/') => self.open_prompt(PromptKind::Filter),
             KeyCode::Char('f') => self.open_prompt(PromptKind::Search),
@@ -584,6 +585,7 @@ impl App {
             return;
         };
         let start = screen.paged as i64;
+        let screen_id = screen.id;
 
         self.stack.last_mut().expect("screen exists").loading_more = true;
         self.spawn(move |server| async move {
@@ -592,6 +594,7 @@ impl App {
                 size: PAGE_SIZE,
             };
             Ok(Load::Page {
+                screen: screen_id,
                 container: server.section_items(&id, page).await?,
             })
         });
@@ -631,6 +634,46 @@ impl App {
         match self.stack.first_mut() {
             Some(bottom) => *bottom = home,
             None => self.stack.push(home),
+        }
+    }
+
+    /// Something on the server changed. Whatever is in front of the viewer has to catch
+    /// up, and so does home underneath it: Continue Watching is the row a finished episode
+    /// falls out of, and the viewer will be back there soon enough.
+    fn catch_up(&mut self) {
+        self.refresh();
+        if self.stack.len() > 1 {
+            self.load_home();
+        }
+    }
+
+    /// Re-fetch what this screen is showing. It goes out through the same call that
+    /// opened the screen, so a refreshed screen is built exactly like a fresh one.
+    fn refresh(&mut self) {
+        let Some(screen) = self.stack.last() else {
+            return;
+        };
+        let title = screen.title.clone();
+        match screen.source.clone() {
+            Source::Home => self.load_home(),
+            Source::Servers => self.open_servers(),
+            Source::Section(section) => self.open_library(title, section),
+            source @ (Source::Children(_) | Source::Search(_)) => self.open(title, source),
+        }
+    }
+
+    /// A screen reporting the source already on top is a refresh of it, so it takes that
+    /// screen's place and its cursor. Anything else is somewhere new to be.
+    fn place(&mut self, screen: Screen) {
+        match self.stack.last_mut() {
+            Some(top) if top.source == screen.source => {
+                let position = top.state.selected();
+                *top = screen;
+                if let Some(position) = position {
+                    top.select_near(position);
+                }
+            }
+            _ => self.stack.push(screen),
         }
     }
 
@@ -719,7 +762,7 @@ impl App {
                     Source::Search(_) => search_rows(container),
                     _ => container.metadata.into_iter().map(Row::Item).collect(),
                 };
-                self.stack.push(Screen::new(title, source, rows, total));
+                self.place(Screen::new(title, source, rows, total));
             }
             Load::Library {
                 title,
@@ -739,7 +782,7 @@ impl App {
 
                 let mut screen = Screen::new(title, Source::Section(section), rows, total);
                 screen.paged = paged;
-                self.stack.push(screen);
+                self.place(screen);
             }
             Load::Cast {
                 container,
@@ -765,8 +808,7 @@ impl App {
                     })
                     .collect::<Vec<_>>();
                 let total = rows.len() as i64;
-                self.stack
-                    .push(Screen::new("Servers".into(), Source::Servers, rows, total));
+                self.place(Screen::new("Servers".into(), Source::Servers, rows, total));
             }
             Load::Switched { server, id, name } => {
                 self.server = *server;
@@ -780,8 +822,13 @@ impl App {
                 self.status = Some(format!("on {name}"));
                 self.load_home();
             }
-            Load::Page { container } => {
-                if let Some(screen) = self.stack.last_mut() {
+            Load::Page {
+                screen: id,
+                container,
+            } => {
+                // Navigating away, refreshing or switching servers all leave a page in
+                // flight that would append rows from an offset this screen never had.
+                if let Some(screen) = self.stack.last_mut().filter(|screen| screen.id == id) {
                     screen.paged += container.metadata.len();
                     screen
                         .rows
@@ -1188,7 +1235,7 @@ mod tests {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(Msg::Loaded(Box::new(library_load())));
-        app.handle(Msg::Loaded(Box::new(library_load())));
+        app.handle(children_load());
         assert_eq!(app.stack.len(), 3);
 
         app.handle(Msg::Cast(cast::Remote::Navigate(cast::Nav::Home)));
@@ -1490,6 +1537,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_refetches_the_screen_in_front_of_the_viewer_as_well_as_home() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        press(&mut app, KeyCode::Enter);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        app.pending = 0;
+
+        app.handle(Msg::Refresh);
+
+        assert_eq!(
+            app.pending, 4,
+            "the library in front of the viewer, plus home's three rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_while_on_home_refetches_it_once_and_not_twice() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.pending = 0;
+
+        app.handle(Msg::Refresh);
+
+        assert_eq!(app.pending, 3, "home is both the screen and the backdrop");
+    }
+
+    #[tokio::test]
     async fn refreshing_home_after_playback_leaves_the_viewer_where_they_were() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
@@ -1752,6 +1826,7 @@ mod tests {
         assert!(app.screen().unwrap().loading_more);
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: app.screen().unwrap().id,
             container: container(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Second","year":2001}
@@ -1819,6 +1894,7 @@ mod tests {
         assert_eq!(app.pending, 1, "the tail is short of the total, so fetch");
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: app.screen().unwrap().id,
             container: container(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
@@ -1847,6 +1923,125 @@ mod tests {
 
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.pending, 0);
+    }
+
+    #[tokio::test]
+    async fn refreshing_replaces_the_screen_instead_of_stacking_another_copy() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(children_load());
+        press(&mut app, KeyCode::Char('j'));
+        let cursor = app.screen().expect("a screen is open").state.selected();
+        assert_eq!(app.stack.len(), 2);
+
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.pending, 1, "the refresh went out to the server");
+        app.handle(children_load());
+
+        assert_eq!(app.stack.len(), 2, "a refresh is not somewhere new to be");
+        assert_eq!(
+            app.screen().expect("a screen is open").state.selected(),
+            cursor,
+            "a refresh must leave the viewer where they were"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_screen_shows_what_the_server_has_now() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(children_load());
+        assert_eq!(labels(&app), ["Season 1", "Season 2"]);
+
+        press(&mut app, KeyCode::Char('r'));
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "The Bear".into(),
+            source: Source::Children("10713".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":3,"totalSize":3,"Metadata":[
+                    {"type":"season","title":"Season 1","ratingKey":"901"},
+                    {"type":"season","title":"Season 2","ratingKey":"902"},
+                    {"type":"season","title":"Season 3","ratingKey":"903"}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(app.stack.len(), 2);
+        assert_eq!(labels(&app), ["Season 1", "Season 2", "Season 3"]);
+    }
+
+    #[tokio::test]
+    async fn refreshing_home_asks_for_all_three_of_its_shelves() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.pending = 0;
+
+        press(&mut app, KeyCode::Char('r'));
+
+        assert_eq!(app.stack.len(), 1, "home is still the only screen");
+        assert_eq!(
+            app.pending, 3,
+            "continue watching, recently added, libraries"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_library_refreshes_through_the_call_that_opened_it_so_it_keeps_its_shelves() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        let before = labels(&app);
+
+        press(&mut app, KeyCode::Char('r'));
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        assert_eq!(app.stack.len(), 2);
+        assert_eq!(
+            labels(&app),
+            before,
+            "the shelves above the list must survive a refresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_outlives_the_screen_that_asked_for_it_is_dropped() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('G'));
+        let stale = app.screen().expect("a screen is open").id;
+        assert_eq!(app.pending, 1, "the tail is short of the total, so fetch");
+
+        // The refresh lands first. The page still in flight was asked for at an offset
+        // the replacement screen never had.
+        press(&mut app, KeyCode::Char('r'));
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        let rows = labels(&app);
+        let paged = app.screen().expect("a screen is open").paged;
+
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: stale,
+            container: container(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(labels(&app), rows, "a stale page must not append");
+        assert_eq!(app.screen().expect("a screen is open").paged, paged);
+    }
+
+    fn children_load() -> Msg {
+        Msg::Loaded(Box::new(Load::Screen {
+            title: "The Bear".into(),
+            source: Source::Children("10713".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":2,"totalSize":2,"Metadata":[
+                    {"type":"season","title":"Season 1","ratingKey":"901"},
+                    {"type":"season","title":"Season 2","ratingKey":"902"}
+                ]}}"#,
+            ),
+        }))
     }
 
     fn resource(name: &str, id: &str, provides: &str) -> crate::plex::client::Resource {

@@ -3,6 +3,8 @@
 //! Deliberately knows nothing about how rows are fetched or what happens when one is
 //! chosen; it is a list with a cursor that `App` drives.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use ratatui::widgets::ListState;
 
 use crate::event::Source;
@@ -62,7 +64,12 @@ impl Row {
     }
 }
 
+/// Screens are told apart by identity, not by what they show: two screens can carry the
+/// same source, and a page fetched for one must not land in the other.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 pub struct Screen {
+    pub id: u64,
     pub title: String,
     pub source: Source,
     pub rows: Vec<Row>,
@@ -85,6 +92,7 @@ impl Screen {
             .filter(|row| matches!(row, Row::Item(_)))
             .count();
         let mut screen = Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             title,
             source,
             rows,
@@ -150,9 +158,27 @@ impl Screen {
             .is_some_and(|&index| matches!(self.rows[index], Row::Header(_)))
     }
 
+    /// Pull the view up far enough to show the header sitting directly above the cursor.
+    /// Ratatui scrolls only as far as it must to reveal the selected row, which leaves the
+    /// heading that says what the row is scrolled off the top the moment you arrive from
+    /// below. Groups are never empty, so this is at most one row of slack.
+    fn reveal_heading(&mut self) {
+        let Some(selected) = self.state.selected() else {
+            return;
+        };
+        let mut top = selected;
+        while top > 0 && self.is_header(top - 1) {
+            top -= 1;
+        }
+        if self.state.offset() > top {
+            *self.state.offset_mut() = top;
+        }
+    }
+
     pub(crate) fn select_first(&mut self) {
         self.state
             .select((0..self.view.len()).find(|&i| !self.is_header(i)));
+        self.reveal_heading();
     }
 
     /// Land back on `position`, or as close after it as there is room for. Refreshing a
@@ -160,7 +186,10 @@ impl Screen {
     /// Watching, and the row that slides up into its place is the one wanted next.
     pub(crate) fn select_near(&mut self, position: usize) {
         match (position..self.view.len()).find(|&i| !self.is_header(i)) {
-            Some(i) => self.state.select(Some(i)),
+            Some(i) => {
+                self.state.select(Some(i));
+                self.reveal_heading();
+            }
             None => self.select_first(),
         }
     }
@@ -168,25 +197,137 @@ impl Screen {
     pub(crate) fn select_last(&mut self) {
         self.state
             .select((0..self.view.len()).rfind(|&i| !self.is_header(i)));
+        self.reveal_heading();
     }
 
-    /// Move the cursor by `delta`, skipping over headers and stopping at the ends.
+    /// Move the cursor by `delta`, skipping over headers. A jump that overshoots lands on
+    /// the last row it can reach rather than refusing to move: `ctrl-u` a few rows from
+    /// the top should still get you to the top.
     pub(crate) fn move_by(&mut self, delta: isize) {
-        let len = self.view.len() as isize;
-        if len == 0 {
+        if self.view.is_empty() {
             return;
         }
-        let mut index = self.state.selected().unwrap_or(0) as isize;
-        loop {
-            let next = index + delta;
-            if next < 0 || next >= len {
-                return;
-            }
-            index = next;
-            if !self.is_header(index as usize) {
-                break;
-            }
+        let last = self.view.len() - 1;
+        let from = self.state.selected().unwrap_or(0) as isize;
+        let target = (from + delta).clamp(0, last as isize) as usize;
+
+        // Headers cannot be sat on, so carry on past them in the direction of travel and
+        // only turn back if that runs out of rows.
+        let forwards = |from: usize| (from..=last).find(|&i| !self.is_header(i));
+        let backwards = |from: usize| (0..=from).rfind(|&i| !self.is_header(i));
+        let landed = if delta < 0 {
+            backwards(target).or_else(|| forwards(target))
+        } else {
+            forwards(target).or_else(|| backwards(target))
+        };
+
+        if let Some(index) = landed {
+            self.state.select(Some(index));
+            self.reveal_heading();
         }
-        self.state.select(Some(index as usize));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two shelves, each a header followed by two items.
+    fn shelved() -> Screen {
+        let item = |title: &str| {
+            Row::Item(Metadata {
+                title: Some(title.into()),
+                ..Metadata::default()
+            })
+        };
+        let rows = vec![
+            Row::Header("Recently Released Movies".into()),
+            item("Solaris"),
+            item("Stalker"),
+            Row::Header("All Movies".into()),
+            item("Andrei Rublev"),
+            item("Mirror"),
+        ];
+        Screen::new("Movies".into(), Source::Section("1".into()), rows, 4)
+    }
+
+    #[test]
+    fn coming_back_up_to_the_top_row_brings_its_heading_with_it() {
+        let mut screen = shelved();
+        screen.select_last();
+        // What ratatui would have left behind after scrolling down a short list.
+        *screen.state.offset_mut() = 5;
+
+        while screen.state.selected() != Some(1) {
+            screen.move_by(-1);
+        }
+
+        assert_eq!(
+            screen.state.offset(),
+            0,
+            "the heading above the first row must be on screen with it"
+        );
+    }
+
+    #[test]
+    fn arriving_under_a_heading_from_below_shows_the_heading() {
+        let mut screen = shelved();
+        screen.select_last();
+        *screen.state.offset_mut() = 5;
+
+        // Row 4 is the first item of "All Movies", with its header directly above.
+        screen.move_by(-1);
+
+        assert_eq!(screen.state.selected(), Some(4));
+        assert_eq!(screen.state.offset(), 3, "scrolled up onto the heading");
+    }
+
+    #[test]
+    fn a_heading_already_in_view_does_not_drag_the_list_further_up() {
+        let mut screen = shelved();
+        *screen.state.offset_mut() = 0;
+        screen.move_by(1);
+
+        assert_eq!(screen.state.selected(), Some(2));
+        assert_eq!(screen.state.offset(), 0);
+    }
+
+    #[test]
+    fn a_jump_that_overshoots_the_top_lands_on_the_first_row_with_its_heading() {
+        let mut screen = shelved();
+        screen.select_last();
+        *screen.state.offset_mut() = 5;
+
+        screen.move_by(-10);
+
+        assert_eq!(screen.state.selected(), Some(1), "clamped, not refused");
+        assert_eq!(screen.state.offset(), 0);
+    }
+
+    #[test]
+    fn a_jump_that_overshoots_the_bottom_lands_on_the_last_row() {
+        let mut screen = shelved();
+        screen.move_by(10);
+
+        assert_eq!(screen.state.selected(), Some(5));
+    }
+
+    #[test]
+    fn moving_up_onto_a_heading_carries_on_past_it() {
+        let mut screen = shelved();
+        screen.select_last();
+        screen.move_by(-1);
+        screen.move_by(-1);
+
+        assert_eq!(
+            screen.state.selected(),
+            Some(2),
+            "skipped the All Movies heading"
+        );
+    }
+
+    #[test]
+    fn screens_are_told_apart_even_when_they_show_the_same_thing() {
+        assert_ne!(shelved().id, shelved().id);
     }
 }

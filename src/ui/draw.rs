@@ -13,14 +13,14 @@ use crate::screen::{Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const HINTS: &str =
-    "j/k move  enter play  esc back  / filter  f search  tab server  ? keys  q quit";
+    "j/k move  enter play  esc back  / filter  f search  r refresh  tab server  ? keys  q quit";
 
 /// Share of the detail pane the artwork may take, and a ceiling so a tall terminal does
 /// not turn the poster into a billboard.
 const POSTER_SHARE: u16 = 45;
 const POSTER_MAX: u16 = 20;
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
@@ -29,6 +29,7 @@ const KEYS: [(&str, &str); 14] = [
     ("/", "filter the rows on screen"),
     ("f", "search the whole library"),
     ("w", "toggle watched"),
+    ("r", "refresh this screen"),
     ("tab", "switch server"),
     ("< / >", "previous / next episode (in mpv)"),
     ("space", "play / pause (in mpv)"),

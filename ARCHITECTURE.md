@@ -43,9 +43,9 @@ only by `App`, read by the cast server.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 550 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 873 | **The state machine.** Nav stack, keys, and all `Msg` handling |
-| `src/screen.rs` | 192 | One list: its rows, its filter, its cursor |
-| `src/ui/draw.rs` | 470 | Rendering. Reads `App`, never writes it |
+| `src/app.rs` | 910 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/screen.rs` | 230 | One list: its rows, its filter, its cursor |
+| `src/ui/draw.rs` | 472 | Rendering. Reads `App`, never writes it |
 | `src/ui/mod.rs` | 70 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 18 | Colours |
@@ -70,7 +70,7 @@ only by `App`, read by the cast server.
 | `src/config.rs` | 116 | The on-disk config file |
 | `src/settings.rs` | 114 | Player and display settings, and their layering |
 | `src/connect.rs` | 78 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 135 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 138 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 44 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
@@ -99,13 +99,30 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:669`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:702`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
 
 `stack: Vec<Screen>` is the navigation history — `Esc` pops. A `Screen` owns its rows, its
 filter, and its cursor, so going back restores exactly what you left.
+
+`r` refreshes by re-issuing the very call that opened the screen, so a refreshed screen is
+built exactly like a fresh one — a library keeps its shelves because it is fetched the same
+way twice. `App::place` then decides where the result goes: a screen carrying the source
+already on top is a refresh and takes that screen's place and its cursor, anything else is
+somewhere new and gets pushed. Home is the exception, refreshing through `load_home` and
+`rebuild_home` because it is three fetches composed into the bottom of the stack.
+
+Screens carry an id, and a fetched page carries the id of the screen that asked for it.
+Navigating away, refreshing or switching servers all leave a page in flight whose offset
+means nothing to whatever is on top by the time it lands, so a page that no longer matches
+is dropped rather than appended.
+
+Marking something watched and finishing a video both go through `App::catch_up`, which
+refreshes the screen in front of the viewer and, if that is not home, home underneath it
+too. The write waits for Plex to acknowledge before asking for the refetch, or the reply
+would hand back the very rows just corrected in memory.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Recent`, `Libraries`) held in
 `HomeRows` so the quick ones paint immediately instead of waiting on Recently Added.
@@ -199,7 +216,7 @@ Casting is **non-fatal in the TUI** (a warning; you still get a browser) and **f
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:850`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:887`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 
