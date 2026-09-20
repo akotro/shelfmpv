@@ -15,6 +15,8 @@ back to Plex.
   the player between episodes.
 - Gapless music: picking a track queues the rest of the album.
 - Mark watched and unwatched from the list.
+- Screens keep up with the server on their own, so a scan finishing or someone else
+  finishing an episode lands without a keypress.
 - Acts as a cast target for phones, other Plex apps and the web UI.
 - Headless mode with no terminal UI at all.
 

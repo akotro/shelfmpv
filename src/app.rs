@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::connect;
 use crate::event::{Load, Msg, Playback, Source};
 use crate::playback::{self, Kind};
+use crate::plex::events;
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline;
 use crate::plex::{Http, Page, Server};
@@ -58,6 +59,9 @@ pub struct App {
     /// How to launch mpv. Defaulted here so tests need not care, and replaced by
     /// `ui::run` with what the config, environment and command line settled on.
     pub mpv: crate::mpv::Settings,
+    /// Live only once a front end has asked to be told about changes, which keeps tests
+    /// off the network.
+    events: Option<tokio::task::AbortHandle>,
     home: HomeRows,
 }
 
@@ -89,11 +93,24 @@ impl App {
             home: HomeRows::default(),
             cast: None,
             mpv: crate::mpv::Settings::default(),
+            events: None,
+        }
+    }
+
+    /// Take the server's change feed, so what someone does elsewhere reaches the screen
+    /// without anyone pressing anything. Nothing pushes until this is called.
+    pub fn watch_server(&mut self) {
+        let listening = tokio::spawn(events::listen(self.server.clone(), self.tx.clone()));
+        if let Some(previous) = self.events.replace(listening.abort_handle()) {
+            previous.abort();
         }
     }
 
     /// Stop mpv and wait for the final progress ping. Must be awaited before exit.
     pub async fn shutdown(&mut self) {
+        if let Some(events) = self.events.take() {
+            events.abort();
+        }
         if let Some(player) = self.player.take() {
             player.shutdown().await;
         }
@@ -830,6 +847,10 @@ impl App {
             }
             Load::Switched { server, id, name } => {
                 self.server = *server;
+                // The feed only ever speaks for the server it was opened against.
+                if self.events.is_some() {
+                    self.watch_server();
+                }
                 if let Some(cast) = &self.cast {
                     cast.retarget(cast::Target::new(&id, &self.server.base));
                 }

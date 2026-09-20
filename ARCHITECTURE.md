@@ -63,6 +63,7 @@ only by `App`, read by the cast server.
 | `src/plex/de.rs` | 58 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 91 | PIN login flow |
 | `src/plex/timeline.rs` | 95 | The progress-reporting request |
+| `src/plex/events.rs` | 131 | The server's change feed, and what is worth waking up for |
 | `src/cast/mod.rs` | 546 | Cast options, identity, shared state, lifecycle |
 | `src/cast/http.rs` | 336 | The control API a remote talks to (axum) |
 | `src/cast/gdm.rs` | 121 | UDP discovery, so remotes can find us |
@@ -133,6 +134,36 @@ would hand back the very rows just corrected in memory.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Recent`, `Libraries`) held in
 `HomeRows` so the quick ones paint immediately instead of waiting on Recently Added.
+
+### Being told instead of asking
+
+`App::watch_server` starts `plex::events::listen`, a task holding a long-lived GET on the
+server's server-sent event stream. When a frame says something we show has changed, it
+sends the same `Msg::Refresh` that finishing a write does, so the feed needs no handling
+of its own at the far end - it presses `r` for you.
+
+Almost everything on that stream is noise: one library scan produced nearly four thousand
+frames in two minutes. Two kinds get through. A `library.update.` activity that has
+`ended` means a scan finished and the library behind some screen has moved. A `playing`
+session that has `stopped` means someone's view offset has settled. Sessions still in
+progress are ignored, because they report every few seconds and refreshing along with them
+would rebuild the screen under the viewer for the length of a film.
+
+Nothing about that stop is attributed to a user: the notification carries a client, a
+rating key and an offset, and no account at all. So a stop by anyone on the server reaches
+us, including other people's, and including our own. Both are deliberate. Filtering our
+own out would mean matching on the client identifier, which belongs to the config file
+rather than the process, so two plexmpv instances sharing a config would have silenced
+each other. Filtering other people's out is not possible at all from what the frame says.
+
+The cost of that is bounded: another user's progress does not touch the offsets we display,
+so the refetch it provokes returns the same rows we already had. It spends a few requests
+and changes nothing on screen, which is a fair price for the case it does serve - a stop on
+your own phone, showing up at the desk without anyone pressing anything.
+
+Nothing pushes until a front end calls `watch_server`, which keeps tests off the network,
+and `Load::Switched` restarts the task because a feed only speaks for the server it was
+opened against.
 
 ### Switching servers
 

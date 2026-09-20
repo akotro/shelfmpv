@@ -51,6 +51,7 @@ pub async fn run(
         },
     };
 
+    app.watch_server();
     app.load_home();
     let mut terminal = ratatui::init();
 
