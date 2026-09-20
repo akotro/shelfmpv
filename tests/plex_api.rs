@@ -453,6 +453,52 @@ async fn a_whole_season_of_stream_details_costs_one_request() {
     assert_eq!(container.metadata.len(), 2);
 }
 
+/// Markers are left out of the response unless the request asks for them, and the ask
+/// is a query parameter that appears nowhere in Plex's published API description.
+#[tokio::test]
+async fn a_metadata_fetch_asks_for_intro_markers_and_reads_them_back() {
+    let (mock, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/20472"))
+        .and(query_param("includeMarkers", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "Metadata": [{
+                "ratingKey": "20472",
+                "title": "One",
+                "Marker": [
+                    { "type": "credits", "startTimeOffset": 2145000, "endTimeOffset": 2352000 },
+                    { "type": "intro", "startTimeOffset": 5000, "endTimeOffset": 30000 },
+                ],
+            }]}
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let container = server.metadata("20472").await.expect("fetch");
+    let markers = &container.metadata[0].marker;
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[1].kind.as_deref(), Some("intro"));
+    assert_eq!(markers[1].start_time_offset, Some(5_000));
+    assert_eq!(markers[1].end_time_offset, Some(30_000));
+}
+
+/// An item with no markers must still deserialise, since most things have none.
+#[tokio::test]
+async fn an_item_without_markers_is_not_a_failure() {
+    let (mock, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "Metadata": [{ "ratingKey": "1", "title": "Bare" }]}
+        })))
+        .mount(&mock)
+        .await;
+
+    let container = server.metadata("1").await.expect("fetch");
+    assert!(container.metadata[0].marker.is_empty());
+}
+
 #[tokio::test]
 async fn a_track_choice_is_remembered_against_the_file() {
     let (mock, server) = connected().await;

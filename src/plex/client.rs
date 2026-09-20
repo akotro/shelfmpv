@@ -10,6 +10,11 @@ use super::models::{Envelope, MediaContainer};
 pub const PLEX_TV: &str = "https://plex.tv";
 pub const PRODUCT: &str = "plexmpv";
 
+/// Intro and credit markers are left out unless asked for. Undocumented, and honoured
+/// only on `/library/metadata/{ids}` - the same parameter on `/children` is ignored
+/// silently, which is why markers cannot be collected while loading a season.
+const MARKERS: &str = "?includeMarkers=1";
+
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// A LAN address either answers at once or is not there at all, so waiting the full probe
 /// timeout on one only delays reaching the remote address that does work.
@@ -310,7 +315,7 @@ impl Server {
     }
 
     pub async fn metadata(&self, rating_key: &str) -> Result<MediaContainer> {
-        self.container(&format!("/library/metadata/{rating_key}"), None)
+        self.container(&format!("/library/metadata/{rating_key}{MARKERS}"), None)
             .await
     }
 
@@ -318,7 +323,7 @@ impl Server {
     /// one request rather than one per episode.
     pub async fn metadata_many(&self, rating_keys: &[&str]) -> Result<MediaContainer> {
         self.container(
-            &format!("/library/metadata/{}", rating_keys.join(",")),
+            &format!("/library/metadata/{}{MARKERS}", rating_keys.join(",")),
             None,
         )
         .await

@@ -49,6 +49,24 @@ struct SettingsArgs {
     /// Draw no artwork, and do not query the terminal
     #[arg(long, overrides_with = "posters", global = true)]
     no_posters: bool,
+    /// Say on mpv's OSD when seeking forward would skip an intro
+    #[arg(long, overrides_with = "no_skip_intro", global = true)]
+    skip_intro: bool,
+    /// Say nothing about intros
+    #[arg(long, overrides_with = "skip_intro", global = true)]
+    no_skip_intro: bool,
+    /// Skip intros without being asked
+    #[arg(long, overrides_with = "no_skip_intro_always", global = true)]
+    skip_intro_always: bool,
+    /// Wait to be asked before skipping an intro
+    #[arg(long, overrides_with = "skip_intro_always", global = true)]
+    no_skip_intro_always: bool,
+    /// Say on mpv's OSD when seeking forward would skip the credits
+    #[arg(long, overrides_with = "no_skip_credits", global = true)]
+    skip_credits: bool,
+    /// Say nothing about credits
+    #[arg(long, overrides_with = "skip_credits", global = true)]
+    no_skip_credits: bool,
     /// Tracing filter, e.g. plexmpv=debug
     #[arg(long, value_name = "FILTER", global = true)]
     log: Option<String>,
@@ -65,8 +83,20 @@ impl From<SettingsArgs> for settings::Options {
                 (false, true) => Some(false),
                 _ => None,
             },
+            skip_intro: either(args.skip_intro, args.no_skip_intro),
+            skip_intro_always: either(args.skip_intro_always, args.no_skip_intro_always),
+            skip_credits: either(args.skip_credits, args.no_skip_credits),
             log: args.log,
         }
+    }
+}
+
+/// A pair of opposed flags, where saying neither is no opinion at all.
+fn either(yes: bool, no: bool) -> Option<bool> {
+    match (yes, no) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
     }
 }
 

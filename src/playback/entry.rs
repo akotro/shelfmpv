@@ -5,6 +5,7 @@ use anyhow::Result;
 use crate::event::Playback;
 use crate::plex::models::Metadata;
 
+use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
 use crate::plex::timeline::Item;
 use crate::plex::Server;
@@ -46,6 +47,8 @@ pub struct Entry {
     pub kind: Kind,
     /// The file a track choice would be remembered against.
     pub part_id: Option<String>,
+    /// Only ever filled from a full metadata fetch; listings carry no markers.
+    pub segments: Vec<Segment>,
 }
 
 impl Entry {
@@ -74,6 +77,7 @@ impl Entry {
                 .and_then(|part| Tracks::from_part(server, part)),
             kind: Kind::of(item),
             part_id: item.best_part().and_then(|part| part.id.clone()),
+            segments: Skipper::segments_of(item),
         })
     }
 
@@ -157,11 +161,12 @@ pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
     }
     match server.metadata(&entry.item.rating_key).await {
         Ok(container) => {
-            entry.tracks = container
-                .metadata
-                .first()
+            let item = container.metadata.first();
+            entry.tracks = item
                 .and_then(Metadata::best_part)
                 .and_then(|part| Tracks::from_part(server, part));
+            // The listing this entry was built from had no markers either.
+            entry.segments = item.map(Skipper::segments_of).unwrap_or_default();
         }
         Err(e) => tracing::warn!("could not load the tracks for {}: {e:#}", entry.title),
     }

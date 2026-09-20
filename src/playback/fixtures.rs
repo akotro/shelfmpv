@@ -40,6 +40,7 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
         tracks,
         kind: Kind::Video,
         part_id: Some("77".into()),
+        segments: Vec::new(),
     }
 }
 

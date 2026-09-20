@@ -23,6 +23,15 @@ pub struct Options {
     pub mpv_args: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub posters: Option<bool>,
+    /// Say on mpv's OSD when an intro can be skipped, so seeking forward steps over it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_intro: Option<bool>,
+    /// Step over intros without being asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_intro_always: Option<bool>,
+    /// Say on mpv's OSD that seeking forward will step over the credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_credits: Option<bool>,
     /// Tracing filter, e.g. `plexmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -37,6 +46,9 @@ impl Options {
             mpv_args: text("PLEXMPV_MPV_ARGS")
                 .map(|args| args.split_whitespace().map(str::to_string).collect()),
             posters: flag("PLEXMPV_POSTERS")?,
+            skip_intro: flag("PLEXMPV_SKIP_INTRO")?,
+            skip_intro_always: flag("PLEXMPV_SKIP_INTRO_ALWAYS")?,
+            skip_credits: flag("PLEXMPV_SKIP_CREDITS")?,
             log: text("PLEXMPV_LOG"),
         })
     }
@@ -48,6 +60,9 @@ impl Options {
             mpv: top.mpv.or(self.mpv),
             mpv_args: top.mpv_args.or(self.mpv_args),
             posters: top.posters.or(self.posters),
+            skip_intro: top.skip_intro.or(self.skip_intro),
+            skip_intro_always: top.skip_intro_always.or(self.skip_intro_always),
+            skip_credits: top.skip_credits.or(self.skip_credits),
             log: top.log.or(self.log),
         }
     }
@@ -59,6 +74,9 @@ impl Options {
                 args: self.mpv_args.unwrap_or_default(),
             },
             posters: self.posters.unwrap_or(true),
+            skip_intro: self.skip_intro.unwrap_or(true),
+            skip_intro_always: self.skip_intro_always.unwrap_or(false),
+            skip_credits: self.skip_credits.unwrap_or(true),
             log: self.log.unwrap_or_else(|| "warn".into()),
         }
     }
@@ -69,6 +87,9 @@ impl Options {
 pub struct Settings {
     pub mpv: crate::mpv::Settings,
     pub posters: bool,
+    pub skip_intro: bool,
+    pub skip_intro_always: bool,
+    pub skip_credits: bool,
     pub log: String,
 }
 
@@ -153,6 +174,9 @@ mod tests {
         let config = Options {
             mpv: Some("/opt/mpv".into()),
             posters: Some(false),
+            skip_intro: None,
+            skip_intro_always: None,
+            skip_credits: None,
             ..Default::default()
         };
         let command_line = Options {
@@ -171,6 +195,9 @@ mod tests {
     fn turning_artwork_off_is_not_undone_by_a_layer_that_says_nothing() {
         let off = Options {
             posters: Some(false),
+            skip_intro: None,
+            skip_intro_always: None,
+            skip_credits: None,
             ..Default::default()
         };
 
@@ -200,6 +227,9 @@ mod tests {
                 mpv: Some("/opt/mpv".into()),
                 mpv_args: Some(vec!["--vo=gpu".into(), "--profile=fast".into()]),
                 posters: Some(false),
+                skip_intro: None,
+                skip_intro_always: None,
+                skip_credits: None,
                 log: Some("plexmpv=debug".into()),
             }
         );
@@ -223,6 +253,9 @@ mod tests {
                 mpv: Some("/opt/mpv".into()),
                 mpv_args: Some(vec!["--vo=gpu".into(), "--profile=fast".into()]),
                 posters: Some(false),
+                skip_intro: None,
+                skip_intro_always: None,
+                skip_credits: None,
                 log: Some("plexmpv=debug".into()),
             }
         );

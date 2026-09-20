@@ -55,6 +55,7 @@ only by `App`, read by the cast server.
 | `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back |
 | `src/playback/playlist.rs` | 209 | What comes next, and keeping mpv's queue topped up |
 | `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace |
+| `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for |
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
 | `src/playback/session.rs` | 227 | The live session tying all of the above together |
 | `src/mpv.rs` | 342 | Spawning mpv and its JSON IPC socket |
@@ -212,6 +213,29 @@ Options are handed to mpv at launch: `--start`, `--aid`, `--sid`,
 out of mpv's playlist menu, window title and log; it is *appended*
 after the user's own arguments so a user-set `--http-header-fields` cannot silently break
 authentication.
+
+### Skipping intros and credits
+
+The server knows where an episode's intro and credits are, but only tells us when asked:
+`includeMarkers=1` is honoured on `/library/metadata/{ids}` and ignored, silently, on
+`/children`. The batched fetch that already collects a season's stream details carries the
+markers too, so this costs no extra requests. `Skipper`
+(`src/playback/markers.rs`) holds one episode's markers and answers what a given position
+calls for - say so, step over it, or nothing.
+
+No mpv key binding is taken. mpv's `seek` event says a seek happened but not where to, so
+`Sought` pairs it with the position that follows and reads the direction: forward, inside
+a marker, is taken as "get past this". That means the gesture works with whatever the
+viewer has bound to seek, and their `mpv.conf` is left alone. Notices go to mpv's own OSD,
+because that is the window being watched - the TUI is behind it.
+
+A marker is stepped over once per episode. Seeking back into one is a deliberate act, and
+dragging the viewer out again would make it impossible to watch.
+
+Only intros can be stepped over unasked. Credits are marked `final` and run to the last
+millisecond of the file, so skipping them ends it - which is fine when asked for and
+rude when not. mpv then does whatever it normally does at the end of a file; nothing here
+advances the playlist.
 
 ### Reporting progress
 

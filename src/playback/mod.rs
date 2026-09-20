@@ -6,6 +6,7 @@
 //! reports go out on (`writes`), and the live session tying them together (`session`).
 
 mod entry;
+mod markers;
 mod playlist;
 mod report;
 mod selection;
@@ -17,10 +18,12 @@ mod writes;
 mod fixtures;
 
 pub use entry::{Kind, Request};
+pub use markers::Skip;
 pub use session::{play, Command, Handle};
 pub use tracks::{StreamIds, Subtitle, Tracks};
 
 pub(crate) use entry::{Entry, Siblings};
+pub(crate) use markers::{Action, Skipper, Sought};
 pub(crate) use report::Reporter;
 pub(crate) use selection::{Change, Selection};
 

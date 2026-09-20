@@ -156,6 +156,11 @@ impl Ipc {
         self.send(json!(["seek", secs, "absolute"])).await
     }
 
+    /// Put a line on mpv's own OSD. The viewer is watching that window, not the TUI.
+    pub async fn show_text(&mut self, text: &str, ms: i64) -> Result<()> {
+        self.send(json!(["show-text", text, ms])).await
+    }
+
     pub async fn seek_by(&mut self, secs: f64) -> Result<()> {
         self.send(json!(["seek", secs, "relative"])).await
     }

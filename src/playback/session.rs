@@ -10,10 +10,16 @@ use crate::event::{Msg, Playback};
 use crate::mpv::{self, Ipc, Mpv, Open};
 use crate::plex::timeline::{Item, Report};
 
-use super::{spawn_writes, Playlist, Reporter, Request, Selection, Write};
+use super::{
+    spawn_writes, Action, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought, Write,
+};
 use crate::plex::Server;
 
 use super::entry::with_tracks;
+use super::report::to_ms;
+
+/// How long an intro notice sits on mpv's OSD.
+const NOTICE_MS: i64 = 3_000;
 
 /// Something to do to a playback that is already running. Commands arrive from the TUI
 /// and from remote controllers alike, and are carried out by the task that owns mpv
@@ -62,6 +68,7 @@ impl Handle {
 pub fn play(
     server: Server,
     settings: crate::mpv::Settings,
+    skip: Skip,
     request: Request,
     tx: mpsc::Sender<Msg>,
 ) -> Handle {
@@ -69,7 +76,7 @@ pub fn play(
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let join = tokio::spawn(async move {
         let (report, item) =
-            match session(server, settings, request, &tx, stop_rx, command_rx).await {
+            match session(server, settings, skip, request, &tx, stop_rx, command_rx).await {
                 Ok(finished) => finished,
                 Err(e) => {
                     let _ = tx
@@ -125,6 +132,7 @@ async fn obey(ipc: &mut Ipc, command: Command, paused: bool) {
 async fn session(
     server: Server,
     settings: crate::mpv::Settings,
+    skip: Skip,
     request: Request,
     tx: &mpsc::Sender<Msg>,
     mut stop: oneshot::Receiver<()>,
@@ -152,8 +160,10 @@ async fn session(
 
     let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
+    let mut skipper = Skipper::new(entry.segments.clone(), skip);
     let mut playlist = Playlist::new(entry, siblings);
     let mut selection = Selection::new(playlist.current());
+    let mut sought = Sought::default();
     playlist.fill(&server, &mut ipc).await;
     playlist.extend(&server, &mut ipc).await;
     ipc.observe().await?;
@@ -193,6 +203,7 @@ async fn session(
             playlist.extend(&server, &mut ipc).await;
             let current = playlist.current();
             reporter = Reporter::new(current.start_ms, current.duration_ms);
+            skipper = Skipper::new(current.segments.clone(), skip);
             selection = Selection::new(current);
             let _ = tx.send(Msg::Playback(current.started())).await;
             continue;
@@ -200,6 +211,35 @@ async fn session(
 
         if let Some(change) = selection.on_event(event) {
             let _ = writes.send(Write::Streams(change));
+        }
+
+        // A seek tells us the viewer moved, but not to where; the position that follows
+        // it does. Pairing the two is what turns "seek forward during an intro" into
+        // "get past this", without taking over a key binding of mpv's.
+        if let mpv::Event::Seek = event {
+            sought.from(reporter.position_ms());
+        }
+        if let mpv::Event::TimePos(secs) = event {
+            // Taken from the event rather than the reporter, which has not been handed
+            // this position yet and would still be holding the one before it.
+            let position_ms = to_ms(secs);
+            let moved = sought.moved(position_ms);
+            match skipper.at(position_ms, moved) {
+                Some(Action::Skip { stretch, to_ms }) => {
+                    let noun = stretch.noun();
+                    tracing::debug!(from_ms = position_ms, to_ms, noun, "skipping");
+                    let _ = ipc.seek_to(to_ms as f64 / 1000.0).await;
+                    let _ = ipc.show_text(&format!("Skipped {noun}"), NOTICE_MS).await;
+                }
+                Some(Action::Offer(stretch)) => {
+                    let noun = stretch.noun();
+                    tracing::debug!(position_ms, noun, "offering to skip");
+                    let _ = ipc
+                        .show_text(&format!("Seek forward to skip {noun}"), NOTICE_MS)
+                        .await;
+                }
+                None => {}
+            }
         }
 
         if let Some(report) = reporter.on_event(event, Instant::now()) {

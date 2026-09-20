@@ -1,0 +1,441 @@
+//! Markers, and deciding what to do when playback reaches one.
+
+use crate::plex::models::Metadata;
+
+/// Which stretch of an episode this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stretch {
+    Intro,
+    Credits,
+}
+
+impl Stretch {
+    /// What to call it on mpv's OSD.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Stretch::Intro => "intro",
+            Stretch::Credits => "credits",
+        }
+    }
+}
+
+/// A stretch worth stepping over, in milliseconds from the start of the episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub stretch: Stretch,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+/// Which stretches to say anything about, and which to step over unasked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skip {
+    pub intro: bool,
+    pub intro_always: bool,
+    pub credits: bool,
+}
+
+impl Default for Skip {
+    fn default() -> Self {
+        Self {
+            intro: true,
+            intro_always: false,
+            credits: true,
+        }
+    }
+}
+
+impl Skip {
+    /// Whether this stretch is handled at all. Off means an ordinary seek stays one.
+    fn offers(self, stretch: Stretch) -> bool {
+        match stretch {
+            Stretch::Intro => self.intro,
+            Stretch::Credits => self.credits,
+        }
+    }
+
+    /// Credits are never stepped over unasked. They run to the end of the file, so
+    /// doing it without being asked would cut off anything after them.
+    fn always(self, stretch: Stretch) -> bool {
+        stretch == Stretch::Intro && self.intro_always
+    }
+}
+
+/// What reaching a marker calls for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Say it can be skipped, and leave it to the viewer.
+    Offer(Stretch),
+    /// Step over it, to this position in milliseconds.
+    Skip { stretch: Stretch, to_ms: i64 },
+}
+
+/// How the position we are being told about came about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moved {
+    /// Playback simply ran on.
+    Onward,
+    /// The viewer asked to go forward. Inside a marker that is taken as "get past this",
+    /// which is how the same gesture behaves in other Plex players.
+    Forward,
+}
+
+/// Pairs mpv's `seek` event with the position that follows it. The event says a seek
+/// happened but not where to, and only the direction tells a request to get past
+/// something from ordinary playback running on.
+#[derive(Debug, Default)]
+pub struct Sought(Option<i64>);
+
+impl Sought {
+    /// A seek was asked for, from this position.
+    pub fn from(&mut self, position_ms: i64) {
+        self.0 = Some(position_ms);
+    }
+
+    /// How playback arrived at this position.
+    pub fn moved(&mut self, position_ms: i64) -> Moved {
+        match self.0 {
+            // mpv can repeat the position it was already at before the seek lands, so
+            // an unchanged position is not yet an answer.
+            Some(from) if position_ms == from => Moved::Onward,
+            Some(from) => {
+                self.0 = None;
+                if position_ms > from {
+                    Moved::Forward
+                } else {
+                    Moved::Onward
+                }
+            }
+            None => Moved::Onward,
+        }
+    }
+}
+
+/// One marker and what has already been done about it.
+struct Reached {
+    segment: Segment,
+    /// A marker is stepped over once. Seeking back into one is a deliberate act, and
+    /// dragging the viewer out again would make it impossible to watch.
+    spent: bool,
+    offered: bool,
+}
+
+/// Watches the play position against an episode's markers. One per entry, because the
+/// playlist moves on to episodes with markers of their own.
+pub struct Skipper {
+    parts: Vec<Reached>,
+    skip: Skip,
+}
+
+impl Skipper {
+    pub fn new(segments: Vec<Segment>, skip: Skip) -> Self {
+        let parts = segments
+            .into_iter()
+            .map(|segment| Reached {
+                segment,
+                spent: false,
+                offered: false,
+            })
+            .collect();
+        Self { parts, skip }
+    }
+
+    /// The stretches of this episode the server found, in the order it listed them.
+    pub fn segments_of(item: &Metadata) -> Vec<Segment> {
+        item.marker
+            .iter()
+            .filter_map(|marker| {
+                let stretch = match marker.kind.as_deref()? {
+                    "intro" => Stretch::Intro,
+                    "credits" => Stretch::Credits,
+                    _ => return None,
+                };
+                Some(Segment {
+                    stretch,
+                    start_ms: marker.start_time_offset?,
+                    end_ms: marker.end_time_offset?,
+                })
+            })
+            .collect()
+    }
+
+    /// What this position calls for, if anything.
+    pub fn at(&mut self, position_ms: i64, moved: Moved) -> Option<Action> {
+        let skip = self.skip;
+        for part in &mut self.parts {
+            let Segment {
+                stretch,
+                start_ms,
+                end_ms,
+            } = part.segment;
+
+            if position_ms >= end_ms {
+                // Leaving it arms the offer again, so seeking back in says so afresh.
+                part.offered = false;
+                continue;
+            }
+            if part.spent || position_ms < start_ms || !skip.offers(stretch) {
+                continue;
+            }
+            if skip.always(stretch) || moved == Moved::Forward {
+                part.spent = true;
+                return Some(Action::Skip {
+                    stretch,
+                    to_ms: end_ms,
+                });
+            }
+            // Only on the way in. mpv reports a position every frame, and repeating the
+            // notice over it would sit on screen for the whole stretch.
+            return (!std::mem::replace(&mut part.offered, true)).then_some(Action::Offer(stretch));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INTRO: Segment = Segment {
+        stretch: Stretch::Intro,
+        start_ms: 5_000,
+        end_ms: 30_000,
+    };
+    /// Credits run to the end of the file, which is what the server reports for them.
+    const CREDITS: Segment = Segment {
+        stretch: Stretch::Credits,
+        start_ms: 2_145_000,
+        end_ms: 2_352_000,
+    };
+
+    fn skipper(always: bool) -> Skipper {
+        Skipper::new(
+            vec![INTRO, CREDITS],
+            Skip {
+                intro_always: always,
+                ..Skip::default()
+            },
+        )
+    }
+
+    fn offer(stretch: Stretch) -> Option<Action> {
+        Some(Action::Offer(stretch))
+    }
+
+    fn skip(stretch: Stretch, to_ms: i64) -> Option<Action> {
+        Some(Action::Skip { stretch, to_ms })
+    }
+
+    #[test]
+    fn nothing_happens_between_the_markers() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(1_000, Moved::Onward), None);
+        assert_eq!(skipper.at(40_000, Moved::Onward), None);
+        assert_eq!(skipper.at(40_000, Moved::Forward), None);
+    }
+
+    #[test]
+    fn an_episode_without_markers_never_says_anything() {
+        let mut skipper = Skipper::new(vec![], Skip::default());
+        assert_eq!(skipper.at(10_000, Moved::Onward), None);
+        assert_eq!(skipper.at(10_000, Moved::Forward), None);
+    }
+
+    #[test]
+    fn reaching_the_intro_offers_once_and_then_keeps_quiet() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
+        assert_eq!(skipper.at(7_000, Moved::Onward), None);
+        assert_eq!(skipper.at(8_000, Moved::Onward), None);
+    }
+
+    #[test]
+    fn seeking_forward_inside_the_intro_steps_over_it() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
+        assert_eq!(
+            skipper.at(9_000, Moved::Forward),
+            skip(Stretch::Intro, 30_000)
+        );
+    }
+
+    #[test]
+    fn reaching_the_credits_offers_them_by_their_own_name() {
+        let mut skipper = skipper(false);
+        assert_eq!(
+            skipper.at(2_200_000, Moved::Onward),
+            offer(Stretch::Credits)
+        );
+        assert_eq!(skipper.at(2_201_000, Moved::Onward), None);
+    }
+
+    #[test]
+    fn seeking_forward_inside_the_credits_steps_over_them() {
+        let mut skipper = skipper(false);
+        assert_eq!(
+            skipper.at(2_200_000, Moved::Onward),
+            offer(Stretch::Credits)
+        );
+        assert_eq!(
+            skipper.at(2_250_000, Moved::Forward),
+            skip(Stretch::Credits, 2_352_000)
+        );
+    }
+
+    /// Credits run to the end of the file, so stepping over them unasked would cut off
+    /// whatever follows. Asking for intros to go automatically must not take credits
+    /// with them.
+    #[test]
+    fn credits_are_never_stepped_over_unasked() {
+        let mut skipper = skipper(true);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward),
+            skip(Stretch::Intro, 30_000)
+        );
+        assert_eq!(
+            skipper.at(2_200_000, Moved::Onward),
+            offer(Stretch::Credits)
+        );
+    }
+
+    #[test]
+    fn turning_one_off_leaves_the_other_alone() {
+        let mut skipper = Skipper::new(
+            vec![INTRO, CREDITS],
+            Skip {
+                intro: false,
+                intro_always: false,
+                credits: true,
+            },
+        );
+        assert_eq!(skipper.at(6_000, Moved::Onward), None);
+        assert_eq!(skipper.at(9_000, Moved::Forward), None);
+        assert_eq!(
+            skipper.at(2_200_000, Moved::Onward),
+            offer(Stretch::Credits)
+        );
+    }
+
+    #[test]
+    fn always_steps_over_the_intro_without_being_asked() {
+        let mut skipper = skipper(true);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward),
+            skip(Stretch::Intro, 30_000)
+        );
+    }
+
+    /// Otherwise a marker could never be watched: every attempt to seek back into it
+    /// would be undone by the next position report.
+    #[test]
+    fn once_stepped_over_it_stays_stepped_over() {
+        let mut skipper = skipper(true);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward),
+            skip(Stretch::Intro, 30_000)
+        );
+        assert_eq!(skipper.at(7_000, Moved::Onward), None);
+        assert_eq!(skipper.at(7_000, Moved::Forward), None);
+    }
+
+    #[test]
+    fn the_edges_belong_to_the_marker_at_the_start_and_not_at_the_end() {
+        let mut skipper = skipper(true);
+        assert_eq!(skipper.at(4_999, Moved::Onward), None);
+        assert_eq!(skipper.at(30_000, Moved::Onward), None);
+        assert_eq!(
+            skipper.at(5_000, Moved::Onward),
+            skip(Stretch::Intro, 30_000)
+        );
+    }
+
+    /// Resuming lands us mid-intro without anyone having seeked, so the offer still has
+    /// to appear rather than being treated as already made.
+    #[test]
+    fn resuming_inside_the_intro_still_offers() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(20_000, Moved::Onward), offer(Stretch::Intro));
+    }
+
+    #[test]
+    fn leaving_and_coming_back_offers_again() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
+        assert_eq!(skipper.at(35_000, Moved::Onward), None);
+        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
+    }
+
+    #[test]
+    fn a_position_nobody_asked_for_is_playback_running_on() {
+        let mut sought = Sought::default();
+        assert_eq!(sought.moved(6_000), Moved::Onward);
+        assert_eq!(sought.moved(7_000), Moved::Onward);
+    }
+
+    #[test]
+    fn a_seek_that_lands_later_is_a_request_to_get_past_something() {
+        let mut sought = Sought::default();
+        sought.from(6_000);
+        assert_eq!(sought.moved(11_000), Moved::Forward);
+        // Spent: the positions that follow are ordinary playback again.
+        assert_eq!(sought.moved(12_000), Moved::Onward);
+    }
+
+    #[test]
+    fn a_seek_backwards_is_not_a_request_to_get_past_anything() {
+        let mut sought = Sought::default();
+        sought.from(20_000);
+        assert_eq!(sought.moved(2_000), Moved::Onward);
+        assert_eq!(sought.moved(3_000), Moved::Onward);
+    }
+
+    /// The bug this pairing was written for: reading the position before it had been
+    /// updated made every seek look like it had gone nowhere, so nothing was ever
+    /// skipped in prompt mode.
+    #[test]
+    fn a_repeated_position_is_not_an_answer_and_the_real_one_still_counts() {
+        let mut sought = Sought::default();
+        sought.from(5_589);
+        assert_eq!(sought.moved(5_589), Moved::Onward);
+        assert_eq!(sought.moved(10_600), Moved::Forward);
+    }
+
+    #[test]
+    fn both_kinds_are_read_off_the_markers_and_anything_else_ignored() {
+        let mut item = Metadata::default();
+        assert_eq!(Skipper::segments_of(&item), vec![]);
+
+        item.marker = vec![
+            crate::plex::models::Marker {
+                kind: Some("credits".into()),
+                start_time_offset: Some(2_145_000),
+                end_time_offset: Some(2_352_000),
+            },
+            crate::plex::models::Marker {
+                kind: Some("commercial".into()),
+                start_time_offset: Some(1),
+                end_time_offset: Some(2),
+            },
+            crate::plex::models::Marker {
+                kind: Some("intro".into()),
+                start_time_offset: Some(5_000),
+                end_time_offset: Some(30_000),
+            },
+        ];
+        assert_eq!(Skipper::segments_of(&item), vec![CREDITS, INTRO]);
+    }
+
+    /// A marker with no times at all must not become a stretch from 0 to 0.
+    #[test]
+    fn a_marker_missing_its_times_is_dropped() {
+        let item = Metadata {
+            marker: vec![crate::plex::models::Marker {
+                kind: Some("intro".into()),
+                start_time_offset: None,
+                end_time_offset: None,
+            }],
+            ..Metadata::default()
+        };
+        assert_eq!(Skipper::segments_of(&item), vec![]);
+    }
+}

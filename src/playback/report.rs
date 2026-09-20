@@ -98,7 +98,7 @@ impl Reporter {
     }
 }
 
-fn to_ms(secs: f64) -> i64 {
+pub(super) fn to_ms(secs: f64) -> i64 {
     if secs.is_finite() && secs > 0.0 {
         (secs * 1000.0) as i64
     } else {

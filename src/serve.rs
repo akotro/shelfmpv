@@ -26,6 +26,11 @@ pub async fn run(
     let http = server.http().clone();
     let mut app = App::new(server, tx.clone());
     app.mpv = settings.mpv;
+    app.skip = crate::playback::Skip {
+        intro: settings.skip_intro,
+        intro_always: settings.skip_intro_always,
+        credits: settings.skip_credits,
+    };
 
     // Fatal, unlike in the TUI: casting is the whole of what this mode does, so a
     // player nobody can reach would just sit there looking like it was working.

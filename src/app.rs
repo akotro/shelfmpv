@@ -59,6 +59,8 @@ pub struct App {
     /// How to launch mpv. Defaulted here so tests need not care, and replaced by
     /// `ui::run` with what the config, environment and command line settled on.
     pub mpv: crate::mpv::Settings,
+    /// Whether to step over intros, and whether to wait to be asked.
+    pub skip: playback::Skip,
     /// Live only once a front end has asked to be told about changes, which keeps tests
     /// off the network.
     events: Option<tokio::task::AbortHandle>,
@@ -93,6 +95,7 @@ impl App {
             home: HomeRows::default(),
             cast: None,
             mpv: crate::mpv::Settings::default(),
+            skip: playback::Skip::default(),
             events: None,
         }
     }
@@ -527,6 +530,7 @@ impl App {
         self.player = Some(playback::play(
             self.server.clone(),
             self.mpv.clone(),
+            self.skip,
             request,
             self.tx.clone(),
         ));

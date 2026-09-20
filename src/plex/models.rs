@@ -135,6 +135,21 @@ pub struct Metadata {
 
     #[serde(default, rename = "Media")]
     pub media: Vec<Media>,
+    /// Only present when the request asked for `includeMarkers`.
+    #[serde(default, rename = "Marker")]
+    pub marker: Vec<Marker>,
+}
+
+/// A stretch of an episode the server has recognised as skippable.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Marker {
+    #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub start_time_offset: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub end_time_offset: Option<i64>,
 }
 
 impl Metadata {

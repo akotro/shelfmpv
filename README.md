@@ -15,6 +15,7 @@ back to Plex.
   the player between episodes.
 - Gapless music: picking a track queues the rest of the album.
 - Mark watched and unwatched from the list.
+- Intros and credits are skippable: mpv says so, and seeking forward steps over them.
 - Screens keep up with the server on their own, so a scan finishing or someone else
   finishing an episode lands without a keypress.
 - Acts as a cast target for phones, other Plex apps and the web UI.
@@ -125,6 +126,9 @@ value that cannot be used is refused at startup rather than ignored.
 | player              | `--mpv`                    | `PLEXMPV_MPV`      | `mpv` from path     |
 | extra mpv arguments | `--mpv-arg` (repeat)       | `PLEXMPV_MPV_ARGS` | none                |
 | artwork             | `--posters`/`--no-posters` | `PLEXMPV_POSTERS`  | on                  |
+| offer to skip intros | `--skip-intro`/`--no-skip-intro` | `PLEXMPV_SKIP_INTRO` | on          |
+| skip intros unasked | `--skip-intro-always`/`--no-skip-intro-always` | `PLEXMPV_SKIP_INTRO_ALWAYS` | off |
+| offer to skip credits | `--skip-credits`/`--no-skip-credits` | `PLEXMPV_SKIP_CREDITS` | on |
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 
 Extra arguments are handed to mpv after plexmpv's own, so yours win:
@@ -141,9 +145,19 @@ plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
   "mpv": "/run/current-system/sw/bin/mpv",
   "mpv_args": ["--vo=gpu-next"],
   "posters": false,
+  "skip_intro_always": true,
   "log": "plexmpv=debug"
 }
 ```
+
+Where the server has found an intro or credits, mpv shows `Seek forward to skip intro`
+while it plays; seeking forward during it jumps to the end instead of seeking. No key is
+taken over, so whatever you have bound to seek still does exactly what it did. Each marker
+is stepped over once, so seeking back into one to watch it works.
+
+`skip_intro_always` skips intros with no keypress. There is deliberately no equivalent for
+credits: they run to the last millisecond of the file, so skipping them ends it, and mpv
+then does whatever it normally does at the end of a file.
 
 Logs go to stderr, which the TUI does not draw over:
 
