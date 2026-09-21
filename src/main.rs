@@ -161,8 +161,6 @@ enum Command {
     Children { rating_key: String },
     /// Continue Watching hub.
     Continue,
-    /// On Deck.
-    OnDeck,
     /// Recently added.
     Recent {
         #[arg(long, default_value_t = 25)]
@@ -251,11 +249,6 @@ async fn main() -> Result<()> {
         Some(Command::Continue) => {
             let server = connect().await?;
             print_container(&server.continue_watching().await?);
-            Ok(())
-        }
-        Some(Command::OnDeck) => {
-            let server = connect().await?;
-            print_container(&server.on_deck().await?);
             Ok(())
         }
         Some(Command::Recent { size }) => {

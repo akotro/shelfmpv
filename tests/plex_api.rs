@@ -224,7 +224,7 @@ async fn paginated_requests_carry_the_container_headers() {
 async fn unpaginated_requests_omit_the_container_headers() {
     let (stub, server) = connected().await;
     Mock::given(method("GET"))
-        .and(path("/library/sections"))
+        .and(path("/library/sections/all"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({ "MediaContainer": { "size": 0 } })),
@@ -239,7 +239,7 @@ async fn unpaginated_requests_omit_the_container_headers() {
         .await
         .expect("recorded")
         .into_iter()
-        .find(|r| r.url.path() == "/library/sections")
+        .find(|r| r.url.path() == "/library/sections/all")
         .expect("the sections request was made");
     assert!(!request.headers.contains_key("X-Plex-Container-Start"));
 }
@@ -451,6 +451,53 @@ async fn a_whole_season_of_stream_details_costs_one_request() {
         .expect("batch fetch");
 
     assert_eq!(container.metadata.len(), 2);
+}
+
+/// The documented path answers with the hub, not the items, so the client has to reach
+/// inside it. Reading the outer `Metadata` would quietly show an empty shelf.
+#[tokio::test]
+async fn continue_watching_unwraps_the_hub_the_documented_path_returns() {
+    let (mock, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/hubs/continueWatching"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "size": 1, "Hub": [{
+                "hubIdentifier": "home.continue",
+                "title": "Continue Watching",
+                "Metadata": [
+                    { "ratingKey": "1", "title": "One" },
+                    { "ratingKey": "2", "title": "Two" },
+                ],
+            }]}
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let container = server.continue_watching().await.expect("fetch");
+
+    let titles: Vec<_> = container
+        .metadata
+        .iter()
+        .map(|item| item.title.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(titles, ["One", "Two"]);
+}
+
+/// Nothing left to continue is an empty hub list, not an error.
+#[tokio::test]
+async fn continue_watching_with_nothing_in_it_is_empty_rather_than_a_failure() {
+    let (mock, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/hubs/continueWatching"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "size": 0 }
+        })))
+        .mount(&mock)
+        .await;
+
+    let container = server.continue_watching().await.expect("fetch");
+    assert!(container.metadata.is_empty());
 }
 
 /// Markers are left out of the response unless the request asks for them, and the ask

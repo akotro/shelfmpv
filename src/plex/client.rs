@@ -299,7 +299,7 @@ impl Server {
     }
 
     pub async fn sections(&self) -> Result<MediaContainer> {
-        self.container("/library/sections", None).await
+        self.container("/library/sections/all", None).await
     }
 
     pub async fn section_items(&self, section: &str, page: Page) -> Result<MediaContainer> {
@@ -329,19 +329,30 @@ impl Server {
         .await
     }
 
+    /// Seasons of a show, or episodes of a season. Plex does not describe this path,
+    /// and the documented `/allLeaves` is not the same call: on a show it flattens the
+    /// seasons away into every episode, and on a season it answers with nothing at all.
     pub async fn children(&self, rating_key: &str) -> Result<MediaContainer> {
         self.container(&format!("/library/metadata/{rating_key}/children"), None)
             .await
     }
 
+    /// The documented path answers with the hub rather than its contents. The hub's own
+    /// `key` points one level down at `/hubs/continueWatching/items`, which is the list
+    /// on its own but is not described anywhere, so we take the documented route and
+    /// unwrap it here.
     pub async fn continue_watching(&self) -> Result<MediaContainer> {
-        self.container("/hubs/continueWatching/items", None).await
+        let mut container = self.container("/hubs/continueWatching", None).await?;
+        if let Some(hub) = container.hub.drain(..).next() {
+            container.metadata = hub.metadata;
+        }
+        Ok(container)
     }
 
-    pub async fn on_deck(&self) -> Result<MediaContainer> {
-        self.container("/library/onDeck", None).await
-    }
-
+    /// Everything added lately, across every section at once. Plex describes no such
+    /// call: per-section `/library/sections/{id}/all?sort=addedAt:desc` answers with one
+    /// kind at a time, counts the whole section rather than the recent part of it, and
+    /// names a show where this names the season that arrived.
     pub async fn recently_added(&self, page: Page) -> Result<MediaContainer> {
         self.container("/library/recentlyAdded", Some(page)).await
     }

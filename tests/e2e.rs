@@ -197,9 +197,14 @@ async fn fake_plex() -> MockServer {
         .await;
 
     Mock::given(method("GET"))
-        .and(path("/hubs/continueWatching/items"))
+        .and(path("/hubs/continueWatching"))
         .respond_with(json(
-            serde_json::json!({ "MediaContainer": { "size": 1, "Metadata": [{
+            // The real server wraps the items in the hub, and the client unwraps it.
+            serde_json::json!({ "MediaContainer": { "size": 1, "Hub": [{
+                "hubIdentifier": "home.continue",
+                "title": "Continue Watching",
+                "type": "mixed",
+                "Metadata": [{
                 "ratingKey": "900",
                 "type": "episode",
                 "title": "Reckoning",
@@ -210,7 +215,7 @@ async fn fake_plex() -> MockServer {
                 "viewOffset": 1_350_000,
                 "key": "/library/metadata/900",
                 "Media": [{ "Part": [{ "key": "/library/parts/9/file.mkv" }] }]
-            }]}}),
+            }]}]}}),
         ))
         .mount(&stub)
         .await;
@@ -226,7 +231,7 @@ async fn fake_plex() -> MockServer {
         .await;
 
     Mock::given(method("GET"))
-        .and(path("/library/sections"))
+        .and(path("/library/sections/all"))
         .respond_with(json(
             serde_json::json!({ "MediaContainer": { "size": 2, "Directory": [
                 { "key": "1", "title": "Movies", "type": "movie" },
