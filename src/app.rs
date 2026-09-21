@@ -1400,7 +1400,7 @@ mod tests {
     fn moving_to_the_next_episode_records_the_last_one_without_stopping_the_player() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
-        app.handle(started("Andor - s01e01"));
+        app.handle(started("Andor - S01E01"));
 
         app.handle(Msg::Playback(Playback::Advanced {
             rating_key: "55".into(),

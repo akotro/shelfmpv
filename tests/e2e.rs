@@ -329,7 +329,7 @@ async fn browse_drill_down_search_and_quit() {
     let mut session = Session::start(&config, &stub.uri());
 
     let home = session.wait_for_all(&["CONTINUE WATCHING", "RECENTLY ADDED", "LIBRARIES"]);
-    assert!(home.contains("Andor - s01e04 - Reckoning"), "{home}");
+    assert!(home.contains("Andor - S01E04 - Reckoning"), "{home}");
     assert!(home.contains("50%"), "resume progress should show: {home}");
 
     // Four rows down from Continue Watching lands on TV Shows, skipping headers.
@@ -395,7 +395,7 @@ async fn a_player_that_will_not_start_is_reported_without_taking_the_ui_down() {
     let config = signed_in_config(dir.path());
 
     let mut session = Session::start(&config, &stub.uri());
-    session.wait_for("Andor - s01e04 - Reckoning");
+    session.wait_for("Andor - S01E04 - Reckoning");
 
     session.send("\r");
     let failed = session.wait_for("mpv exited");
@@ -420,7 +420,7 @@ async fn the_browser_stops_cleanly_on_sigterm() {
     let config = signed_in_config(dir.path());
 
     let mut session = Session::start(&config, &stub.uri());
-    session.wait_for("Andor - s01e04 - Reckoning");
+    session.wait_for("Andor - S01E04 - Reckoning");
 
     let pid = session.child.process_id().expect("the browser has a pid");
     let sent = std::process::Command::new("kill")

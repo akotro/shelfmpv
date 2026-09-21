@@ -153,7 +153,7 @@ pub struct Marker {
 }
 
 impl Metadata {
-    /// Human-facing label: `Show - s01e02 - Episode` for episodes, `Movie (2001)` for
+    /// Human-facing label: `Show - S01E02 - Episode` for episodes, `Movie (2001)` for
     /// movies, bare title otherwise.
     pub fn display_title(&self) -> String {
         let title = self.title.as_deref().unwrap_or("Untitled");
@@ -162,10 +162,16 @@ impl Metadata {
                 let show = self.grandparent_title.as_deref().unwrap_or("Unknown");
                 let season = self.parent_index.unwrap_or(0);
                 let episode = self.index.unwrap_or(0);
-                format!("{show} - s{season:02}e{episode:02} - {title}")
+                format!("{show} - S{season:02}E{episode:02} - {title}")
             }
             Some("movie") => match self.year {
                 Some(year) => format!("{title} ({year})"),
+                None => title.to_string(),
+            },
+            // "Season 6" says nothing on its own, and Recently Added lists seasons
+            // alongside films and albums.
+            Some("season") => match self.parent_title.as_deref() {
+                Some(show) => format!("{show} - {title}"),
                 None => title.to_string(),
             },
             // An album or track title on its own is ambiguous across a big library, so
@@ -293,7 +299,7 @@ mod tests {
 
     #[test]
     fn episodes_render_show_and_numbering() {
-        assert_eq!(episode().display_title(), "Andor - s01e02 - Kassa");
+        assert_eq!(episode().display_title(), "Andor - S01E02 - Kassa");
     }
 
     #[test]
@@ -303,7 +309,7 @@ mod tests {
             title: Some("Kassa".into()),
             ..Default::default()
         };
-        assert_eq!(orphan.display_title(), "Unknown - s00e00 - Kassa");
+        assert_eq!(orphan.display_title(), "Unknown - S00E00 - Kassa");
     }
 
     #[test]
@@ -318,6 +324,42 @@ mod tests {
 
         movie.year = None;
         assert_eq!(movie.display_title(), "Fitzcarraldo");
+    }
+
+    /// Recently Added lists seasons next to films and albums, where a bare "Season 6"
+    /// names nothing at all.
+    #[test]
+    fn a_season_is_named_after_the_show_it_belongs_to() {
+        let season = Metadata {
+            kind: Some("season".into()),
+            title: Some("Season 6".into()),
+            index: Some(6),
+            parent_title: Some("Slow Horses".into()),
+            ..Default::default()
+        };
+        assert_eq!(season.display_title(), "Slow Horses - Season 6");
+    }
+
+    #[test]
+    fn a_season_without_a_show_keeps_what_it_has() {
+        let orphan = Metadata {
+            kind: Some("season".into()),
+            title: Some("Specials".into()),
+            ..Default::default()
+        };
+        assert_eq!(orphan.display_title(), "Specials");
+    }
+
+    /// An artist is already its own full name, and Plex's Recently Played Music shelf is
+    /// a list of them, so there is nothing to prefix it with.
+    #[test]
+    fn an_artist_is_shown_under_its_own_name() {
+        let artist = Metadata {
+            kind: Some("artist".into()),
+            title: Some("Phoebe Bridgers".into()),
+            ..Default::default()
+        };
+        assert_eq!(artist.display_title(), "Phoebe Bridgers");
     }
 
     #[test]
@@ -537,7 +579,7 @@ mod tests {
         assert_eq!(item.rating_key.as_deref(), Some("20841"));
         assert_eq!(
             item.display_title(),
-            "THE GHOST IN THE SHELL - s01e03 - Junk Jungle"
+            "THE GHOST IN THE SHELL - S01E03 - Junk Jungle"
         );
         assert_eq!(item.progress(), Some(0.8));
         assert_eq!(

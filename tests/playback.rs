@@ -164,13 +164,13 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
         subtitle: Subtitle::Off,
         ids: StreamIds::default(),
     };
-    ipc.load("http://s/1", "Andor - s01e01", 0.0, None, Some(0))
+    ipc.load("http://s/1", "Andor - S01E01", 0.0, None, Some(0))
         .await
         .expect("insert");
-    ipc.load("http://s/2", "Andor - s01e02", 61.5, Some(&dubbed), None)
+    ipc.load("http://s/2", "Andor - S01E02", 61.5, Some(&dubbed), None)
         .await
         .expect("append");
-    ipc.load("http://s/3", "Andor - s01e03", 0.0, Some(&silent), None)
+    ipc.load("http://s/3", "Andor - S01E03", 0.0, Some(&silent), None)
         .await
         .expect("append");
 
@@ -188,7 +188,7 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
             "insert-at",
             0,
             {
-                "force-media-title": "Andor - s01e01",
+                "force-media-title": "Andor - S01E01",
                 "start": "0",
                 "aid": "auto",
                 "sid": "auto"
@@ -204,7 +204,7 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
             "append",
             -1,
             {
-                "force-media-title": "Andor - s01e02",
+                "force-media-title": "Andor - S01E02",
                 "start": "61.5",
                 "aid": "1",
                 "sid": "2"

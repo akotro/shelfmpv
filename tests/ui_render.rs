@@ -134,7 +134,7 @@ fn the_home_screen_leads_with_continue_watching() {
     assert!(screen[0].contains("plexmpv"), "{:?}", screen[0]);
     assert!(screen[1].contains("CONTINUE WATCHING"), "{:?}", screen[1]);
     assert!(
-        screen[2].contains("80% Ghost in the Shell - s01e03 - Junk Jungle"),
+        screen[2].contains("80% Ghost in the Shell - S01E03 - Junk Jungle"),
         "{:?}",
         screen[2]
     );
@@ -229,17 +229,17 @@ fn watch_state_markers_distinguish_seen_partial_and_unseen() {
 
     let screen = render(&mut app, 100, 8);
     assert!(
-        screen[1].contains("✓ Andor - s01e01 - Seen"),
+        screen[1].contains("✓ Andor - S01E01 - Seen"),
         "{:?}",
         screen[1]
     );
     assert!(
-        screen[2].contains("25% Andor - s01e02 - Partial"),
+        screen[2].contains("25% Andor - S01E02 - Partial"),
         "{:?}",
         screen[2]
     );
     assert!(
-        screen[3].contains("• Andor - s01e03 - Fresh"),
+        screen[3].contains("• Andor - S01E03 - Fresh"),
         "{:?}",
         screen[3]
     );

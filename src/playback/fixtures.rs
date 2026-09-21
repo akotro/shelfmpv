@@ -33,7 +33,7 @@ pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
 pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
     Entry {
         url: "http://server/part".into(),
-        title: "Andor - s01e01".into(),
+        title: "Andor - S01E01".into(),
         item: Item::new("1".into(), "/library/metadata/1".into()),
         start_ms: 0,
         duration_ms: 1000,
