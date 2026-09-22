@@ -67,7 +67,7 @@ only by `App`, read by the cast server.
 | `src/plex/events.rs` | 131 | The server's change feed, and what is worth waking up for |
 | `src/cast/mod.rs` | 546 | Cast options, identity, shared state, lifecycle |
 | `src/cast/http.rs` | 336 | The control API a remote talks to (axum) |
-| `src/cast/gdm.rs` | 121 | UDP discovery, so remotes can find us |
+| `src/cast/gdm.rs` | 264 | UDP discovery, so servers and remotes can find us |
 | `src/cast/xml.rs` | 179 | The documents Plex controllers read, and the writer for them |
 | `src/config.rs` | 116 | The on-disk config file |
 | `src/settings.rs` | 114 | Player and display settings, and their layering |
@@ -258,8 +258,8 @@ which is why `App::shutdown` drains `writes: JoinSet<()>` before the terminal is
 - **TCP** — an axum app (`src/cast/http.rs`) serving the Plex control protocol:
   `/resources`, `/player/playback/playMedia`, `seekTo`, `setStreams`,
   `/player/navigation/*`, and the timeline endpoints.
-- **UDP 32412** — a GDM responder (`src/cast/gdm.rs`) so remotes can find us. GDM alone
-  covers phones, Plex apps *and* the web UI.
+- **UDP 32412** — a GDM responder (`src/cast/gdm.rs`) so servers and remotes can find
+  us, and an announcement every 60 seconds saying we are still here.
 
 Remote commands become `Msg::Cast(Remote)` and land in `App::on_cast`. Navigation is
 translated into a `KeyCode` and fed through `on_key` — **a remote command travels exactly
@@ -271,6 +271,15 @@ counter, so a poll returns the instant something changes rather than on a timer.
 
 Casting is **non-fatal in the TUI** (a warning; you still get a browser) and **fatal in
 `serve`**.
+
+Each announcement goes to the multicast group *and* straight at the server we are pointed
+at, because multicast is the part that breaks. A server running in a container's own
+network namespace never receives the group, and neither does one behind an access point
+that will not carry multicast from the wireless side to the wired one. The same datagram
+sent directly registers us just as well - it carries no address of its own, so the server
+reads ours off the packet, which is also why we only ever announce to a server on our own
+network. Announcing repeats because a registration expires: a server drops a player it
+stops hearing from after about two and a half minutes.
 
 ### Headless
 

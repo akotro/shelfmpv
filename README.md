@@ -180,6 +180,26 @@ plexmpv is castable unless told otherwise.
 address to be discovered on, for machines on more than one network. Controllers
 currently driving the player are named in the header.
 
+### Ports
+
+| port | direction | what for |
+| --- | --- | --- |
+| TCP 32500 | inbound | the control server controllers connect to (`--cast-port`) |
+| UDP 32412 | inbound | discovery searches from servers and controllers |
+| UDP 32413 | outbound | announcing ourselves - needs no inbound rule |
+
+Both inbound ports have to be open on the machine running plexmpv. If they are not, it
+still registers itself and still appears in cast menus, because announcing only goes
+outward - but nothing can reach it. A controller then fails with a playback error after a
+long pause, since a firewall that drops rather than rejects makes an open port and a
+closed one look identical until the timeout.
+
+plexmpv announces itself once a minute, both to the discovery group and directly to the
+server it is pointed at. The direct announcement is what makes it work on networks where
+multicast does not arrive - a server inside a container's network namespace, or a
+wireless network whose access point does not carry multicast to the wired side. For that
+to reach a containerised server, UDP port 32413 has to be published to it.
+
 In the config file these live under `cast`:
 
 ```json

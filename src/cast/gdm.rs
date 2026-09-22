@@ -5,10 +5,12 @@
 //! obviously, what makes the web UI able to cast: a browser cannot send UDP, so it
 //! relies on the server having done this for it.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::net::UdpSocket;
+use tokio::net::{lookup_host, UdpSocket};
 use tokio::sync::oneshot;
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 0, 0, 250);
@@ -16,8 +18,16 @@ const GROUP: Ipv4Addr = Ipv4Addr::new(239, 0, 0, 250);
 const PLAYER_PORT: u16 = 32412;
 /// Where a player announces its arrival and departure.
 const REGISTER_PORT: u16 = 32413;
+/// How often we say we are still here.
+///
+/// A server forgets a player it stops hearing from. Measured against a real one, a
+/// registration made by a single announcement lasted about two and a half minutes, so
+/// announcing once at startup - which is what this used to do, and what plex-mpv-shim
+/// still does - keeps us listed only that long, and only on servers that go looking for
+/// players of their own accord.
+const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
 
-use super::Player;
+use super::{Player, Shared};
 
 pub async fn bind(interface: Ipv4Addr) -> Result<UdpSocket> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PLAYER_PORT))
@@ -32,27 +42,35 @@ pub async fn bind(interface: Ipv4Addr) -> Result<UdpSocket> {
     Ok(socket)
 }
 
-/// Say hello, answer searches until told to stop, then say goodbye.
+/// Keep saying hello, answer searches until told to stop, then say goodbye.
 ///
 /// The goodbye is why this takes a shutdown signal rather than being aborted: without
 /// it we sit in cast menus as a player that is no longer there, until the server gets
 /// round to noticing we have stopped answering.
-pub async fn announce(socket: UdpSocket, player: Player, shutdown: oneshot::Receiver<()>) {
+pub async fn announce(
+    socket: UdpSocket,
+    player: Player,
+    shared: Arc<Shared>,
+    shutdown: oneshot::Receiver<()>,
+) {
     let details = details(&player);
     let register = SocketAddr::V4(SocketAddrV4::new(GROUP, REGISTER_PORT));
-
-    if let Err(e) = socket
-        .send_to(&message(b"HELLO * HTTP/1.0", &details), register)
-        .await
-    {
-        tracing::warn!("could not announce this player on the network: {e}");
-    }
+    let hello = message(b"HELLO * HTTP/1.0", &details);
 
     let reply = message(b"HTTP/1.0 200 OK", &details);
+    let mut ticker = tokio::time::interval(ANNOUNCE_EVERY);
     let mut shutdown = shutdown;
     let mut buffer = [0u8; 1024];
     loop {
         let (read, from) = tokio::select! {
+            // The first tick lands straight away, so this is also the arrival.
+            _ = ticker.tick() => {
+                if let Err(e) = socket.send_to(&hello, register).await {
+                    tracing::debug!("could not announce this player on the network: {e}");
+                }
+                tell(&socket, &hello, &shared.server_host()).await;
+                continue;
+            }
             received = socket.recv_from(&mut buffer) => match received {
                 Ok(received) => received,
                 Err(e) => {
@@ -77,6 +95,49 @@ pub async fn announce(socket: UdpSocket, player: Player, shutdown: oneshot::Rece
         .await
     {
         tracing::debug!("could not announce leaving: {e}");
+    }
+}
+
+/// Tell one server directly that we are here.
+///
+/// Discovery is multicast, which a server never receives if it runs in a container's
+/// own network namespace, or if the access point does not carry multicast from the
+/// wireless side to the wired one. Both are ordinary. The same datagram aimed straight
+/// at the server registers us just as well: measured against a real one, it listed the
+/// player with nothing listening for searches at all.
+async fn tell(socket: &UdpSocket, hello: &[u8], host: &str) {
+    if host.is_empty() {
+        return;
+    }
+    let found = match lookup_host((host, REGISTER_PORT)).await {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::debug!("could not look up {host} to announce ourselves to it: {e}");
+            return;
+        }
+    };
+    let Some(server) = pick(found) else {
+        return;
+    };
+    match socket.send_to(hello, server).await {
+        Ok(_) => tracing::debug!("announced ourselves to the server at {server}"),
+        Err(e) => tracing::debug!("could not announce ourselves to {server}: {e}"),
+    }
+}
+
+/// The first address that is on our own network.
+///
+/// An announcement carries no address of its own - the server reads it off the packet -
+/// so telling a server across the internet about us would register something it could
+/// never reach.
+fn pick(mut found: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
+    found.find(|server| nearby(server.ip()))
+}
+
+fn nearby(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback(),
     }
 }
 
@@ -151,6 +212,45 @@ mod tests {
             details.contains("Resource-Identifier: player-uuid"),
             "{details}"
         );
+    }
+
+    fn address(text: &str) -> SocketAddr {
+        text.parse().expect("an address")
+    }
+
+    #[test]
+    fn a_server_on_our_own_network_is_worth_telling() {
+        assert!(nearby(address("192.168.68.80:32413").ip()));
+        assert!(nearby(address("10.88.0.3:32413").ip()));
+        assert!(nearby(address("172.16.4.2:32413").ip()));
+        assert!(nearby(address("127.0.0.1:32413").ip()));
+    }
+
+    /// An announcement carries no address, so a server reads ours off the packet. One
+    /// across the internet would be registering something it cannot reach.
+    #[test]
+    fn a_server_somewhere_else_is_not() {
+        assert!(!nearby(address("8.8.8.8:32413").ip()));
+        assert!(!nearby(address("93.184.216.34:32413").ip()));
+    }
+
+    #[test]
+    fn the_first_address_on_our_network_is_the_one_we_announce_to() {
+        let found = [
+            address("93.184.216.34:32413"),
+            address("192.168.68.80:32413"),
+            address("192.168.68.99:32413"),
+        ];
+        assert_eq!(
+            pick(found.into_iter()),
+            Some(address("192.168.68.80:32413"))
+        );
+    }
+
+    #[test]
+    fn a_server_we_can_only_reach_over_the_internet_is_left_alone() {
+        let found = [address("93.184.216.34:32413")];
+        assert_eq!(pick(found.into_iter()), None);
     }
 
     #[test]

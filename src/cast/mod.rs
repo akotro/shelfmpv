@@ -399,6 +399,12 @@ impl Shared {
         )
     }
 
+    /// The host of the server we are pointed at, so we can announce ourselves straight
+    /// to it rather than trusting multicast to carry us there.
+    fn server_host(&self) -> String {
+        self.target.lock().unwrap().address.clone()
+    }
+
     /// Point remote controllers at a different server. Whatever they are told to play
     /// next has to be looked up somewhere that actually holds it.
     pub(crate) fn retarget(&self, target: Target) {
@@ -487,7 +493,7 @@ pub async fn start(setup: Setup, http: Http, tx: mpsc::Sender<Msg>) -> Result<(C
             let (signal, shutdown) = oneshot::channel();
             Some((
                 signal,
-                tokio::spawn(gdm::announce(socket, player, shutdown)),
+                tokio::spawn(gdm::announce(socket, player, shared.clone(), shutdown)),
             ))
         }
         // Without GDM we are still reachable by anyone told where we are, which is
