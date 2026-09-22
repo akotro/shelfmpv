@@ -222,9 +222,63 @@ way out.
 plexmpv serve
 ```
 
+## NixOS module
+
+The flake exports a module that runs the cast target as a service and opens the ports it
+needs.
+
+```nix
+{
+  imports = [ inputs.plexmpv.nixosModules.default ];
+
+  services.plexmpv = {
+    enable = true;
+    cast.name = "living room";
+  };
+}
+```
+
+It is a **user** service, bound to `graphical-session.target`: playing something opens an
+mpv window, so it has to belong to a session with a screen to draw on. It reads the same
+`~/.config/plexmpv/config.json` the terminal UI does, so sign in once with `plexmpv login`
+before starting it - until then the service fails and retries.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `enable` | `false` | |
+| `package` | this flake's | the plexmpv to run |
+| `mpv` | `pkgs.mpv` | the player package - a user service has no login shell's `PATH` |
+| `mpvArgs` | `[ ]` | extra arguments to hand mpv |
+| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412 |
+| `logFilter` | `null` | for example `"plexmpv=debug"` |
+| `extraArgs` | `[ ]` | appended to the command line verbatim |
+| `cast.name` | hostname | the name shown in cast menus |
+| `cast.port` | `32500` | the port controllers send commands to |
+| `cast.bind` | `"0.0.0.0"` | the address to accept commands on |
+| `cast.interface` | `null` | the interface to be discovered on |
+
+`openFirewall` is off by default, following the usual NixOS convention, but is worth
+turning on: the failure when the ports are shut reads like anything but a firewall. With
+them closed plexmpv still registers itself and still appears in cast menus, because
+announcing only goes outward, and playing something then fails with a long pause and a
+generic error.
+
 ## Hacking
 
 [ARCHITECTURE.md](ARCHITECTURE.md) covers the module layout and code structure.
+
+```
+just test        # the rust suite
+nix flake check  # that, plus two vm tests that cast a real video into a real mpv
+```
+
+One vm test plays out of a stub server that records what it is sent, so the contents of a
+timeline report can be asserted exactly. The other plays out of Plex Media Server itself,
+which shows only its side effects but will reject anything malformed - it is the only
+test that says the wire format is right rather than merely self-consistent.
+
+Both need a builder offering the `kvm` and `nixos-test` system features. Plex Media Server
+is unfree, and the flake allows that for its one check rather than everywhere.
 
 ## License
 

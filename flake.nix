@@ -66,8 +66,30 @@
         }
       );
 
+      nixosModules = rec {
+        default = plexmpv;
+        plexmpv = import ./nix/module.nix { inherit self; };
+      };
+
+      # Both vm tests need a builder offering the `kvm` and `nixos-test` system
+      # features, which is what running them under ci comes down to.
       checks = forAllSystems (pkgs: {
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.plexmpv;
+
+        # A stub server that records what it is sent, so the exact contents of a
+        # timeline report can be asserted.
+        cast = import ./nix/test.nix { inherit self pkgs; };
+
+        # The same session against Plex Media Server itself, which only shows its
+        # side effects but does reject anything malformed. It is unfree, so it gets its
+        # own nixpkgs rather than letting the package and devshell inherit that.
+        plex = import ./nix/test-plex.nix {
+          inherit self;
+          pkgs = import nixpkgs {
+            inherit (pkgs.stdenv.hostPlatform) system;
+            config.allowUnfree = true;
+          };
+        };
       });
 
       devShells = forAllSystems (pkgs: {

@@ -331,9 +331,24 @@ and forgotten; writes go in `App.writes` and shutdown waits for them.
   `mpv` binary.
 - **End-to-end tests** (`tests/e2e.rs`) drive the real binary through a pty with
   `portable-pty`, parsing the screen with `vt100`.
+- **A NixOS vm test** (`nix/test.nix`) is the only place a whole play-through runs. It
+  boots the module's service against a stub Plex (`nix/stub-plex.py`) and a generated
+  video, then drives it the way a controller does - playMedia, pause, resume, stop -
+  with a **real mpv**, headless on `--vo=null`. Everything else stubs the player, which
+  is why an intro-skip bug once shipped green: logic living inline in a session loop
+  nothing plays through is logic nothing tests.
+- **The same test against a real server** (`nix/test-plex.nix`) runs Plex Media Server
+  itself in the vm. With no network it stays unclaimed, and an unclaimed server answers
+  local requests without an account, so the test can make a library and play out of it
+  with no sign-in. It ends by reading `viewOffset` back off the server: the one check
+  that our timeline reports are not just accepted but understood, which a stub cannot
+  make because a stub accepts anything. Plex Media Server is unfree, so the flake allows
+  that for this one check rather than for the package and devshell too.
 
 Test names are sentences describing the behaviour, not the function
 (`the_token_goes_in_a_header_the_user_cannot_clobber`).
 
 Run them with `just test` (`cargo nextest run`). `nix build` runs the suite in the sandbox,
-so `just check` (`nix-fast-build`) is the full gate.
+so `just check` (`nix-fast-build`) is the full gate, and so is `nix flake check`. Both
+build every check, the vm tests included, which means both want a builder offering the
+`kvm` and `nixos-test` system features.
