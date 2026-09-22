@@ -401,6 +401,8 @@ impl App {
         if let Some(screen) = self.stack.last_mut() {
             screen.set_filter(filter);
         }
+        // Typing a filter is also the signal to go and fetch what it cannot yet see.
+        self.maybe_load_more();
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -603,11 +605,23 @@ impl App {
         let Some(screen) = self.stack.last() else {
             return;
         };
-        let paginated = matches!(screen.source, Source::Section(_) | Source::Hub(_));
         let near_end = screen.state.selected().unwrap_or(0) + PREFETCH_MARGIN >= screen.view.len();
+        // Scrolling towards the end is the usual reason to want more rows. A filter is the
+        // other one: it matches only what we are already holding, so it cannot see a page
+        // that was never fetched, and it wants the section whole.
+        if near_end || screen.filter.is_some() {
+            self.load_more();
+        }
+    }
+
+    fn load_more(&mut self) {
+        let Some(screen) = self.stack.last() else {
+            return;
+        };
+        let paginated = matches!(screen.source, Source::Section(_) | Source::Hub(_));
         let more_available = (screen.paged as i64) < screen.total;
 
-        if !paginated || screen.loading_more || !near_end || !more_available {
+        if !paginated || screen.loading_more || !more_available {
             return;
         }
 
@@ -871,13 +885,23 @@ impl App {
             } => {
                 // Navigating away, refreshing or switching servers all leave a page in
                 // flight that would append rows from an offset this screen never had.
+                let mut filtering = false;
                 if let Some(screen) = self.stack.last_mut().filter(|screen| screen.id == id) {
-                    screen.paged += container.metadata.len();
+                    let arrived = container.metadata.len();
+                    screen.paged += arrived;
                     screen
                         .rows
                         .extend(container.metadata.into_iter().map(Row::Item));
                     screen.loading_more = false;
                     screen.refresh_view();
+                    // A page that brings nothing back ends the chain whatever the total
+                    // claims, or a stale one would have us asking the same offset for ever.
+                    filtering = arrived > 0 && screen.filter.is_some();
+                }
+                // Pages arrive one at a time, so while a filter is up the page that just
+                // landed is what asks for the next, until the section is all here.
+                if filtering {
+                    self.maybe_load_more();
                 }
             }
         }
@@ -1765,19 +1789,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn filtering_narrows_the_rows_as_you_type_without_asking_the_server() {
+    async fn filtering_narrows_the_rows_on_the_keystroke_not_on_a_reply() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(library_load())));
 
         press(&mut app, KeyCode::Char('/'));
         type_in(&mut app, "ali");
 
+        // Nothing has been handled between those keystrokes and this assertion, so the
+        // narrowing can only have come from matching locally against the rows we hold.
         assert_eq!(
             labels(&app),
             ["# Recently Added", "Alien (1979)", "Aliens (1986)"],
             "the unmatched group and its header should both go"
         );
-        assert_eq!(app.pending, 0, "filtering is purely local");
+    }
+
+    #[tokio::test]
+    async fn filtering_pulls_in_the_rest_of_the_section_behind_the_prompt() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "solaris");
+
+        assert!(
+            labels(&app).is_empty(),
+            "nothing paged in so far matches it"
+        );
+        assert_eq!(
+            app.pending, 1,
+            "so the pages it cannot see yet are asked for"
+        );
+
+        let id = app.screen().unwrap().id;
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: id,
+            container: container(
+                r#"{"MediaContainer":{"size":2,"totalSize":3,"Metadata":[
+                    {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
+                    {"type":"movie","title":"Stalker","year":1979,"ratingKey":"5"}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(
+            labels(&app),
+            ["# All Movies", "Solaris (1972)"],
+            "a match out of a page that was not there when it was typed"
+        );
+        assert_eq!(
+            app.pending, 0,
+            "and the section is whole now, so the chain stops"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_brings_nothing_back_ends_the_chain() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "solaris");
+        assert_eq!(app.pending, 1);
+
+        // The total still says three, so on that alone we would ask for this offset again.
+        let id = app.screen().unwrap().id;
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: id,
+            container: container(r#"{"MediaContainer":{"size":0,"totalSize":3}}"#),
+        })));
+
+        assert_eq!(
+            app.pending, 0,
+            "an empty page means there is nothing more to have"
+        );
     }
 
     #[tokio::test]
