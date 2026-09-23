@@ -22,7 +22,7 @@ pub use markers::Skip;
 pub use session::{play, Command, Handle};
 pub use tracks::{StreamIds, Subtitle, Tracks};
 
-pub(crate) use entry::{Entry, Siblings};
+pub(crate) use entry::Entry;
 pub(crate) use markers::{Action, Skipper, Sought};
 pub(crate) use report::Reporter;
 pub(crate) use selection::{Change, Selection};

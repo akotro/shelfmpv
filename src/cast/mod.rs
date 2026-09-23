@@ -28,6 +28,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::event::Msg;
 use crate::playback::{self, Kind};
+use crate::plex::timeline::Queued;
 use crate::plex::Http;
 
 /// The port real Plex players listen on. Controllers will try it without being told.
@@ -242,6 +243,8 @@ pub struct Snapshot {
     pub time_ms: i64,
     pub duration_ms: i64,
     pub paused: bool,
+    /// Where this sits in the server's play queue, once there is one to sit in.
+    pub queued: Option<Queued>,
 }
 
 #[derive(Debug, Clone)]
@@ -288,6 +291,14 @@ impl Shared {
             controllers: Mutex::new(HashMap::new()),
             revision: watch::channel(0).0,
         })
+    }
+
+    /// Attach the play queue to whatever is already playing. Building a queue is a
+    /// round trip, so it turns up after the item it belongs to.
+    pub fn queued(&self, queued: Option<Queued>) {
+        if let Some(snapshot) = self.now.lock().unwrap().snapshot.as_mut() {
+            snapshot.queued = queued;
+        }
     }
 
     pub fn started(&self, snapshot: Snapshot) {
@@ -745,6 +756,7 @@ mod tests {
             time_ms: 61_000,
             duration_ms: 2_700_000,
             paused: false,
+            queued: None,
         }
     }
 

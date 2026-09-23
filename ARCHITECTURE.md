@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:127`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:129`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -40,40 +40,43 @@ only by `App`, read by the cast server.
 
 ## Module map
 
+Lines are everything above the file's `#[cfg(test)]` block, so the column measures the
+program rather than its tests.
+
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 550 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 951 | **The state machine.** Nav stack, keys, and all `Msg` handling |
-| `src/screen.rs` | 257 | One list: its rows, its filter, its cursor |
-| `src/ui/draw.rs` | 472 | Rendering. Reads `App`, never writes it |
-| `src/ui/mod.rs` | 70 | TUI startup and teardown |
+| `src/main.rs` | 572 | CLI, subcommands, settings layering, connecting |
+| `src/app.rs` | 1249 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
+| `src/ui/draw.rs` | 500 | Rendering. Reads `App`, never writes it |
+| `src/ui/mod.rs` | 76 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
-| `src/ui/theme.rs` | 18 | Colours |
-| `src/playback/mod.rs` | 14 | Re-exports, and telling a quit player from a broken one |
+| `src/ui/theme.rs` | 17 | Colours |
+| `src/playback/mod.rs` | 16 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 115 | What Plex says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 169 | One playable thing, what it sits among, how to ask for it |
+| `src/playback/entry.rs` | 158 | One playable thing, and how to ask mpv for it |
 | `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back |
-| `src/playback/playlist.rs` | 209 | What comes next, and keeping mpv's queue topped up |
+| `src/playback/playlist.rs` | 210 | The server's play queue, mirrored into mpv's |
 | `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace |
 | `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for |
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
-| `src/playback/session.rs` | 227 | The live session tying all of the above together |
-| `src/mpv.rs` | 342 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 403 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 257 | Wire format structs |
-| `src/plex/de.rs` | 58 | Deserialisation helpers for Plex's loose typing |
-| `src/plex/auth.rs` | 91 | PIN login flow |
-| `src/plex/timeline.rs` | 95 | The progress-reporting request |
-| `src/plex/events.rs` | 131 | The server's change feed, and what is worth waking up for |
-| `src/cast/mod.rs` | 546 | Cast options, identity, shared state, lifecycle |
-| `src/cast/http.rs` | 336 | The control API a remote talks to (axum) |
-| `src/cast/gdm.rs` | 264 | UDP discovery, so servers and remotes can find us |
-| `src/cast/xml.rs` | 179 | The documents Plex controllers read, and the writer for them |
-| `src/config.rs` | 116 | The on-disk config file |
-| `src/settings.rs` | 114 | Player and display settings, and their layering |
-| `src/connect.rs` | 78 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 140 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
-| `src/serve.rs` | 44 | Headless startup and teardown |
+| `src/playback/session.rs` | 268 | The live session tying all of the above together |
+| `src/mpv.rs` | 346 | Spawning mpv and its JSON IPC socket |
+| `src/plex/client.rs` | 553 | HTTP to plex.tv and to the server |
+| `src/plex/models.rs` | 322 | Wire format structs |
+| `src/plex/de.rs` | 57 | Deserialisation helpers for Plex's loose typing |
+| `src/plex/auth.rs` | 90 | PIN login flow |
+| `src/plex/timeline.rs` | 104 | The progress-reporting request |
+| `src/plex/events.rs` | 130 | The server's change feed, and what is worth waking up for |
+| `src/cast/mod.rs` | 563 | Cast options, identity, shared state, lifecycle |
+| `src/cast/http.rs` | 335 | The control API a remote talks to (axum) |
+| `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
+| `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them |
+| `src/config.rs` | 115 | The on-disk config file |
+| `src/settings.rs` | 134 | Player and display settings, and their layering |
+| `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
+| `src/event.rs` | 285 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/serve.rs` | 49 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
 and `mpv`; `ui` and `serve` are front ends over `app` and nothing depends on them. The one
@@ -101,7 +104,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:872`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:888`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -210,7 +213,7 @@ process pointed at a server the app has forgotten.
  Enter ─► activate() ─► play() ─► Request::new() ─► playback::play() ─► Handle
           opens a folder            picks the best                     │
           or plays an item          Media/Part, builds    ┌────────────┘
-                                    Entry + Siblings      ▼
+                                    an Entry              ▼
                                                   session()  (own task)
                                                       │
                                         ┌─────────────┼──────────────┐
@@ -223,10 +226,22 @@ process pointed at a server the app has forgotten.
                                         └──► Msg::Playback ──► App
 ```
 
-`session` (`src/playback/session.rs:132`) launches mpv, then loads the whole season into **mpv's
+`session` (`src/playback/session.rs:132`) launches mpv, then loads what follows into **mpv's
 own playlist** so there is no restart between episodes. `Playlist` mirrors mpv's playlist
-so a `playlist-pos` can be mapped back to an item worth reporting. When you reach the
-finale it lazily appends the first episode of the next season.
+so a `playlist-pos` can be mapped back to an item worth reporting.
+
+What follows is not worked out here. `Playlist::fill` asks the server to build a play
+queue (`POST /playQueues`, `src/plex/client.rs`), which is the same queue any Plex client
+would get, so ordering, resume points and rolling from a finale into the next season are
+the server's answers rather than guesses assembled from the item in hand. Building it is
+a round trip and the file does not wait for it, so what is playing is announced first and
+the queue catches up a moment later on its own `Playback::Queued` message - re-announcing
+everything would walk the reported position back to zero.
+
+A queue is an identity as well as an order. `Queued` (`src/plex/timeline.rs`) carries the
+queue's id and version together with the item's slot in it, and the cast timeline reports
+all three alongside a `containerKey` of `/playQueues/{id}`. That is what lets a phone step
+through the same list the player is working through, rather than a list of one.
 
 `Handle` is what `App` keeps. It carries a command channel, a stop signal, and the task's
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
@@ -278,7 +293,7 @@ which is why `App::shutdown` drains `writes: JoinSet<()>` before the terminal is
 
 ### Casting
 
-`cast::start` (`src/cast/mod.rs:464`) binds two things:
+`cast::start` (`src/cast/mod.rs:475`) binds two things:
 
 - **TCP** — an axum app (`src/cast/http.rs`) serving the Plex control protocol:
   `/resources`, `/player/playback/playMedia`, `seekTo`, `setStreams`,
@@ -312,7 +327,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1210`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1226`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

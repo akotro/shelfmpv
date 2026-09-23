@@ -91,6 +91,7 @@ async fn what_the_player_is_doing_can_be_read_from_outside() {
         time_ms: 61_000,
         duration_ms: 2_700_000,
         paused: false,
+        queued: None,
     });
 
     let body = castable.get("/player/timeline/poll").await;

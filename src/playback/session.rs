@@ -138,10 +138,7 @@ async fn session(
     mut stop: oneshot::Receiver<()>,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(Report, Item)> {
-    let Request {
-        mut entry,
-        siblings,
-    } = request;
+    let Request { mut entry, queue } = request;
     with_tracks(&server, &mut entry).await;
     let (mut mpv, mut ipc) = Mpv::spawn(
         &settings,
@@ -156,16 +153,21 @@ async fn session(
     )
     .await?;
 
-    let _ = tx.send(Msg::Playback(entry.started())).await;
-
     let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
     let mut skipper = Skipper::new(entry.segments.clone(), skip);
-    let mut playlist = Playlist::new(entry, siblings);
+    let mut playlist = Playlist::new(entry, queue);
+    let _ = tx.send(Msg::Playback(playlist.started())).await;
+
     let mut selection = Selection::new(playlist.current());
     let mut sought = Sought::default();
     playlist.fill(&server, &mut ipc).await;
-    playlist.extend(&server, &mut ipc).await;
+
+    // Building the queue is a round trip and the file does not wait for it, so what is
+    // playing was announced before there was a queue to mention.
+    let _ = tx
+        .send(Msg::Playback(Playback::Queued(playlist.queued())))
+        .await;
     ipc.observe().await?;
 
     loop {
@@ -200,12 +202,11 @@ async fn session(
                 }))
                 .await;
 
-            playlist.extend(&server, &mut ipc).await;
             let current = playlist.current();
             reporter = Reporter::new(current.start_ms, current.duration_ms);
             skipper = Skipper::new(current.segments.clone(), skip);
             selection = Selection::new(current);
-            let _ = tx.send(Msg::Playback(current.started())).await;
+            let _ = tx.send(Msg::Playback(playlist.started())).await;
             continue;
         }
 

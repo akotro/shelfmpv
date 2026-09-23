@@ -16,6 +16,7 @@ pub(crate) fn stub_server(mock: &MockServer) -> Server {
         Http::new("plexmpv-test").expect("client"),
         mock.uri(),
         "token".into(),
+        Some("test-machine".into()),
     )
 }
 
@@ -41,6 +42,7 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
         kind: Kind::Video,
         part_id: Some("77".into()),
         segments: Vec::new(),
+        queue_item_id: None,
     }
 }
 
@@ -72,6 +74,7 @@ pub(crate) fn test_server() -> Server {
         Http::new("plexmpv-test").expect("client"),
         "http://server:32400".into(),
         "token".into(),
+        Some("test-machine".into()),
     )
 }
 

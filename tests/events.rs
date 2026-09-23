@@ -42,7 +42,12 @@ async fn streaming(body: String) -> (MockServer, mpsc::Receiver<Msg>) {
         .await;
 
     let http = Http::new(US).expect("client builds");
-    let server = Server::new(http, stub.uri(), "server-token".into());
+    let server = Server::new(
+        http,
+        stub.uri(),
+        "server-token".into(),
+        Some("test-machine".into()),
+    );
     let (tx, rx) = mpsc::channel(16);
     tokio::spawn(events::listen(server, tx));
     (stub, rx)
@@ -117,7 +122,12 @@ async fn a_stream_that_never_answers_is_not_fatal() {
         .await;
 
     let http = Http::new(US).expect("client builds");
-    let server = Server::new(http, stub.uri(), "server-token".into());
+    let server = Server::new(
+        http,
+        stub.uri(),
+        "server-token".into(),
+        Some("test-machine".into()),
+    );
     let (tx, mut rx) = mpsc::channel(16);
     let listening = tokio::spawn(events::listen(server, tx));
 

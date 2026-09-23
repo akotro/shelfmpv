@@ -23,6 +23,9 @@ const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// rediscovering costs about a second, so waiting longer than that to find out is worse
 /// than just asking plex.tv again.
 const CACHED_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How much of a play queue to ask for. Creating one answers with a window onto it rather
+/// than all of it, and nothing we queue is remotely near this long.
+const QUEUE_WINDOW: i64 = 500;
 
 /// Shared HTTP client carrying the Plex identity headers on every request.
 #[derive(Debug, Clone)]
@@ -113,13 +116,23 @@ impl Http {
 
     /// Try each connection in preference order and keep the first that answers.
     /// Is a remembered address still answering for this token?
-    pub async fn reachable(&self, base: &str, token: &str) -> bool {
-        self.get(&format!("{base}/identity"))
+    /// What the server says it is, or `None` if it did not answer. This doubles as the
+    /// reachability check because `/identity` is the cheapest thing a server will answer,
+    /// and reading the body rather than discarding it is what tells us the machine
+    /// identifier a play queue has to be addressed to.
+    pub async fn identify(&self, base: &str, token: &str) -> Option<MediaContainer> {
+        let response = self
+            .get(&format!("{base}/identity"))
             .header("X-Plex-Token", token)
             .timeout(CACHED_TIMEOUT)
             .send()
             .await
-            .is_ok_and(|response| response.status().is_success())
+            .ok()?;
+        // A body we cannot read is still an answer; see `identity`.
+        if !response.status().is_success() {
+            return None;
+        }
+        identity(&response.text().await.ok()?)
     }
 
     pub async fn connect(&self, resource: &Resource) -> Result<Server> {
@@ -162,7 +175,12 @@ impl Http {
                     .await;
 
                 match probe {
-                    Ok(response) if response.status().is_success() => Ok(base),
+                    Ok(response) if response.status().is_success() => {
+                        let machine = response.text().await.ok().and_then(|body| {
+                            identity(&body).and_then(|container| container.machine_identifier)
+                        });
+                        Ok((base, machine))
+                    }
                     Ok(response) => Err(anyhow!("{base} returned HTTP {}", response.status())),
                     Err(e) => Err(anyhow!("{base}: {e}")),
                 }
@@ -173,12 +191,12 @@ impl Http {
         for index in 0..probes.len() {
             let settled = (&mut probes[index]).await;
             match settled {
-                Ok(Ok(base)) => {
+                Ok(Ok((base, machine))) => {
                     for outstanding in &probes[index + 1..] {
                         outstanding.abort();
                     }
                     tracing::debug!(uri = %base, "connected");
-                    return Ok(Server::new(self.clone(), base, token));
+                    return Ok(Server::new(self.clone(), base, token, machine));
                 }
                 Ok(Err(e)) => last_error = Some(e),
                 Err(e) => last_error = Some(anyhow!("probe did not run: {e}")),
@@ -232,12 +250,66 @@ impl Connection {
     }
 }
 
+/// Read a `MediaContainer` out of whatever the request answers with.
+async fn read(request: RequestBuilder, verb: &str, path: &str) -> Result<MediaContainer> {
+    let body = request
+        .send()
+        .await
+        .with_context(|| format!("{verb} {path}"))?
+        .error_for_status()?
+        .text()
+        .await?;
+
+    let envelope: Envelope = serde_json::from_str(&body)
+        .with_context(|| format!("parsing MediaContainer from {path}"))?;
+    Ok(envelope.media_container)
+}
+
+/// Percent-encode a query parameter value. The play queue URI is itself a URL, so it has
+/// to survive being carried inside one.
+fn encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// What kind of thing a play queue holds. Plex wants this stated up front rather than
+/// inferring it from the item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    Audio,
+    Video,
+}
+
+impl Queue {
+    fn as_str(self) -> &'static str {
+        match self {
+            Queue::Audio => "audio",
+            Queue::Video => "video",
+        }
+    }
+}
+
+/// `/identity` answers with the usual envelope. A body that cannot be read still came
+/// from a server that answered, so this keeps the failure to "nothing to say" rather than
+/// letting it mean "not there".
+fn identity(body: &str) -> Option<MediaContainer> {
+    match serde_json::from_str::<Envelope>(body) {
+        Ok(envelope) => Some(envelope.media_container),
+        Err(e) => {
+            tracing::debug!("a server answered /identity with something unreadable: {e}");
+            Some(MediaContainer::default())
+        }
+    }
+}
+
 /// A reachable Plex Media Server, bound to the token that server accepts.
 #[derive(Debug, Clone)]
 pub struct Server {
     http: Http,
     pub base: String,
     token: String,
+    /// What the server calls itself, learned from `/identity` while connecting. Only
+    /// play queues need it, and only they suffer when it is missing.
+    machine_id: Option<String>,
 }
 
 /// Slice of a paginated container, sent via `X-Plex-Container-*` request headers.
@@ -248,8 +320,13 @@ pub struct Page {
 }
 
 impl Server {
-    pub fn new(http: Http, base: String, token: String) -> Self {
-        Self { http, base, token }
+    pub fn new(http: Http, base: String, token: String, machine_id: Option<String>) -> Self {
+        Self {
+            http,
+            base,
+            token,
+            machine_id,
+        }
     }
 
     pub fn http(&self) -> &Http {
@@ -274,17 +351,13 @@ impl Server {
                 .header("X-Plex-Container-Size", page.size);
         }
 
-        let body = request
-            .send()
-            .await
-            .with_context(|| format!("GET {path}"))?
-            .error_for_status()?
-            .text()
-            .await?;
+        read(request, "GET", path).await
+    }
 
-        let envelope: Envelope = serde_json::from_str(&body)
-            .with_context(|| format!("parsing MediaContainer from {path}"))?;
-        Ok(envelope.media_container)
+    /// The same as `container`, for the endpoints that are not a GET.
+    async fn send(&self, method: Method, path: &str) -> Result<MediaContainer> {
+        let verb = method.to_string();
+        read(self.request(method, path), &verb, path).await
     }
 
     pub async fn raw(&self, path: &str) -> Result<serde_json::Value> {
@@ -327,6 +400,46 @@ impl Server {
     pub async fn letters(&self, section: &str) -> Result<MediaContainer> {
         self.container(&format!("/library/sections/{section}/firstCharacter"), None)
             .await
+    }
+
+    /// Hand the server an item and let it work out what follows: the rest of the season,
+    /// then the next one, or the rest of the album. `continuous` is what turns a single
+    /// episode into a queue that runs on past the finale.
+    ///
+    /// Three different mistakes here are answered with `200` and an empty queue rather
+    /// than an error - a missing machine identifier, a wrong one, and a bare
+    /// `/library/metadata/...` in place of the `server://` URI - so an empty result is
+    /// treated as the failure it is.
+    pub async fn create_queue(&self, kind: Queue, rating_key: &str) -> Result<MediaContainer> {
+        let machine = self
+            .machine_id
+            .as_deref()
+            .context("this server never said what it is called, so it cannot be queued from")?;
+
+        let uri =
+            format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{rating_key}");
+        let path = format!(
+            "/playQueues?type={}&continuous=1&includeMarkers=1&uri={}",
+            kind.as_str(),
+            encode(&uri),
+        );
+
+        let container = self.send(Method::POST, &path).await?;
+        if container.metadata.is_empty() {
+            bail!("the server built an empty play queue for {rating_key}");
+        }
+        Ok(container)
+    }
+
+    /// Read a queue back in full. Creating one only answers with a window onto it - 21 of
+    /// 24 episodes, in the case that prompted this - and `window` is the only lever that
+    /// widens it. The container headers that page every other endpoint are ignored here.
+    pub async fn play_queue(&self, id: i64) -> Result<MediaContainer> {
+        self.send(
+            Method::GET,
+            &format!("/playQueues/{id}?window={QUEUE_WINDOW}&includeMarkers=1"),
+        )
+        .await
     }
 
     /// The shelves the web UI shows on a library's landing page. Each hub arrives with
@@ -492,6 +605,7 @@ mod tests {
             http,
             "https://example.plex.direct:32400".into(),
             "SECRET".into(),
+            Some("test-machine".into()),
         );
 
         assert_eq!(

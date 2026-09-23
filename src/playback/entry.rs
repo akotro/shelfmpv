@@ -7,8 +7,8 @@ use crate::plex::models::Metadata;
 
 use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
-use crate::plex::timeline::Item;
-use crate::plex::Server;
+use crate::plex::timeline::{Item, Queued};
+use crate::plex::{Queue, Server};
 
 /// What is being played. Music is not video with a different icon: an album is meant to
 /// be heard end to end, so it is handed to mpv whole and decoded across track boundaries.
@@ -49,6 +49,9 @@ pub struct Entry {
     pub part_id: Option<String>,
     /// Only ever filled from a full metadata fetch; listings carry no markers.
     pub segments: Vec<Segment>,
+    /// Which slot of the play queue this is, when it came from one. A queue can hold the
+    /// same item twice, so this and not the rating key is what names a position.
+    pub queue_item_id: Option<i64>,
 }
 
 impl Entry {
@@ -78,17 +81,19 @@ impl Entry {
             kind: Kind::of(item),
             part_id: item.best_part().and_then(|part| part.id.clone()),
             segments: Skipper::segments_of(item),
+            queue_item_id: item.play_queue_item_id,
         })
     }
 
     /// How this entry announces itself to the rest of the program.
-    pub fn started(&self) -> Playback {
+    pub fn started(&self, queued: Option<Queued>) -> Playback {
         Playback::Started {
             title: self.title.clone(),
             rating_key: self.item.rating_key.clone(),
             key: self.item.key.clone(),
             kind: self.kind,
             duration_ms: self.duration_ms,
+            queued,
         }
     }
 
@@ -97,42 +102,21 @@ impl Entry {
     }
 }
 
-/// The container to build a playlist from: the season around an episode, or the album
-/// around a track. It goes into mpv's playlist whole, so `<` / `>` step within it
-/// without restarting the player, and so music can be decoded across the boundaries.
-///
-/// `show` and `index` only apply to a season, and only so a finale can roll into the
-/// next one; an album has nothing to roll into.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Siblings {
-    pub rating_key: String,
-    pub show: Option<String>,
-    pub index: Option<i64>,
-}
-
-impl Siblings {
-    /// An episode queues its season and a track queues its album; a film has nothing to
-    /// step to.
-    fn of(item: &Metadata) -> Option<Self> {
-        match item.kind.as_deref() {
-            Some("episode") => Some(Siblings {
-                rating_key: item.parent_rating_key.clone()?,
-                show: item.grandparent_rating_key.clone(),
-                index: item.parent_index,
-            }),
-            Some("track") => Some(Siblings {
-                rating_key: item.parent_rating_key.clone()?,
-                show: None,
-                index: None,
-            }),
-            _ => None,
-        }
+/// An episode queues the rest of its show and a track the rest of its album; a film has
+/// nothing to step on to. The server works out what actually follows, so the only thing
+/// it needs told is which kind of queue to build.
+fn queue_of(item: &Metadata) -> Option<Queue> {
+    match item.kind.as_deref() {
+        Some("episode") => Some(Queue::Video),
+        Some("track") => Some(Queue::Audio),
+        _ => None,
     }
 }
 
 pub struct Request {
     pub entry: Entry,
-    pub siblings: Option<Siblings>,
+    /// What to queue up behind this item, if anything follows it at all.
+    pub queue: Option<Queue>,
 }
 
 impl Request {
@@ -140,7 +124,7 @@ impl Request {
     pub fn new(server: &Server, item: &Metadata) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item)?,
-            siblings: Siblings::of(item),
+            queue: queue_of(item),
         })
     }
 
@@ -201,39 +185,32 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_queues_its_season_and_remembers_which_show_it_came_from() {
-        let siblings = Siblings::of(&of_kind("episode")).expect("an episode has siblings");
-        assert_eq!(siblings.rating_key, "500");
-        assert_eq!(siblings.show.as_deref(), Some("10135"));
-        assert_eq!(siblings.index, Some(2));
-    }
-
-    /// An album is the end of the line: there is no next album to roll into.
-    #[test]
-    fn a_track_queues_its_album_and_nothing_beyond_it() {
-        let siblings = Siblings::of(&of_kind("track")).expect("a track has siblings");
-        assert_eq!(siblings.rating_key, "500");
-        assert_eq!(siblings.show, None);
-        assert_eq!(siblings.index, None);
+    fn an_episode_queues_video_and_a_track_queues_audio() {
+        assert_eq!(queue_of(&of_kind("episode")), Some(Queue::Video));
+        assert_eq!(queue_of(&of_kind("track")), Some(Queue::Audio));
     }
 
     #[test]
     fn a_film_has_nothing_to_step_on_to() {
-        assert!(Siblings::of(&of_kind("movie")).is_none());
+        assert_eq!(queue_of(&of_kind("movie")), None);
     }
 
+    /// Finding the season was once our job, so an item whose listing happened to carry no
+    /// parent key was played on its own. The server is asked directly now and works out
+    /// what follows from the item itself, so a gap in our copy of the listing costs
+    /// nothing.
     #[test]
-    fn something_with_no_parent_is_played_on_its_own() {
+    fn a_missing_parent_no_longer_costs_an_item_its_queue() {
         let mut orphan = of_kind("track");
         orphan.parent_rating_key = None;
-        assert!(Siblings::of(&orphan).is_none());
+        assert_eq!(queue_of(&orphan), Some(Queue::Audio));
     }
 
     #[test]
     fn picking_a_track_asks_for_music_playback_of_the_whole_album() {
         let request = Request::new(&test_server(), &of_kind("track")).expect("playable");
         assert_eq!(request.entry.kind, Kind::Music);
-        assert_eq!(request.siblings.expect("the album").rating_key, "500");
+        assert_eq!(request.queue, Some(Queue::Audio));
     }
 
     #[test]
@@ -266,35 +243,16 @@ mod tests {
     }
 
     #[test]
-    fn only_an_episode_brings_its_season_along_as_a_playlist() {
+    fn only_an_episode_brings_the_rest_of_the_show_along() {
         let film = Request::new(&test_server(), &playable()).expect("playable");
-        assert_eq!(film.siblings, None, "a film has nothing to step to");
+        assert_eq!(film.queue, None, "a film has nothing to step to");
 
         let mut episode = playable();
         episode.kind = Some("episode".into());
         episode.parent_rating_key = Some("300".into());
-        episode.grandparent_rating_key = Some("10135".into());
-        episode.parent_index = Some(2);
 
         let request = Request::new(&test_server(), &episode).expect("playable");
-        assert_eq!(
-            request.siblings,
-            Some(Siblings {
-                rating_key: "300".into(),
-                show: Some("10135".into()),
-                index: Some(2),
-            })
-        );
-    }
-
-    #[test]
-    fn an_episode_with_no_season_still_plays_on_its_own() {
-        let mut episode = playable();
-        episode.kind = Some("episode".into());
-        episode.parent_rating_key = None;
-
-        let request = Request::new(&test_server(), &episode).expect("playable");
-        assert_eq!(request.siblings, None);
+        assert_eq!(request.queue, Some(Queue::Video));
     }
 
     #[test]

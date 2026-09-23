@@ -22,6 +22,27 @@ pub struct MediaContainer {
     pub title1: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub title2: Option<String>,
+    /// The server's own identity, from `/identity`. Play queues are built from a URI
+    /// naming the server, and the wrong name there is not an error, only an empty queue.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub machine_identifier: Option<String>,
+
+    /// Plex writes these with a capital `ID`, which is not what `camelCase` produces
+    /// from the field name. Named outright, because getting it wrong is not an error -
+    /// the field simply never arrives.
+    #[serde(default, rename = "playQueueID", deserialize_with = "de::opt_i64")]
+    pub play_queue_id: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub play_queue_version: Option<i64>,
+    /// How long the queue really is. The reply to creating one is only a window onto it.
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub play_queue_total_count: Option<i64>,
+    #[serde(
+        default,
+        rename = "playQueueSelectedItemID",
+        deserialize_with = "de::opt_i64"
+    )]
+    pub play_queue_selected_item_id: Option<i64>,
 
     #[serde(default, rename = "Directory")]
     pub directory: Vec<Directory>,
@@ -98,6 +119,10 @@ pub struct Hub {
 pub struct Metadata {
     #[serde(default, deserialize_with = "de::opt_string")]
     pub rating_key: Option<String>,
+    /// A queue can hold the same item twice, so position is identified by this rather
+    /// than by `rating_key`. Only present on items that came from a play queue.
+    #[serde(default, rename = "playQueueItemID", deserialize_with = "de::opt_i64")]
+    pub play_queue_item_id: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub key: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]

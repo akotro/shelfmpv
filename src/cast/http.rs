@@ -580,6 +580,7 @@ mod tests {
             key: "/library/metadata/20472".into(),
             time_ms: 61_000,
             duration_ms: 2_700_000,
+            queued: None,
             paused: false,
         });
 
@@ -607,6 +608,7 @@ mod tests {
             key: "/library/metadata/31000".into(),
             time_ms: 0,
             duration_ms: 240_000,
+            queued: None,
             paused: false,
         });
 

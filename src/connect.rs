@@ -25,8 +25,13 @@ impl Reached {
 
 pub async fn reach(http: &Http, cfg: &Config) -> Result<Reached> {
     if let Some((base, token)) = cfg.connection() {
-        if http.reachable(base, token).await {
-            let server = Server::new(http.clone(), base.to_string(), token.to_string());
+        if let Some(identity) = http.identify(base, token).await {
+            let server = Server::new(
+                http.clone(),
+                base.to_string(),
+                token.to_string(),
+                identity.machine_identifier,
+            );
             return Ok(Reached::Cache(server));
         }
         tracing::debug!(uri = %base, "remembered address did not answer, asking plex.tv");

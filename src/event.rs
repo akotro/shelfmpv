@@ -7,6 +7,7 @@ use crate::cast;
 use crate::playback::Kind;
 use crate::plex::client::Resource;
 use crate::plex::models::MediaContainer;
+use crate::plex::timeline::Queued;
 use crate::plex::Server;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -38,7 +39,12 @@ pub enum Playback {
         key: String,
         kind: Kind,
         duration_ms: i64,
+        /// Where this sits in the server's play queue, when it was reached through one.
+        queued: Option<Queued>,
     },
+    /// The play queue, which arrives a moment after playback starts because building one
+    /// is a round trip. Nothing about what is playing changes; only what follows it.
+    Queued(Option<Queued>),
     Progress {
         position_ms: i64,
         duration_ms: i64,

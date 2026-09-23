@@ -7,4 +7,4 @@ pub mod events;
 pub mod models;
 pub mod timeline;
 
-pub use client::{Http, Page, Server};
+pub use client::{Http, Page, Queue, Server};

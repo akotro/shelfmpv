@@ -143,7 +143,18 @@ fn line(target: &Target, kind: &'static str, now: Option<&Snapshot>, volume: i64
         .attr("time", now.time_ms)
         .attr("ratingKey", &now.rating_key)
         .attr("key", &now.key)
-        .attr("containerKey", &now.key)
+        // A controller stepping through a queue wants the queue to step through, not the
+        // one item. Without a queue the item is the only container there is.
+        .attr(
+            "containerKey",
+            match &now.queued {
+                Some(q) => format!("/playQueues/{}", q.queue_id),
+                None => now.key.clone(),
+            },
+        )
+        .maybe("playQueueID", now.queued.map(|q| q.queue_id))
+        .maybe("playQueueVersion", now.queued.map(|q| q.version))
+        .maybe("playQueueItemID", now.queued.map(|q| q.item_id))
         .maybe("duration", seekable.then_some(now.duration_ms))
         .maybe(
             "seekRange",
@@ -234,6 +245,7 @@ mod tests {
 #[cfg(test)]
 mod document {
     use super::*;
+    use crate::plex::timeline::Queued;
 
     fn target() -> Target {
         Target::new("server-1", "https://pms.example.com:32400")
@@ -247,6 +259,7 @@ mod document {
             time_ms: 61_000,
             duration_ms: 2_700_000,
             paused: false,
+            queued: None,
         }
     }
 
@@ -282,6 +295,42 @@ mod document {
         assert!(video.contains("time=\"61000\""), "{video}");
         assert!(video.contains("duration=\"2700000\""), "{video}");
         assert!(video.contains("seekRange=\"0-2700000\""), "{video}");
+    }
+
+    /// A controller stepping through what is playing steps through the server's queue,
+    /// so the timeline has to name the queue rather than the one item in front of it.
+    #[test]
+    fn a_queued_item_points_the_controller_at_the_queue_and_not_at_itself() {
+        let mut snapshot = now(Kind::Video);
+        snapshot.queued = Some(Queued {
+            queue_id: 1684,
+            version: 1,
+            item_id: 22277,
+        });
+
+        let video = one(&timeline(&target(), Some(&snapshot), 100, None), "video");
+        assert!(
+            video.contains("containerKey=\"/playQueues/1684\""),
+            "{video}"
+        );
+        assert!(video.contains("playQueueID=\"1684\""), "{video}");
+        assert!(video.contains("playQueueVersion=\"1\""), "{video}");
+        assert!(video.contains("playQueueItemID=\"22277\""), "{video}");
+    }
+
+    /// Without a queue the item is the only container there is, and a controller given
+    /// an empty or missing one has nowhere to step.
+    #[test]
+    fn an_item_played_on_its_own_is_its_own_container() {
+        let video = one(
+            &timeline(&target(), Some(&now(Kind::Video)), 100, None),
+            "video",
+        );
+        assert!(
+            video.contains("containerKey=\"/library/metadata/20472\""),
+            "{video}"
+        );
+        assert!(!video.contains("playQueueID"), "{video}");
     }
 
     #[test]

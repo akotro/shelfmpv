@@ -32,6 +32,16 @@ pub struct Report {
     pub duration_ms: i64,
 }
 
+/// Where an item sits in the server's play queue. Controllers are told this so the
+/// "up next" list they show is the one the player is actually working through, rather
+/// than a guess assembled from the item alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queued {
+    pub queue_id: i64,
+    pub version: i64,
+    pub item_id: i64,
+}
+
 /// What is being watched. `session_id` is fresh per playback so the server can tell
 /// two plays of the same item apart.
 #[derive(Debug, Clone, PartialEq, Eq)]

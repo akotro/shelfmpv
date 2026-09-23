@@ -11,7 +11,7 @@ use crate::event::{Letter, Load, Msg, Narrowing, Playback, Refine, Sorting, Sour
 use crate::playback::{self, Kind};
 use crate::plex::events;
 use crate::plex::models::{MediaContainer, Metadata};
-use crate::plex::timeline;
+use crate::plex::timeline::{self, Queued};
 use crate::plex::{Http, Page, Server};
 use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
@@ -33,6 +33,8 @@ pub struct Playing {
     pub position_ms: i64,
     pub duration_ms: i64,
     pub paused: bool,
+    /// Where this sits in the server's play queue, for controllers that show one.
+    pub queued: Option<Queued>,
 }
 
 pub struct App {
@@ -189,6 +191,7 @@ impl App {
                 key,
                 kind,
                 duration_ms,
+                queued,
             } => {
                 self.status = None;
                 if let Some(cast) = self.cast.as_ref() {
@@ -199,6 +202,7 @@ impl App {
                         time_ms: 0,
                         duration_ms,
                         paused: false,
+                        queued,
                     });
                 }
                 self.playing = Some(Playing {
@@ -209,7 +213,16 @@ impl App {
                     position_ms: 0,
                     duration_ms,
                     paused: false,
+                    queued,
                 });
+            }
+            Playback::Queued(queued) => {
+                if let Some(playing) = self.playing.as_mut() {
+                    playing.queued = queued;
+                }
+                if let Some(cast) = self.cast.as_ref() {
+                    cast.queued(queued);
+                }
             }
             Playback::Progress {
                 position_ms,
@@ -1253,6 +1266,7 @@ mod tests {
             Http::new("test-client").expect("client builds"),
             "http://server:32400".into(),
             "token".into(),
+            Some("test-machine".into()),
         );
         (App::new(server, tx), rx)
     }
@@ -1297,6 +1311,7 @@ mod tests {
             key: "/library/metadata/1".into(),
             kind: Kind::Video,
             duration_ms: 0,
+            queued: None,
         })
     }
 
@@ -1577,6 +1592,35 @@ mod tests {
         assert!(video.contains("state=\"paused\""), "{video}");
         assert!(video.contains("time=\"61000\""), "{video}");
         assert!(video.contains("ratingKey=\"1\""), "{video}");
+    }
+
+    /// Building a queue is a round trip, so it lands after playback was announced and
+    /// has already moved on. Applying it must add the queue and nothing else - re-sending
+    /// the whole of what is playing would walk the position back to the start.
+    #[test]
+    fn the_queue_catches_up_without_rewinding_what_is_playing() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        app.handle(started("Kassa"));
+        app.handle(Msg::Playback(Playback::Progress {
+            position_ms: 61_000,
+            duration_ms: 9_660_000,
+            paused: false,
+        }));
+
+        app.handle(Msg::Playback(Playback::Queued(Some(Queued {
+            queue_id: 1684,
+            version: 1,
+            item_id: 22_277,
+        }))));
+
+        let playing = app.playing.as_ref().expect("still playing");
+        assert_eq!(playing.position_ms, 61_000);
+        assert_eq!(playing.queued.map(|queued| queued.item_id), Some(22_277));
+
+        let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
+        assert!(video.contains("playQueueID=\"1684\""), "{video}");
+        assert!(video.contains("time=\"61000\""), "{video}");
     }
 
     #[tokio::test]
@@ -2552,6 +2596,7 @@ mod tests {
                 Http::new("test-client").expect("client builds"),
                 base.into(),
                 "token".into(),
+                Some("test-machine".into()),
             )),
             id: id.into(),
             name: name.into(),

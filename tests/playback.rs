@@ -331,6 +331,7 @@ fn test_server(base: String) -> Server {
         Http::new("test-client").expect("client builds"),
         base,
         "SERVER_TOKEN".into(),
+        Some("test-machine".into()),
     )
 }
 

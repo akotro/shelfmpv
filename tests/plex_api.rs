@@ -589,9 +589,15 @@ async fn a_remembered_address_that_still_answers_needs_no_trip_to_plex_tv() {
         .mount(&stub)
         .await;
 
-    assert!(
-        http(&stub).reachable(&stub.uri(), "SERVER_TOKEN").await,
-        "the shortcut should be taken"
+    let identity = http(&stub)
+        .identify(&stub.uri(), "SERVER_TOKEN")
+        .await
+        .expect("the shortcut should be taken");
+
+    assert_eq!(
+        identity.machine_identifier.as_deref(),
+        Some("server-id"),
+        "the probe already asks who the server is, so the answer should be kept"
     );
 }
 
@@ -605,7 +611,10 @@ async fn a_remembered_address_that_rejects_the_token_is_not_reused() {
         .await;
 
     assert!(
-        !http(&stub).reachable(&stub.uri(), "STALE_TOKEN").await,
+        http(&stub)
+            .identify(&stub.uri(), "STALE_TOKEN")
+            .await
+            .is_none(),
         "a rejected token has to fall back to discovery"
     );
 }
@@ -614,10 +623,11 @@ async fn a_remembered_address_that_rejects_the_token_is_not_reused() {
 async fn a_remembered_address_that_has_gone_away_is_not_reused() {
     // Nothing is listening on this port, so the probe fails rather than hanging.
     assert!(
-        !Http::new("test-client")
+        Http::new("test-client")
             .expect("client builds")
-            .reachable("http://127.0.0.1:1", "SERVER_TOKEN")
-            .await,
+            .identify("http://127.0.0.1:1", "SERVER_TOKEN")
+            .await
+            .is_none(),
         "an address that no longer answers has to fall back to discovery"
     );
 }

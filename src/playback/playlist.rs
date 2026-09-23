@@ -1,31 +1,58 @@
-//! What comes next: the queue mpv is given and how it is kept topped up.
+//! What comes next: the play queue the server built, mirrored into mpv's own.
 
-use std::collections::HashMap;
-
+use crate::event::Playback;
 use crate::mpv::Ipc;
-use crate::plex::models::Metadata;
+use crate::plex::models::{MediaContainer, Metadata};
+use crate::plex::timeline::Queued;
 
-use super::{gone, Entry, Siblings};
-use crate::plex::Server;
+use super::{gone, Entry};
+use crate::plex::{Queue, Server};
+
+/// Names the queue itself, as opposed to a position in it. Both halves are needed
+/// together or not at all, so they travel as one.
+#[derive(Debug, Clone, Copy)]
+struct Built {
+    id: i64,
+    version: i64,
+}
 
 /// The files handed to mpv, and which one is playing. Kept in step with mpv's own
 /// playlist so a position from `playlist-pos` names an item we can report progress for.
 pub(super) struct Playlist {
     entries: Vec<Entry>,
     pos: usize,
-    siblings: Option<Siblings>,
-    /// The next season is fetched at most once, when the finale is reached.
-    extended: bool,
+    /// What kind of queue to ask the server for, or `None` for something nothing
+    /// follows.
+    queue: Option<Queue>,
+    /// Which queue the server built, once it has built one.
+    built: Option<Built>,
 }
 
 impl Playlist {
-    pub(super) fn new(entry: Entry, siblings: Option<Siblings>) -> Self {
+    pub(super) fn new(entry: Entry, queue: Option<Queue>) -> Self {
         Self {
             entries: vec![entry],
             pos: 0,
-            siblings,
-            extended: false,
+            queue,
+            built: None,
         }
+    }
+
+    /// How the entry now playing announces itself, including where it sits in the
+    /// server's queue once that is known.
+    pub(super) fn started(&self) -> Playback {
+        self.entries[self.pos].started(self.queued())
+    }
+
+    /// The playing entry's place in the queue. `None` until the queue has been built,
+    /// and for anything that was never played out of one.
+    pub(super) fn queued(&self) -> Option<Queued> {
+        let built = self.built?;
+        Some(Queued {
+            queue_id: built.id,
+            version: built.version,
+            item_id: self.entries[self.pos].queue_item_id?,
+        })
     }
 
     pub(super) fn current(&self) -> &Entry {
@@ -46,27 +73,36 @@ impl Playlist {
         Some(previous)
     }
 
-    /// Load the rest of the season around the chosen episode. Anything that cannot be
+    /// Ask the server what follows the chosen item and hand mpv the lot. Working out
+    /// where a season ends and the next one begins is the server's job rather than ours,
+    /// so this is one question instead of a walk up the show. Anything that cannot be
     /// played is skipped, and a failure here costs the playlist, not the playback.
     pub(super) async fn fill(&mut self, server: &Server, ipc: &mut Ipc) {
-        let Some(container) = self.siblings.clone() else {
+        let Some(kind) = self.queue else {
             return;
         };
-        let siblings = match server.children(&container.rating_key).await {
-            Ok(siblings) => siblings,
-            Err(e) => {
-                tracing::warn!("could not load the season for the playlist: {e:#}");
-                return;
-            }
-        };
-
-        let detailed = detailed(server, &siblings.metadata).await;
-        let season = detailed.as_deref().unwrap_or(&siblings.metadata);
-
         let playing = self.entries[0].item.rating_key.clone();
-        let Some((before, after)) = arrange(server, season, &playing) else {
+
+        let Some(queue) = build(server, kind, &playing).await else {
             return;
         };
+        let Some((before, after)) = arrange(server, &queue.metadata, &playing) else {
+            return;
+        };
+
+        // Claimed only once the queue is known to describe what is playing, so a queue
+        // built around the wrong item is never reported as this one's.
+        self.built = queue.play_queue_id.map(|id| Built {
+            id,
+            // Every queue observed so far starts at one, and a queue with no version is
+            // still a queue worth naming.
+            version: queue.play_queue_version.unwrap_or(1),
+        });
+        self.entries[0].queue_item_id = queue
+            .metadata
+            .iter()
+            .find(|item| item.rating_key.as_deref() == Some(playing.as_str()))
+            .and_then(|item| item.play_queue_item_id);
 
         for (index, entry) in before.iter().enumerate() {
             if !self.send(ipc, entry, Some(index)).await {
@@ -82,30 +118,6 @@ impl Playlist {
         self.pos = before.len();
         let playing = std::mem::take(&mut self.entries);
         self.entries = before.into_iter().chain(playing).chain(after).collect();
-    }
-
-    /// Once the finale is reached, pull in the first episode of the next season so `>`
-    /// carries on instead of stopping.
-    pub(super) async fn extend(&mut self, server: &Server, ipc: &mut Ipc) {
-        if self.extended || self.pos + 1 < self.entries.len() {
-            return;
-        }
-        self.extended = true;
-
-        let Some(container) = self.siblings.clone() else {
-            return;
-        };
-        let (Some(show), Some(index)) = (container.show, container.index) else {
-            return;
-        };
-        let Some(entry) = next_season_opener(server, &show, index).await else {
-            return;
-        };
-
-        if !self.send(ipc, &entry, None).await {
-            return;
-        }
-        self.entries.push(entry);
     }
 
     /// `false` once the player has stopped listening, which means there is no point
@@ -165,58 +177,49 @@ fn arrange(
     found.then_some((before, after))
 }
 
-/// Listings carry no `Stream` elements, so the tracks Plex remembers only arrive with a
-/// full metadata fetch. `None` leaves the caller with the listing it already had.
-async fn detailed(server: &Server, items: &[Metadata]) -> Option<Vec<Metadata>> {
-    let keys: Vec<&str> = items
-        .iter()
-        .filter_map(|i| i.rating_key.as_deref())
-        .collect();
-    if keys.len() != items.len() {
-        return None;
+/// The whole queue the server builds around an item. Creating one only answers with a
+/// window onto it - 21 of the 24 episodes, on the show this was written against - and
+/// `window` is the only thing that widens it; the container headers that page every other
+/// endpoint are ignored here.
+///
+/// Unlike a listing, a queue arrives with its `Stream` and `Marker` elements already on
+/// it, so there is nothing further to fetch for the tracks or the intro markers.
+async fn build(server: &Server, kind: Queue, rating_key: &str) -> Option<MediaContainer> {
+    let created = match server.create_queue(kind, rating_key).await {
+        Ok(created) => created,
+        Err(e) => {
+            tracing::warn!("could not build a play queue: {e:#}");
+            return None;
+        }
+    };
+
+    let whole = created.play_queue_total_count.unwrap_or_default() <= created.metadata.len() as i64;
+    let Some(id) = created.play_queue_id.filter(|_| !whole) else {
+        return Some(created);
+    };
+
+    match server.play_queue(id).await {
+        Ok(rest) => Some(rest),
+        Err(e) => {
+            // The window we already have is a shorter playlist, not a broken one.
+            tracing::warn!("could not read the whole play queue: {e:#}");
+            Some(created)
+        }
     }
-    let container = match server.metadata_many(&keys).await {
-        Ok(container) => container,
-        Err(e) => {
-            tracing::warn!("could not load the stream details for the playlist: {e:#}");
-            return None;
-        }
-    };
-
-    let mut by_key: HashMap<String, Metadata> = container
-        .metadata
-        .into_iter()
-        .filter_map(|item| Some((item.rating_key.clone()?, item)))
-        .collect();
-    keys.iter().map(|key| by_key.remove(*key)).collect()
-}
-
-async fn next_season_opener(server: &Server, show: &str, index: i64) -> Option<Entry> {
-    let seasons = match server.children(show).await {
-        Ok(seasons) => seasons,
-        Err(e) => {
-            tracing::warn!("could not look up the next season: {e:#}");
-            return None;
-        }
-    };
-    let next = seasons
-        .metadata
-        .iter()
-        .find(|season| season.index == Some(index + 1))?;
-    let episodes = server.children(next.rating_key.as_deref()?).await.ok()?;
-    Entry::from_metadata(server, episodes.metadata.first()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::playback::{fixtures::*, Kind};
 
+    use crate::plex::timeline::Queued;
     use crate::plex::Http;
+    use std::time::Duration;
 
     #[test]
     fn an_album_is_split_around_the_track_already_playing_just_as_a_season_is() {
@@ -295,47 +298,202 @@ mod tests {
         assert_eq!(playlist.current().item.rating_key, "101");
     }
 
-    #[tokio::test]
-    async fn the_finale_rolls_into_the_first_episode_of_the_next_season() {
-        let plex = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/library/metadata/10135/children"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "MediaContainer": { "Metadata": [
-                    { "ratingKey": "300", "type": "season", "index": 1 },
-                    { "ratingKey": "301", "type": "season", "index": 2 },
-                ]}
-            })))
-            .mount(&plex)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/library/metadata/301/children"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "MediaContainer": { "Metadata": [{
-                    "ratingKey": "401",
-                    "type": "episode",
-                    "title": "Episode 1",
-                    "index": 1,
-                    "Media": [{ "Part": [{ "key": "/library/parts/401/file.mkv" }] }],
-                }]}
-            })))
-            .mount(&plex)
-            .await;
+    /// A queue arrives already carrying the parts and streams a listing leaves out, so
+    /// this is the shape the rest of the playlist is built from.
+    fn queued_json(key: &str, index: i64) -> serde_json::Value {
+        json!({
+            "ratingKey": key,
+            "type": "episode",
+            "title": format!("Episode {index}"),
+            "index": index,
+            "playQueueItemID": 22_000 + index,
+            "Media": [{ "Part": [{ "key": format!("/library/parts/{key}/file.mkv") }] }],
+        })
+    }
 
-        let server = Server::new(
+    fn against(plex: &MockServer) -> Server {
+        Server::new(
             Http::new("plexmpv-test").expect("client"),
             plex.uri(),
             "token".into(),
-        );
+            Some("test-machine".into()),
+        )
+    }
 
-        let opener = next_season_opener(&server, "10135", 1)
+    /// The queue is addressed by a URI naming the server, and naming it wrongly is
+    /// answered with an empty queue rather than an error, so the address is worth
+    /// pinning. `continuous` is what carries the queue past the end of a season.
+    #[tokio::test]
+    async fn a_queue_is_asked_for_by_naming_both_the_server_and_the_item() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .and(query_param("type", "video"))
+            .and(query_param("continuous", "1"))
+            .and(query_param(
+                "uri",
+                "server://test-machine/com.plexapp.plugins.library/library/metadata/102",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 3,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2), queued_json("103", 3)],
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        // Asking again for a queue we were already given in full is a wasted round trip.
+        Mock::given(method("GET"))
+            .and(path("/playQueues/7"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&plex)
+            .await;
+
+        let queue = build(&against(&plex), Queue::Video, "102")
             .await
-            .expect("season two exists");
-        assert_eq!(opener.item.rating_key, "401");
+            .expect("the server built a queue");
+        assert_eq!(queue.metadata.len(), 3);
+    }
+
+    /// Creating a queue answers with a window onto it rather than all of it - 21 of 24
+    /// episodes, on the show this was written against - and quietly playing only the
+    /// window looks exactly like a working playlist until the episodes are counted.
+    #[tokio::test]
+    async fn a_queue_longer_than_the_reply_is_read_back_in_full() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 4,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2)],
+                }
+            })))
+            .mount(&plex)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/playQueues/7"))
+            .and(query_param("window", "500"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 4,
+                    "Metadata": (1..=4)
+                        .map(|i| queued_json(&(100 + i).to_string(), i))
+                        .collect::<Vec<_>>(),
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let queue = build(&against(&plex), Queue::Video, "102")
+            .await
+            .expect("the server built a queue");
+        assert_eq!(keys_of(&queue.metadata), ["101", "102", "103", "104"]);
+    }
+
+    /// Three separate mistakes - a missing machine identifier, a wrong one, and a bare
+    /// metadata path in place of the URI - are all answered with `200` and nothing in it.
+    /// An empty queue is the failure it looks like, not a playlist of length zero.
+    #[tokio::test]
+    async fn an_empty_queue_is_treated_as_the_failure_it_is() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": { "playQueueID": 7, "playQueueTotalCount": 0 }
+            })))
+            .mount(&plex)
+            .await;
 
         assert!(
-            next_season_opener(&server, "10135", 2).await.is_none(),
-            "the last season has nothing to roll into"
+            build(&against(&plex), Queue::Video, "102").await.is_none(),
+            "an empty queue means the item plays on its own, not that nothing plays"
         );
+    }
+
+    /// Without a machine identifier there is no URI to ask with, and asking anyway is
+    /// answered with an empty queue, so it is refused before the round trip.
+    #[tokio::test]
+    async fn a_server_that_never_said_its_name_is_not_asked_for_a_queue() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&plex)
+            .await;
+
+        let anonymous = Server::new(
+            Http::new("plexmpv-test").expect("client"),
+            plex.uri(),
+            "token".into(),
+            None,
+        );
+        assert!(anonymous.create_queue(Queue::Video, "102").await.is_err());
+    }
+
+    /// The item the viewer picked became an entry before there was a queue to be part
+    /// of, so its own slot has to be filled in afterwards. Without it the player reports
+    /// a queue while claiming no position in it, and a controller has nothing to step
+    /// through.
+    #[tokio::test]
+    async fn filling_seats_the_playing_entry_in_the_queue_it_built() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 1684,
+                    "playQueueVersion": 3,
+                    "playQueueTotalCount": 3,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2), queued_json("103", 3)],
+                }
+            })))
+            .mount(&plex)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("mpv.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let mpv = tokio::spawn(async move {
+            let held = listener.accept().await.expect("accept");
+            // mpv only has to stay on the far end; nothing it says is read here.
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(held);
+        });
+        let mut ipc = Ipc::connect(&socket).await.expect("connect");
+
+        let mut playlist = Playlist::new(entry("102"), Some(Queue::Video));
+        playlist.fill(&against(&plex), &mut ipc).await;
+
+        assert_eq!(
+            playlist.queued(),
+            Some(Queued {
+                queue_id: 1684,
+                version: 3,
+                item_id: 22_002,
+            })
+        );
+        assert_eq!(keys(&playlist.entries), ["101", "102", "103"]);
+        assert_eq!(
+            playlist.current().item.rating_key,
+            "102",
+            "the entry that was already playing stays the one playing"
+        );
+        mpv.abort();
+    }
+
+    fn keys_of(items: &[Metadata]) -> Vec<&str> {
+        items
+            .iter()
+            .filter_map(|i| i.rating_key.as_deref())
+            .collect()
     }
 }

@@ -23,6 +23,7 @@ fn started(title: &str) -> Msg {
         key: "/library/metadata/1".into(),
         kind: Kind::Video,
         duration_ms: 0,
+        queued: None,
     })
 }
 
@@ -42,6 +43,7 @@ fn test_app() -> (App, mpsc::Receiver<Msg>) {
         Http::new("test-client").expect("client builds"),
         "http://server:32400".into(),
         "token".into(),
+        Some("test-machine".into()),
     );
     (App::new(server, tx), rx)
 }
