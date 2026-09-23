@@ -5,8 +5,8 @@ back to Plex.
 
 ## Features
 
-- Browse Continue Watching, Recently Added and library sections, down through shows,
-  seasons and episodes.
+- A home screen the server arranges, the same shelves its own apps show, then library
+  sections down through shows, seasons and episodes.
 - Direct play in mpv, resuming where you left off.
 - Progress reported to Plex while watching, and on pause, seek and exit.
 - Audio and subtitle tracks start on what Plex remembered, and track changes in mpv are
@@ -131,6 +131,7 @@ value that cannot be used is refused at startup rather than ignored.
 | offer to skip intros | `--skip-intro`/`--no-skip-intro` | `PLEXMPV_SKIP_INTRO` | on          |
 | skip intros unasked | `--skip-intro-always`/`--no-skip-intro-always` | `PLEXMPV_SKIP_INTRO_ALWAYS` | off |
 | offer to skip credits | `--skip-credits`/`--no-skip-credits` | `PLEXMPV_SKIP_CREDITS` | on |
+| hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | none            |
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 
 Extra arguments are handed to mpv after plexmpv's own, so yours win:
@@ -148,9 +149,39 @@ plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
   "mpv_args": ["--vo=gpu-next"],
   "posters": false,
   "skip_intro_always": true,
+  "hide_shelves": ["home.ondeck"],
   "log": "plexmpv=debug"
 }
 ```
+
+### The home screen
+
+What home holds is the server's to decide: plexmpv asks it which shelves belong there and
+shows them in the order it gives, so home looks like it does in any other Plex client. The
+library list goes underneath.
+
+`hide_shelves` is the one say you keep over that. Name a shelf the way the server names it,
+which you can read off the server directly:
+
+```
+plexmpv raw /hubs/promoted | grep -E 'title|context'
+```
+
+Either the `hubIdentifier` or the `context` works, and `context` may be written without its
+`hub.` prefix. Prefer that form: a per-library shelf has the library's number in its
+identifier — `movie.recentlyadded.1` — which changes when libraries are added or removed,
+while `movie.recentlyadded` does not. Names are matched ignoring case and surrounding
+spaces.
+
+| shelf | name it by |
+|---|---|
+| Continue Watching | `home.continue` |
+| On Deck | `home.ondeck` |
+| Recently Added in a library | `movie.recentlyadded`, `tv.recentlyadded`, `music.recent.added`, `video.recent` |
+| Recent Playlists | `home.playlists` |
+
+`PLEXMPV_HIDE_SHELVES` takes a comma separated list; `--hide-shelf` takes one at a time and
+may be repeated.
 
 Where the server has found an intro or credits, mpv shows `Seek forward to skip intro`
 while it plays; seeking forward during it jumps to the end instead of seeking. No key is

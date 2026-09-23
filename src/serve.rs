@@ -26,6 +26,7 @@ pub async fn run(
     let http = server.http().clone();
     let mut app = App::new(server, tx.clone());
     app.mpv = settings.mpv;
+    app.hidden_shelves = settings.hide_shelves;
     app.skip = crate::playback::Skip {
         intro: settings.skip_intro,
         intro_always: settings.skip_intro_always,

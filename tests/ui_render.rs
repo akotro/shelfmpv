@@ -112,9 +112,14 @@ fn home_loads() -> [Load; 3] {
                  "Media":[{"width":1920,"height":1080,"videoCodec":"h264","audioCodec":"eac3"}]}
             ]}}"#,
         )),
-        Load::Recent(container(
-            r#"{"MediaContainer":{"Metadata":[
-                {"type":"movie","title":"The Last Duel","year":2021,"ratingKey":"2"}
+        Load::Promoted(container(
+            r#"{"MediaContainer":{"Hub":[
+                {"title":"Continue Watching","hubIdentifier":"home.continue",
+                 "context":"hub.home.continue","size":0},
+                {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
+                 "context":"hub.movie.recentlyadded",
+                 "key":"/library/sections/1/all?sort=addedAt:desc",
+                 "Metadata":[{"type":"movie","title":"The Last Duel","year":2021,"ratingKey":"2"}]}
             ]}}"#,
         )),
         Load::Libraries(container(

@@ -43,6 +43,9 @@ struct SettingsArgs {
         global = true
     )]
     mpv_args: Vec<String>,
+    /// Shelf to leave off the home screen; repeat for more than one
+    #[arg(long = "hide-shelf", value_name = "SHELF", global = true)]
+    hide_shelves: Vec<String>,
     /// Draw artwork, asking the terminal what it can manage
     #[arg(long, overrides_with = "no_posters", global = true)]
     posters: bool,
@@ -86,6 +89,7 @@ impl From<SettingsArgs> for settings::Options {
             skip_intro: either(args.skip_intro, args.no_skip_intro),
             skip_intro_always: either(args.skip_intro_always, args.no_skip_intro_always),
             skip_credits: either(args.skip_credits, args.no_skip_credits),
+            hide_shelves: (!args.hide_shelves.is_empty()).then_some(args.hide_shelves),
             log: args.log,
         }
     }

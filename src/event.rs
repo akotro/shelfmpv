@@ -220,10 +220,11 @@ pub enum Source {
 // Variant sizes differ a lot, but these are one-shot messages.
 #[allow(clippy::large_enum_variant)]
 pub enum Load {
-    // Home's three rows are fetched separately so the quick ones paint straight away
-    // instead of waiting on Recently Added, which is by far the slowest.
+    // Home's three parts are fetched separately so the quick ones paint straight away
+    // instead of waiting on the shelves, which are by far the slowest.
     ContinueWatching(MediaContainer),
-    Recent(MediaContainer),
+    /// The shelves the server wants on its home screen, in its order.
+    Promoted(MediaContainer),
     Libraries(MediaContainer),
     Screen {
         title: String,

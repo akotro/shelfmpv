@@ -22,6 +22,7 @@ let
     cast-interface = cfg.cast.interface;
     mpv = lib.mapNullable lib.getExe cfg.mpv;
     mpv-arg = cfg.mpvArgs;
+    hide-shelf = cfg.hideShelves;
     log = cfg.logFilter;
   };
 
@@ -71,6 +72,20 @@ in
       default = [ ];
       example = [ "--fullscreen" ];
       description = "Extra arguments to hand mpv, one per element.";
+    };
+
+    hideShelves = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "home.ondeck" ];
+      description = ''
+        Shelves to leave off the home screen, named as the server names them.
+
+        What belongs on home is otherwise the server's to decide. Prefer a shelf's
+        `context` without its `hub.` prefix - `movie.recentlyadded` - over its
+        `hubIdentifier`, which carries a library number that changes when libraries do.
+        `plexmpv raw /hubs/promoted` lists what a server offers.
+      '';
     };
 
     openFirewall = lib.mkOption {

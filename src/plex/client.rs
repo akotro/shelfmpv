@@ -568,6 +568,19 @@ impl Server {
         self.container("/library/recentlyAdded", Some(page)).await
     }
 
+    /// The shelves the server thinks belong on a home screen, in the order it wants them.
+    ///
+    /// Each shelf arrives with its first few items already inline, so this is one request
+    /// for the whole of home rather than one per shelf, and each carries the query its
+    /// items were taken from - which is what opening a heading follows.
+    ///
+    /// Continue Watching is the exception: it is named here but arrives empty, with no
+    /// items and nothing behind its key, so its contents come from `continue_watching`.
+    pub async fn promoted(&self, count: i64) -> Result<MediaContainer> {
+        self.container(&format!("/hubs/promoted?count={count}"), None)
+            .await
+    }
+
     pub async fn search(&self, query: &str) -> Result<MediaContainer> {
         let path = format!(
             "/hubs/search?query={}&limit=30",
@@ -675,6 +688,27 @@ mod tests {
             .await
             .expect("a verdict");
         assert!(decision.allows_direct_play());
+    }
+
+    /// Which shelves home has is the server's to say. How much of each one to put on
+    /// screen is not, so that travels as `count`.
+    #[tokio::test]
+    async fn home_asks_the_server_which_shelves_belong_on_it() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/hubs/promoted"))
+            .and(query_param("count", "12"))
+            .respond_with(verdict(json!({ "MediaContainer": { "Hub": [
+                { "title": "On Deck", "hubIdentifier": "home.ondeck",
+                  "context": "hub.home.ondeck" }
+            ]}})))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let container = against(&plex).promoted(12).await.expect("the shelves");
+        assert_eq!(container.hub.len(), 1);
+        assert!(container.hub[0].is_called("home.ondeck"));
     }
 
     #[tokio::test]

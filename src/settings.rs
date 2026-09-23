@@ -9,6 +9,13 @@
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 
+/// Shelves left off home unless the shelves are named explicitly.
+///
+/// On Deck is the next unwatched episode of a show being watched; Continue Watching is
+/// anything started and not finished. For anyone who watches a show an episode at a time
+/// the two shelves say much the same thing, so only one of them is on to begin with.
+const HIDDEN_BY_DEFAULT: [&str; 1] = ["home.ondeck"];
+
 /// What can be asked for, at each of the places it can be asked. Nothing is decided
 /// here, so a layer with no opinion leaves the layer beneath it alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +39,13 @@ pub struct Options {
     /// Say on mpv's OSD that seeking forward will step over the credits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_credits: Option<bool>,
+    /// Shelves to leave off the home screen, named as the server names them. The home
+    /// screen is the server's to arrange; this is the one say we keep over it.
+    ///
+    /// Absent is not the same as empty: absent takes `HIDDEN_BY_DEFAULT`, while an empty
+    /// list is someone asking for every shelf the server offers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_shelves: Option<Vec<String>>,
     /// Tracing filter, e.g. `plexmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -49,6 +63,9 @@ impl Options {
             skip_intro: flag("PLEXMPV_SKIP_INTRO")?,
             skip_intro_always: flag("PLEXMPV_SKIP_INTRO_ALWAYS")?,
             skip_credits: flag("PLEXMPV_SKIP_CREDITS")?,
+            // Comma separated rather than whitespace separated: a shelf is named by one
+            // unbroken word, so commas read as the list they are.
+            hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
             log: text("PLEXMPV_LOG"),
         })
     }
@@ -63,6 +80,7 @@ impl Options {
             skip_intro: top.skip_intro.or(self.skip_intro),
             skip_intro_always: top.skip_intro_always.or(self.skip_intro_always),
             skip_credits: top.skip_credits.or(self.skip_credits),
+            hide_shelves: top.hide_shelves.or(self.hide_shelves),
             log: top.log.or(self.log),
         }
     }
@@ -77,6 +95,11 @@ impl Options {
             skip_intro: self.skip_intro.unwrap_or(true),
             skip_intro_always: self.skip_intro_always.unwrap_or(false),
             skip_credits: self.skip_credits.unwrap_or(true),
+            // Naming any shelf at all replaces this rather than adding to it, so an
+            // explicit list is also how On Deck is asked back and `[]` shows everything.
+            hide_shelves: self
+                .hide_shelves
+                .unwrap_or_else(|| HIDDEN_BY_DEFAULT.iter().map(|s| (*s).to_string()).collect()),
             log: self.log.unwrap_or_else(|| "warn".into()),
         }
     }
@@ -90,6 +113,7 @@ pub struct Settings {
     pub skip_intro: bool,
     pub skip_intro_always: bool,
     pub skip_credits: bool,
+    pub hide_shelves: Vec<String>,
     pub log: String,
 }
 
@@ -97,6 +121,17 @@ impl Default for Settings {
     fn default() -> Self {
         Options::default().settle()
     }
+}
+
+/// A comma separated list, with the blanks that trailing commas and stray spaces leave
+/// thrown away rather than kept as shelves named "".
+pub(crate) fn split(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// An empty value is a shell saying nothing, not a shell saying "".
@@ -217,7 +252,7 @@ mod tests {
     #[test]
     fn settings_are_configured_in_the_config_file_by_name() {
         let options: Options = serde_json::from_str(
-            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"log":"plexmpv=debug"}"#,
+            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"log":"plexmpv=debug"}"#,
         )
         .expect("a settings section parses");
 
@@ -230,8 +265,36 @@ mod tests {
                 skip_intro: None,
                 skip_intro_always: None,
                 skip_credits: None,
+                hide_shelves: Some(vec!["home.ondeck".into()]),
                 log: Some("plexmpv=debug".into()),
             }
+        );
+    }
+
+    /// On Deck and Continue Watching show much the same things, so home starts with only
+    /// one of them. Naming shelves replaces that rather than adding to it, which is both
+    /// how another shelf is hidden and how On Deck is asked back.
+    #[test]
+    fn on_deck_is_left_off_home_until_the_shelves_are_named() {
+        assert_eq!(Options::default().settle().hide_shelves, ["home.ondeck"]);
+
+        let named = Options {
+            hide_shelves: Some(vec!["home.playlists".into()]),
+            ..Options::default()
+        };
+        assert_eq!(
+            named.settle().hide_shelves,
+            ["home.playlists"],
+            "naming a shelf replaces the default rather than adding to it"
+        );
+
+        let everything = Options {
+            hide_shelves: Some(Vec::new()),
+            ..Options::default()
+        };
+        assert!(
+            everything.settle().hide_shelves.is_empty(),
+            "an empty list is how every shelf the server offers is asked for"
         );
     }
 
@@ -243,6 +306,9 @@ mod tests {
             ("PLEXMPV_MPV", "/opt/mpv"),
             ("PLEXMPV_MPV_ARGS", "  --vo=gpu   --profile=fast "),
             ("PLEXMPV_POSTERS", "off"),
+            // Spaces around the commas, and a trailing one, because a list typed by hand
+            // has both and neither should become a shelf named "".
+            ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
             ("PLEXMPV_LOG", "plexmpv=debug"),
         ] {
             std::env::set_var(name, value);
@@ -256,6 +322,7 @@ mod tests {
                 skip_intro: None,
                 skip_intro_always: None,
                 skip_credits: None,
+                hide_shelves: Some(vec!["home.ondeck".into(), "home.playlists".into()]),
                 log: Some("plexmpv=debug".into()),
             }
         );
@@ -270,6 +337,7 @@ mod tests {
             "PLEXMPV_MPV",
             "PLEXMPV_MPV_ARGS",
             "PLEXMPV_POSTERS",
+            "PLEXMPV_HIDE_SHELVES",
             "PLEXMPV_LOG",
         ];
         for name in names {

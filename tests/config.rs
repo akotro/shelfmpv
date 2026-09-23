@@ -279,6 +279,7 @@ fn the_rest_of_the_settings_survive_being_written_and_read_back() {
             skip_intro: Some(false),
             skip_intro_always: Some(true),
             skip_credits: Some(false),
+            hide_shelves: Some(vec!["home.ondeck".into()]),
             log: Some("plexmpv=debug".into()),
         };
         config.save().expect("save");

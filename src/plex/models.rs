@@ -107,6 +107,9 @@ pub struct Hub {
     pub title: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub hub_identifier: Option<String>,
+    /// What kind of shelf this is, without saying which library it came from.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub context: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub hub_key: Option<String>,
     /// Where the shelf goes on in full. `hub_key` is only the handful of items already
@@ -124,6 +127,28 @@ pub struct Hub {
     pub metadata: Vec<Metadata>,
     #[serde(default, rename = "Directory")]
     pub directory: Vec<Directory>,
+}
+
+impl Hub {
+    /// Whether a name written down by a viewer points at this shelf.
+    ///
+    /// Two names are accepted because the obvious one is not writable. `hubIdentifier`
+    /// carries the library's number for per-library shelves - `movie.recentlyadded.1` -
+    /// which is no good in a config file, since it changes when libraries are added or
+    /// removed. `context` says the same thing without the number, so its `hub.` prefix is
+    /// dropped and `movie.recentlyadded` names that shelf on any server.
+    pub fn is_called(&self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let same = |value: &str| value.eq_ignore_ascii_case(name);
+
+        self.hub_identifier.as_deref().is_some_and(same)
+            || self.context.as_deref().is_some_and(|context| {
+                same(context) || context.strip_prefix("hub.").is_some_and(same)
+            })
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -346,6 +371,32 @@ pub struct Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name written into a config file has to survive libraries being added and removed,
+    /// and the obvious name does not: `hubIdentifier` has the library's number in it.
+    #[test]
+    fn a_shelf_answers_to_its_context_as_well_as_to_its_numbered_identifier() {
+        let hub: Hub = serde_json::from_str(
+            r#"{"title":"Recently Added in Movies",
+                "hubIdentifier":"movie.recentlyadded.1",
+                "context":"hub.movie.recentlyadded"}"#,
+        )
+        .expect("a hub parses");
+
+        assert!(hub.is_called("movie.recentlyadded.1"), "its own identifier");
+        assert!(hub.is_called("hub.movie.recentlyadded"), "its context");
+        assert!(
+            hub.is_called("movie.recentlyadded"),
+            "the context without its prefix, the only one of the three names with no library \
+             number in it"
+        );
+        assert!(
+            hub.is_called(" MOVIE.RecentlyAdded "),
+            "trimmed and case folded"
+        );
+        assert!(!hub.is_called("music.recent.added"), "a different shelf");
+        assert!(!hub.is_called(""), "an empty name names nothing");
+    }
 
     fn episode() -> Metadata {
         Metadata {

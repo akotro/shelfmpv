@@ -221,11 +221,23 @@ async fn fake_plex() -> MockServer {
         .await;
 
     Mock::given(method("GET"))
-        .and(path("/library/recentlyAdded"))
+        .and(path("/hubs/promoted"))
         .respond_with(json(
-            serde_json::json!({ "MediaContainer": { "size": 1, "Metadata": [{
-                "ratingKey": "901", "type": "movie", "title": "Stalker", "year": 1979
-            }]}}),
+            serde_json::json!({ "MediaContainer": { "size": 2, "Hub": [
+                {
+                    "title": "Continue Watching", "hubIdentifier": "home.continue",
+                    "context": "hub.home.continue", "size": 0
+                },
+                {
+                    "title": "Recently Added", "hubIdentifier": "movie.recentlyadded.1",
+                    "context": "hub.movie.recentlyadded",
+                    "key": "/library/sections/1/all?sort=addedAt:desc",
+                    "size": 1,
+                    "Metadata": [{
+                        "ratingKey": "901", "type": "movie", "title": "Stalker", "year": 1979
+                    }]
+                }
+            ]}}),
         ))
         .mount(&stub)
         .await;

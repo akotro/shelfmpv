@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:129`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:148`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -45,11 +45,11 @@ program rather than its tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 572 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 1249 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/main.rs` | 576 | CLI, subcommands, settings layering, connecting |
+| `src/app.rs` | 1289 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
 | `src/ui/draw.rs` | 500 | Rendering. Reads `App`, never writes it |
-| `src/ui/mod.rs` | 76 | TUI startup and teardown |
+| `src/ui/mod.rs` | 77 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
 | `src/playback/mod.rs` | 16 | Re-exports, and telling a quit player from a broken one |
@@ -62,8 +62,8 @@ program rather than its tests.
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
 | `src/playback/session.rs` | 305 | The live session tying all of the above together |
 | `src/mpv.rs` | 356 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 629 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 345 | Wire format structs |
+| `src/plex/client.rs` | 642 | HTTP to plex.tv and to the server |
+| `src/plex/models.rs` | 370 | Wire format structs |
 | `src/plex/de.rs` | 57 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/timeline.rs` | 104 | The progress-reporting request |
@@ -73,10 +73,10 @@ program rather than its tests.
 | `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
 | `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them |
 | `src/config.rs` | 115 | The on-disk config file |
-| `src/settings.rs` | 134 | Player and display settings, and their layering |
+| `src/settings.rs` | 155 | Player and display settings, and their layering |
 | `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 285 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
-| `src/serve.rs` | 49 | Headless startup and teardown |
+| `src/event.rs` | 286 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
 and `mpv`; `ui` and `serve` are front ends over `app` and nothing depends on them. The one
@@ -87,10 +87,10 @@ detecting the terminal's graphics protocol is genuinely a terminal concern.
 
 ### Starting up
 
-`main()` (`src/main.rs:178`) parses the CLI, settles settings, initialises logging, then
+`main()` (`src/main.rs:182`) parses the CLI, settles settings, initialises logging, then
 dispatches. With no subcommand you get the TUI.
 
-`connect()` (`src/main.rs:440`) is the interesting part, in `src/connect.rs`:
+`connect()` (`src/main.rs:444`) is the interesting part, in `src/connect.rs`:
 
 1. If the config remembers an address and token, **probe it** (1.5s budget). If it
    answers, use it and kick off a rediscovery in the background so the cache heals
@@ -104,7 +104,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:888`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:932`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -136,8 +136,17 @@ refreshes the screen in front of the viewer and, if that is not home, home under
 too. The write waits for Plex to acknowledge before asking for the refetch, or the reply
 would hand back the very rows just corrected in memory.
 
-Home is three separate fetches (`Load::ContinueWatching`, `Recent`, `Libraries`) held in
-`HomeRows` so the quick ones paint immediately instead of waiting on Recently Added.
+Home is three separate fetches (`Load::ContinueWatching`, `Promoted`, `Libraries`) held in
+`HomeRows` so the quick ones paint immediately instead of waiting on the shelves.
+
+What home holds is not decided here. `/hubs/promoted` says which shelves belong on a home
+screen and in what order, and each arrives with its first items inline and with `key`, the
+query those items were taken from - which is what a heading opens, so following one needs no
+knowledge of what that shelf means. Continue Watching is the exception the server itself
+creates: it names the shelf but sends it empty, so `HomeRows` holds it as a gap
+(`Shelf::ContinueWatching`) that keeps the server's place in the order and is filled when
+the separate `/hubs/continueWatching` call lands. `hide_shelves` is the only opinion kept
+over the server's.
 
 ### Narrowing a library
 
@@ -336,7 +345,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1226`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1266`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

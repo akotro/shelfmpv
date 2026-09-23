@@ -20,9 +20,12 @@ const PAGE_SIZE: i64 = 50;
 /// How close to the end of the loaded rows the cursor gets before the next page is
 /// requested.
 const PREFETCH_MARGIN: usize = 10;
-/// Home's Recently Added shelf is a slice of this, and its heading opens the whole of it.
-const RECENT_ALL: &str = "/library/recentlyAdded";
-const RECENT_LIMIT: i64 = 12;
+/// How many items to ask for on each of home's shelves. The server decides what the
+/// shelves are; this only says how much of each one is worth putting on screen.
+const SHELF_LIMIT: i64 = 12;
+/// What the server calls the Continue Watching shelf, which is the one shelf whose
+/// contents do not come with it.
+const CONTINUE_WATCHING: &str = "home.continue";
 
 /// What the status bar shows while mpv runs.
 pub struct Playing {
@@ -58,6 +61,9 @@ pub struct App {
     /// Set when plexmpv is castable. Everything that happens to playback is mirrored
     /// here so remote controllers see it.
     pub cast: Option<std::sync::Arc<cast::Shared>>,
+    /// Shelves to keep off home, named as the server names them. What belongs on home is
+    /// the server's to say; this is the one say we keep over it.
+    pub hidden_shelves: Vec<String>,
     /// How to launch mpv. Defaulted here so tests need not care, and replaced by
     /// `ui::run` with what the config, environment and command line settled on.
     pub mpv: crate::mpv::Settings,
@@ -73,9 +79,21 @@ pub struct App {
 /// the others, and so a later arrival does not discard what is already on screen.
 #[derive(Default)]
 struct HomeRows {
+    /// Continue Watching arrives on a call of its own. The server names the shelf in its
+    /// promoted list but sends it empty, and there is nothing behind its key either, so
+    /// the contents come from `/hubs/continueWatching` instead.
     continue_watching: Vec<Row>,
-    recent: Vec<Row>,
+    /// The server's shelves, in the server's order.
+    shelves: Vec<Shelf>,
     libraries: Vec<Row>,
+}
+
+/// One shelf of home, as the server ordered it.
+enum Shelf {
+    /// Where Continue Watching goes. Held as a gap rather than as rows so the shelf keeps
+    /// the server's place in the order while its contents are still on their way.
+    ContinueWatching,
+    Rows(Vec<Row>),
 }
 
 impl App {
@@ -96,6 +114,7 @@ impl App {
             posters: Posters::disabled(),
             home: HomeRows::default(),
             cast: None,
+            hidden_shelves: Vec::new(),
             mpv: crate::mpv::Settings::default(),
             skip: playback::Skip::default(),
             events: None,
@@ -669,28 +688,53 @@ impl App {
         self.spawn(|server| async move {
             Ok(Load::ContinueWatching(server.continue_watching().await?))
         });
-        self.spawn(|server| async move {
-            let page = Page {
-                start: 0,
-                size: RECENT_LIMIT,
-            };
-            Ok(Load::Recent(server.recently_added(page).await?))
-        });
+        self.spawn(|server| async move { Ok(Load::Promoted(server.promoted(SHELF_LIMIT).await?)) });
         self.spawn(|server| async move { Ok(Load::Libraries(server.sections().await?)) });
     }
 
-    /// Compose whichever of home's three rows have arrived. Home is the bottom of the
+    /// Turn the server's promoted list into home's shelves, keeping the order it gave.
+    ///
+    /// A shelf the viewer has hidden is dropped, and so is one that arrived with nothing
+    /// on it, which would otherwise be a heading with a gap underneath. Continue Watching
+    /// survives being empty because empty is how the server always sends it.
+    fn shelves_of(&self, container: MediaContainer) -> Vec<Shelf> {
+        container
+            .hub
+            .into_iter()
+            .filter(|hub| !self.hidden_shelves.iter().any(|name| hub.is_called(name)))
+            .filter_map(|hub| {
+                if hub.is_called(CONTINUE_WATCHING) {
+                    return Some(Shelf::ContinueWatching);
+                }
+                let title = hub.title.clone()?;
+                // `key` is the query the shelf's items were taken from, so a heading opens
+                // the whole of what it is a window onto without us knowing how.
+                let rows = group(&title, hub.key.clone(), hub.metadata);
+                (!rows.is_empty()).then_some(Shelf::Rows(rows))
+            })
+            .collect()
+    }
+
+    /// Compose whichever parts of home have arrived. Home is the bottom of the
     /// stack and this also runs as a refresh, so replace only that: rebuilding the whole
     /// stack would throw the viewer out of the season they were browsing.
     fn rebuild_home(&mut self) {
-        let rows: Vec<Row> = self
-            .home
-            .continue_watching
-            .iter()
-            .chain(&self.home.recent)
-            .chain(&self.home.libraries)
-            .cloned()
-            .collect();
+        let mut rows: Vec<Row> = Vec::new();
+        if self.home.shelves.is_empty() {
+            // No shelf list yet, or a server that would not give one. Whatever else has
+            // arrived is still worth showing rather than leaving home blank.
+            rows.extend(self.home.continue_watching.iter().cloned());
+        } else {
+            for shelf in &self.home.shelves {
+                match shelf {
+                    Shelf::ContinueWatching => {
+                        rows.extend(self.home.continue_watching.iter().cloned());
+                    }
+                    Shelf::Rows(shelf) => rows.extend(shelf.iter().cloned()),
+                }
+            }
+        }
+        rows.extend(self.home.libraries.iter().cloned());
 
         let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
         if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
@@ -908,12 +952,8 @@ impl App {
                 self.home.continue_watching = group("Continue Watching", None, container.metadata);
                 self.rebuild_home();
             }
-            Load::Recent(container) => {
-                self.home.recent = group(
-                    "Recently Added",
-                    Some(RECENT_ALL.into()),
-                    container.metadata,
-                );
+            Load::Promoted(container) => {
+                self.home.shelves = self.shelves_of(container);
                 self.rebuild_home();
             }
             Load::Libraries(container) => {
@@ -1294,7 +1334,7 @@ mod tests {
                      "duration":1000,"viewOffset":500}
                 ]}}"#,
             )),
-            Load::Recent(container(r#"{"MediaContainer":{}}"#)),
+            Load::Promoted(container(r#"{"MediaContainer":{}}"#)),
             Load::Libraries(container(
                 r#"{"MediaContainer":{"Directory":[
                     {"key":"1","title":"Movies","type":"movie"},
@@ -1793,15 +1833,20 @@ mod tests {
     #[tokio::test]
     async fn home_rows_hold_their_order_whichever_arrives_first() {
         let (mut app, _rx) = test_app();
-        let recent = Load::Recent(container(
-            r#"{"MediaContainer":{"Metadata":[
-                {"type":"movie","title":"Solaris","year":1972,"ratingKey":"9"}
+        let promoted = Load::Promoted(container(
+            r#"{"MediaContainer":{"Hub":[
+                {"title":"Continue Watching","hubIdentifier":"home.continue",
+                 "context":"hub.home.continue","size":0},
+                {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
+                 "context":"hub.movie.recentlyadded",
+                 "key":"/library/sections/1/all?sort=addedAt:desc",
+                 "Metadata":[{"type":"movie","title":"Solaris","year":1972,"ratingKey":"9"}]}
             ]}}"#,
         ));
         let [continue_watching, _, libraries] = home_loads();
 
         app.handle(Msg::Loaded(Box::new(libraries)));
-        app.handle(Msg::Loaded(Box::new(recent)));
+        app.handle(Msg::Loaded(Box::new(promoted)));
         app.handle(Msg::Loaded(Box::new(continue_watching)));
 
         assert_eq!(
@@ -1835,12 +1880,107 @@ mod tests {
         assert!(shown.contains(&"[Movies]".to_string()), "libraries arrived");
     }
 
+    /// A promoted list shaped like the real one: Continue Watching named but sent empty,
+    /// and two shelves that carry both their items and the query they came from.
+    fn promoted_load() -> Load {
+        Load::Promoted(container(
+            r#"{"MediaContainer":{"Hub":[
+                {"title":"Continue Watching","hubIdentifier":"home.continue",
+                 "context":"hub.home.continue","size":0},
+                {"title":"On Deck","hubIdentifier":"home.ondeck",
+                 "context":"hub.home.ondeck","key":"/hubs/home/onDeck",
+                 "Metadata":[{"type":"movie","title":"Stalker","year":1979,"ratingKey":"7"}]},
+                {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
+                 "context":"hub.movie.recentlyadded",
+                 "key":"/library/sections/1/all?sort=addedAt:desc",
+                 "Metadata":[{"type":"movie","title":"Solaris","year":1972,"ratingKey":"9"}]}
+            ]}}"#,
+        ))
+    }
+
+    /// What belongs on home is the server's to say, with one exception: a shelf the viewer
+    /// has asked not to see stays off it however the server feels.
+    #[tokio::test]
+    async fn a_shelf_the_viewer_hid_is_left_off_home() {
+        let (mut app, _rx) = test_app();
+        // Named by its context rather than its identifier, which is the form that has no
+        // library number in it.
+        app.hidden_shelves = vec!["home.ondeck".into()];
+        app.handle(Msg::Loaded(Box::new(promoted_load())));
+
+        let labels = labels(&app);
+        assert!(
+            !labels.contains(&"# On Deck".to_string()),
+            "the hidden shelf is gone: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"# Recently Added".to_string()),
+            "and only that one: {labels:?}"
+        );
+    }
+
+    /// Each shelf arrives with the query its items were taken from, so a heading opens the
+    /// whole of it by following the server's own link rather than a path we assembled.
+    #[tokio::test]
+    async fn a_shelf_heading_carries_the_query_the_server_took_its_items_from() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(promoted_load())));
+
+        let key = app
+            .screen()
+            .expect("home")
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                Row::Header { title, key } if title == "Recently Added" => Some(key.clone()),
+                _ => None,
+            })
+            .expect("the shelf has a heading");
+
+        assert_eq!(
+            key.as_deref(),
+            Some("/library/sections/1/all?sort=addedAt:desc")
+        );
+    }
+
+    /// Continue Watching is the one shelf the server names without filling, so it has to
+    /// keep its place in the order while its contents are still on their way.
+    #[tokio::test]
+    async fn continue_watching_lands_in_the_slot_the_server_left_for_it() {
+        let (mut app, _rx) = test_app();
+        let [continue_watching, _, _] = home_loads();
+
+        app.handle(Msg::Loaded(Box::new(promoted_load())));
+        assert!(
+            !labels(&app).contains(&"# Continue Watching".to_string()),
+            "nothing to show for it yet"
+        );
+
+        app.handle(Msg::Loaded(Box::new(continue_watching)));
+
+        assert_eq!(
+            labels(&app),
+            vec![
+                "# Continue Watching".to_string(),
+                "Half Watched (2001)".to_string(),
+                "# On Deck".to_string(),
+                "Stalker (1979)".to_string(),
+                "# Recently Added".to_string(),
+                "Solaris (1972)".to_string(),
+            ],
+            "filled into the server's slot, not stuck on the front"
+        );
+    }
+
     #[tokio::test]
     async fn an_empty_home_row_leaves_no_heading_behind() {
         let (mut app, _rx) = test_app();
 
-        app.handle(Msg::Loaded(Box::new(Load::Recent(container(
-            r#"{"MediaContainer":{}}"#,
+        app.handle(Msg::Loaded(Box::new(Load::Promoted(container(
+            r#"{"MediaContainer":{"Hub":[
+                {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
+                 "key":"/library/sections/1/all?sort=addedAt:desc","size":0}
+            ]}}"#,
         )))));
 
         assert!(labels(&app).is_empty(), "no stranded heading");
