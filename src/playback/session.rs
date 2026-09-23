@@ -257,6 +257,10 @@ async fn session(
         }));
     }
 
+    // Whatever ended the loop, mpv is not wanted any more. Waited on rather than left to
+    // be dropped, so that by the time this call is over there is really no mpv left.
+    mpv.quit().await;
+
     // The whole point of the feature: tell Plex where the viewer got to. Queued like
     // the rest so it lands after them, then waited on so it actually goes out.
     let report = reporter.stopped();

@@ -270,6 +270,16 @@ impl Mpv {
         self.child.wait().await?;
         Ok(())
     }
+
+    /// Kill mpv and wait until it has actually gone.
+    ///
+    /// Dropping would send the same signal, but it only tries once to collect the corpse
+    /// and otherwise leaves it on a queue drained the next time the runtime notices a
+    /// child died - which may already have happened. A killed process nobody has collected
+    /// is still a process, so anything looking for mpv still finds one long after it died.
+    pub async fn quit(&mut self) {
+        let _ = self.child.kill().await;
+    }
 }
 
 impl Drop for Mpv {
@@ -350,6 +360,34 @@ mod tests {
 
     fn event(line: &str) -> Option<Event> {
         parse(&serde_json::from_str(line).expect("valid json"))
+    }
+
+    /// Signalling mpv is not the same as being rid of it: until the process has been
+    /// collected it is still listed, and a cast target that claims to have stopped while
+    /// an mpv of its own is still there has not stopped.
+    #[tokio::test]
+    async fn quitting_leaves_no_mpv_behind() {
+        let child = Command::new("sleep")
+            .arg("300")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("could not start a stand-in for mpv");
+
+        let mut mpv = Mpv {
+            child,
+            socket: std::env::temp_dir().join("plexmpv-quit-test.sock"),
+        };
+
+        mpv.quit().await;
+
+        // `Ok(None)` is "still running": the signal went out but nothing waited for it.
+        assert!(
+            matches!(mpv.child.try_wait(), Ok(Some(_))),
+            "mpv was signalled but never collected, so it is still in the process table"
+        );
     }
 
     #[test]
