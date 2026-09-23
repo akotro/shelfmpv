@@ -41,6 +41,8 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
         tracks,
         kind: Kind::Video,
         part_id: Some("77".into()),
+        media_index: 0,
+        part_index: 0,
         segments: Vec::new(),
         queue_item_id: None,
     }

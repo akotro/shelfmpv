@@ -44,6 +44,18 @@ pub struct MediaContainer {
     )]
     pub play_queue_selected_item_id: Option<i64>,
 
+    /// What the server made of a request to play something. With `hasMDE=1` the answer
+    /// arrives in the `mde` pair; without it, in the `general` pair. Neither is promised,
+    /// so a container carrying no verdict at all is a server that did not object.
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub mde_decision_code: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub mde_decision_text: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub general_decision_code: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub general_decision_text: Option<String>,
+
     #[serde(default, rename = "Directory")]
     pub directory: Vec<Directory>,
     #[serde(default, rename = "Metadata")]
@@ -245,7 +257,18 @@ impl Metadata {
 
     /// Highest-resolution `Media` entry, which is what direct play should use.
     pub fn best_media(&self) -> Option<&Media> {
-        self.media.iter().max_by_key(|m| m.height.unwrap_or(0))
+        self.media.get(self.best_media_index()?)
+    }
+
+    /// Where the chosen `Media` sits. Plex names a version by its position, so asking the
+    /// server about the file we are about to open means naming the same index; deriving
+    /// both from one rule is what keeps the two answers about the same version.
+    pub fn best_media_index(&self) -> Option<usize> {
+        self.media
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, m)| m.height.unwrap_or(0))
+            .map(|(index, _)| index)
     }
 
     /// The playable `Part` of the best `Media`.

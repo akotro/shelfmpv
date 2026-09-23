@@ -54,16 +54,16 @@ program rather than its tests.
 | `src/ui/theme.rs` | 17 | Colours |
 | `src/playback/mod.rs` | 16 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 115 | What Plex says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 158 | One playable thing, and how to ask mpv for it |
+| `src/playback/entry.rs` | 165 | One playable thing, and how to ask mpv for it |
 | `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back |
 | `src/playback/playlist.rs` | 210 | The server's play queue, mirrored into mpv's |
 | `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace |
 | `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for |
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
-| `src/playback/session.rs` | 268 | The live session tying all of the above together |
-| `src/mpv.rs` | 346 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 553 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 322 | Wire format structs |
+| `src/playback/session.rs` | 305 | The live session tying all of the above together |
+| `src/mpv.rs` | 356 | Spawning mpv and its JSON IPC socket |
+| `src/plex/client.rs` | 629 | HTTP to plex.tv and to the server |
+| `src/plex/models.rs` | 345 | Wire format structs |
 | `src/plex/de.rs` | 57 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/timeline.rs` | 104 | The progress-reporting request |
@@ -226,7 +226,16 @@ process pointed at a server the app has forgotten.
                                         └──► Msg::Playback ──► App
 ```
 
-`session` (`src/playback/session.rs:132`) launches mpv, then loads what follows into **mpv's
+Before mpv is started at all, `permitted` (`src/playback/session.rs:112`) asks the server
+whether the file can be opened as it stands. A stated refusal becomes the status line
+instead of an mpv that appears and dies a second later; everything else plays, including a
+server that cannot answer, because asking is here to explain a failure rather than to add
+one. Neither half of making that answer useful is guessable from the endpoint: it is only
+given at all for a client profile Plex already knows, so the request names `Generic` rather
+than ourselves, and it is only the *right* answer with `hasMDE=1`, which sets that profile's
+judgement aside - without it a 4K HEVC mkv that mpv plays perfectly comes back refused.
+
+`session` (`src/playback/session.rs:163`) launches mpv, then loads what follows into **mpv's
 own playlist** so there is no restart between episodes. `Playlist` mirrors mpv's playlist
 so a `playlist-pos` can be mapped back to an item worth reporting.
 
@@ -249,7 +258,7 @@ watch.
 
 Options are handed to mpv at launch: `--start`, `--aid`, `--sid`,
 `--sub-file`, and the auth header all go on the command line (`mpv::Open`,
-`src/mpv.rs:300`). The Plex token travels as `--http-header-fields-append` so it stays
+`src/mpv.rs:310`). The Plex token travels as `--http-header-fields-append` so it stays
 out of mpv's playlist menu, window title and log; it is *appended*
 after the user's own arguments so a user-set `--http-header-fields` cannot silently break
 authentication.

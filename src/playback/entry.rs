@@ -47,6 +47,10 @@ pub struct Entry {
     pub kind: Kind,
     /// The file a track choice would be remembered against.
     pub part_id: Option<String>,
+    /// Which version of the item this is, by position. Plex names versions by index, and
+    /// asking it about the file we are about to open means naming the same one we chose.
+    pub media_index: usize,
+    pub part_index: usize,
     /// Only ever filled from a full metadata fetch; listings carry no markers.
     pub segments: Vec<Segment>,
     /// Which slot of the play queue this is, when it came from one. A queue can hold the
@@ -80,6 +84,9 @@ impl Entry {
                 .and_then(|part| Tracks::from_part(server, part)),
             kind: Kind::of(item),
             part_id: item.best_part().and_then(|part| part.id.clone()),
+            media_index: item.best_media_index().unwrap_or(0),
+            // `best_part` takes the first part of that version, so this is its position.
+            part_index: 0,
             segments: Skipper::segments_of(item),
             queue_item_id: item.play_queue_item_id,
         })

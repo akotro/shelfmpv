@@ -26,6 +26,15 @@ const CACHED_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How much of a play queue to ask for. Creating one answers with a window onto it rather
 /// than all of it, and nothing we queue is remotely near this long.
 const QUEUE_WINDOW: i64 = 500;
+/// Which client profile a playback decision is asked for.
+///
+/// Plex only answers for profiles it knows, and a request naming one it does not know is
+/// turned away with a bare `400` carrying no explanation at all - so our own product name
+/// cannot be used here, however honest it would be. `Generic` is the profile that claims
+/// the least, which suits a player whose real abilities are mpv's rather than a profile's.
+const PROFILE: &str = "Generic";
+/// Plex's verdict for "this file can be opened exactly as it is".
+const DIRECT_PLAY_OK: i64 = 1000;
 
 /// Shared HTTP client carrying the Plex identity headers on every request.
 #[derive(Debug, Clone)]
@@ -288,6 +297,47 @@ impl Queue {
     }
 }
 
+/// What the server made of opening a file as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    code: Option<i64>,
+    text: Option<String>,
+}
+
+impl Decision {
+    /// Asking with `hasMDE` moves the verdict into the `mde` pair. The `general` pair is
+    /// what arrives when the server answered the profile's question rather than ours.
+    fn of(container: &MediaContainer) -> Self {
+        Self {
+            code: container
+                .mde_decision_code
+                .or(container.general_decision_code),
+            text: container
+                .mde_decision_text
+                .clone()
+                .or_else(|| container.general_decision_text.clone()),
+        }
+    }
+
+    /// Whether to go ahead.
+    ///
+    /// A server that gave no verdict is taken to be raising no objection. Asking exists to
+    /// explain a refusal that would otherwise arrive as mpv dying a moment later; it must
+    /// not become a new way for playback to fail, so silence means yes.
+    pub fn allows_direct_play(&self) -> bool {
+        self.code.is_none_or(|code| code == DIRECT_PLAY_OK)
+    }
+
+    /// Why not, in the server's own words wherever it gave any.
+    pub fn refusal(&self) -> String {
+        match (&self.text, self.code) {
+            (Some(text), _) => text.clone(),
+            (None, Some(code)) => format!("the server would not play this (code {code})"),
+            (None, None) => "the server would not play this".to_string(),
+        }
+    }
+}
+
 /// `/identity` answers with the usual envelope. A body that cannot be read still came
 /// from a server that answered, so this keeps the failure to "nothing to say" rather than
 /// letting it mean "not there".
@@ -431,6 +481,32 @@ impl Server {
         Ok(container)
     }
 
+    /// Ask whether a file can be opened as it stands, before opening it.
+    ///
+    /// `hasMDE` is what makes the answer worth having. Without it the server judges the
+    /// file against the client profile, and mpv plays a great deal that no profile admits
+    /// to: a 4K HEVC mkv comes back as "no direct play video profile exists" even though
+    /// it plays perfectly. With it, and with the version named exactly, the question
+    /// becomes the one actually being asked - can this file be served as it is.
+    pub async fn decide(
+        &self,
+        kind: &str,
+        rating_key: &str,
+        media_index: usize,
+        part_index: usize,
+    ) -> Result<Decision> {
+        let item = encode(&format!("/library/metadata/{rating_key}"));
+        let path = format!(
+            "/{kind}/:/transcode/universal/decision?hasMDE=1&directPlay=1&path={item}&mediaIndex={media_index}&partIndex={part_index}"
+        );
+
+        let request = self
+            .get(&path)
+            .header("X-Plex-Client-Profile-Name", PROFILE);
+        let container = read(request, "GET", &path).await?;
+        Ok(Decision::of(&container))
+    }
+
     /// Read a queue back in full. Creating one only answers with a window onto it - 21 of
     /// 24 episodes, in the case that prompted this - and `window` is the only lever that
     /// widens it. The container headers that page every other endpoint are ignored here.
@@ -554,6 +630,121 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn against(plex: &MockServer) -> Server {
+        Server::new(
+            Http::new("plexmpv-test").expect("client"),
+            plex.uri(),
+            "token".into(),
+            Some("test-machine".into()),
+        )
+    }
+
+    fn verdict(body: serde_json::Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    /// The two things that took longest to find out. A decision asked for a profile Plex
+    /// does not know is turned away with a bare `400` carrying no explanation, so a name it
+    /// knows has to be sent. And without `hasMDE` the file is judged against that profile,
+    /// which refuses a great deal mpv plays - but `hasMDE` only counts when the version is
+    /// named exactly, which is why the indices travel with it.
+    #[tokio::test]
+    async fn asking_whether_something_plays_names_a_known_profile_and_the_exact_version() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .and(header("X-Plex-Client-Profile-Name", "Generic"))
+            .and(query_param("hasMDE", "1"))
+            .and(query_param("directPlay", "1"))
+            .and(query_param("path", "/library/metadata/10137"))
+            .and(query_param("mediaIndex", "1"))
+            .and(query_param("partIndex", "0"))
+            .respond_with(verdict(json!({
+                "MediaContainer": { "mdeDecisionCode": 1000, "mdeDecisionText": "Direct play OK." }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let decision = against(&plex)
+            .decide("video", "10137", 1, 0)
+            .await
+            .expect("a verdict");
+        assert!(decision.allows_direct_play());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_carries_the_servers_own_reason() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .respond_with(verdict(json!({
+                "MediaContainer": {
+                    "mdeDecisionCode": 3000,
+                    "mdeDecisionText": "App cannot direct play this item."
+                }
+            })))
+            .mount(&plex)
+            .await;
+
+        let decision = against(&plex)
+            .decide("video", "1", 0, 0)
+            .await
+            .expect("a verdict");
+        assert!(!decision.allows_direct_play());
+        assert_eq!(decision.refusal(), "App cannot direct play this item.");
+    }
+
+    /// Asking exists to explain a refusal that would otherwise arrive as mpv dying a moment
+    /// later. It must not become a new way to fail, so an answer carrying no verdict at all
+    /// has to mean yes rather than no.
+    #[tokio::test]
+    async fn a_server_that_gives_no_verdict_is_not_a_refusal() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .respond_with(verdict(json!({ "MediaContainer": { "size": 0 } })))
+            .mount(&plex)
+            .await;
+
+        let decision = against(&plex)
+            .decide("video", "1", 0, 0)
+            .await
+            .expect("a verdict");
+        assert!(decision.allows_direct_play());
+    }
+
+    /// A server answering the profile's question rather than ours puts the verdict in the
+    /// other pair of fields. Music is asked about on its own path, not the video one.
+    #[tokio::test]
+    async fn music_is_asked_on_its_own_path_and_a_general_verdict_still_counts() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/music/:/transcode/universal/decision"))
+            .respond_with(verdict(json!({
+                "MediaContainer": {
+                    "generalDecisionCode": 2000,
+                    "generalDecisionText": "Neither direct play nor conversion is available."
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let decision = against(&plex)
+            .decide("music", "230", 0, 0)
+            .await
+            .expect("a verdict");
+        assert!(!decision.allows_direct_play());
+        assert_eq!(
+            decision.refusal(),
+            "Neither direct play nor conversion is available."
+        );
+    }
 
     fn connection(uri: &str, protocol: &str, local: bool, relay: bool, ipv6: bool) -> Connection {
         Connection {

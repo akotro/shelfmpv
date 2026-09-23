@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -11,7 +11,8 @@ use crate::mpv::{self, Ipc, Mpv, Open};
 use crate::plex::timeline::{Item, Report};
 
 use super::{
-    spawn_writes, Action, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought, Write,
+    spawn_writes, Action, Entry, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought,
+    Write,
 };
 use crate::plex::Server;
 
@@ -101,6 +102,36 @@ pub fn play(
     }
 }
 
+/// Ask the server whether a file can be played before starting mpv on it, so that
+/// something this player cannot open says so, rather than being found out by an mpv that
+/// appears and dies a second later.
+///
+/// Only a stated refusal stops anything. A server that cannot be asked at all - an older
+/// one, or an answer in a shape we do not recognise - is no reason not to play: opening
+/// the file without asking first is what this has always done, and it usually works.
+async fn permitted(server: &Server, entry: &Entry) -> Result<()> {
+    let decision = server
+        .decide(
+            entry.kind.as_plex(),
+            &entry.item.rating_key,
+            entry.media_index,
+            entry.part_index,
+        )
+        .await;
+
+    match decision {
+        Ok(decision) if !decision.allows_direct_play() => bail!("{}", decision.refusal()),
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::debug!(
+                title = entry.title,
+                "could not ask whether this plays: {e:#}"
+            );
+            Ok(())
+        }
+    }
+}
+
 /// Carry out one remote command. A failed write means mpv has gone, which the loop is
 /// about to notice by itself, so it is logged rather than propagated.
 async fn obey(ipc: &mut Ipc, command: Command, paused: bool) {
@@ -140,6 +171,7 @@ async fn session(
 ) -> Result<(Report, Item)> {
     let Request { mut entry, queue } = request;
     with_tracks(&server, &mut entry).await;
+    permitted(&server, &entry).await?;
     let (mut mpv, mut ipc) = Mpv::spawn(
         &settings,
         &server.auth_header(),
@@ -269,4 +301,50 @@ async fn session(
     drop(writes);
     let _ = writer.await;
     Ok((report, item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playback::fixtures;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// The whole point of asking first: something that cannot be played says so, instead of
+    /// being found out by an mpv that appears and dies a second later.
+    #[tokio::test]
+    async fn a_file_the_server_refuses_never_reaches_mpv() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": {
+                    "mdeDecisionCode": 3000,
+                    "mdeDecisionText": "App cannot direct play this item."
+                }
+            })))
+            .mount(&plex)
+            .await;
+
+        let error = permitted(&fixtures::stub_server(&plex), &fixtures::playing(None))
+            .await
+            .expect_err("a stated refusal should stop playback");
+        assert_eq!(error.to_string(), "App cannot direct play this item.");
+    }
+
+    /// A server too old to answer, or answering in a shape we cannot read, is no reason to
+    /// refuse: opening the file without asking at all is what this always used to do.
+    #[tokio::test]
+    async fn a_server_that_cannot_be_asked_is_still_played_from() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&plex)
+            .await;
+
+        permitted(&fixtures::stub_server(&plex), &fixtures::playing(None))
+            .await
+            .expect("a server that cannot answer must not block playback");
+    }
 }
