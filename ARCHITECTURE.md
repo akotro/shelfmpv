@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:107`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:127`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -84,10 +84,10 @@ detecting the terminal's graphics protocol is genuinely a terminal concern.
 
 ### Starting up
 
-`main()` (`src/main.rs:150`) parses the CLI, settles settings, initialises logging, then
+`main()` (`src/main.rs:178`) parses the CLI, settles settings, initialises logging, then
 dispatches. With no subcommand you get the TUI.
 
-`connect()` (`src/main.rs:417`) is the interesting part, in `src/connect.rs`:
+`connect()` (`src/main.rs:440`) is the interesting part, in `src/connect.rs`:
 
 1. If the config remembers an address and token, **probe it** (1.5s budget). If it
    answers, use it and kick off a rediscovery in the background so the cache heals
@@ -101,7 +101,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:721`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:872`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -135,6 +135,31 @@ would hand back the very rows just corrected in memory.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Recent`, `Libraries`) held in
 `HomeRows` so the quick ones paint immediately instead of waiting on Recently Added.
+
+### Narrowing a library
+
+`/` filters the rows in memory on the keystroke, so it cannot match what has not arrived.
+Opening a section therefore pages the rest of it in behind the prompt, each arriving page
+chaining the next while a filter is live. The chain stops on a page that brought nothing
+back rather than on a count, because a section that claims more than it will hand over
+would otherwise loop. A narrowed or reordered list is paged the same way: it is still a
+list the server hands over a page at a time.
+
+`s`, `F` and `i` ask the server instead. A section describes its own orderings, facets and
+letters, and a `Refine` holds the answer as separate parts - section, sort, filter, letter
+- which `Refine::path()` reassembles into the request. Holding the assembled path instead
+would mean a second ordering appends a second `sort=`; keeping the parts means each choice
+replaces only its own kind.
+
+Each menu line carries a `Pick` saying what choosing it does, so one screen can mix a
+facet that opens a value list with a boolean facet that is already the answer, and
+`activate` stays a single dispatch. The menus are a detour rather than a place: choosing
+pops every refinement screen before opening the result, so Esc from a narrowed list
+reaches the plain library instead of walking back out through the menus that built it.
+
+A letter is a different list, not a narrowing of `/all` - `/firstCharacter/A` against
+`/all?firstCharacter=A`, which is accepted and ignored - so it changes the base path while
+the sort and filter stay in the query after it.
 
 ### Being told instead of asking
 
@@ -198,7 +223,7 @@ process pointed at a server the app has forgotten.
                                         └──► Msg::Playback ──► App
 ```
 
-`session` (`src/playback/session.rs:125`) launches mpv, then loads the whole season into **mpv's
+`session` (`src/playback/session.rs:132`) launches mpv, then loads the whole season into **mpv's
 own playlist** so there is no restart between episodes. `Playlist` mirrors mpv's playlist
 so a `playlist-pos` can be mapped back to an item worth reporting. When you reach the
 finale it lazily appends the first episode of the next season.
@@ -209,7 +234,7 @@ watch.
 
 Options are handed to mpv at launch: `--start`, `--aid`, `--sid`,
 `--sub-file`, and the auth header all go on the command line (`mpv::Open`,
-`src/mpv.rs:295`). The Plex token travels as `--http-header-fields-append` so it stays
+`src/mpv.rs:300`). The Plex token travels as `--http-header-fields-append` so it stays
 out of mpv's playlist menu, window title and log; it is *appended*
 after the user's own arguments so a user-set `--http-header-fields` cannot silently break
 authentication.
@@ -253,7 +278,7 @@ which is why `App::shutdown` drains `writes: JoinSet<()>` before the terminal is
 
 ### Casting
 
-`cast::start` (`src/cast/mod.rs:458`) binds two things:
+`cast::start` (`src/cast/mod.rs:464`) binds two things:
 
 - **TCP** — an axum app (`src/cast/http.rs`) serving the Plex control protocol:
   `/resources`, `/player/playback/playMedia`, `seekTo`, `setStreams`,
@@ -287,7 +312,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:928`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1210`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

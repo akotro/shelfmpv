@@ -33,6 +33,38 @@ pub enum Row {
         /// The one already in use, so the list can say which.
         current: bool,
     },
+    /// A line on the sort or filter menus. What picking it does is spelled out by `pick`
+    /// rather than inferred from the screen it sits on.
+    Choice {
+        pick: Pick,
+        title: String,
+        /// Whether this is the choice already in force, so the menu can say so.
+        current: bool,
+    },
+}
+
+/// What picking a line on a menu does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// Order the list by this sort key, direction included.
+    Sort(String),
+    /// Open the list of values behind a facet.
+    Facet {
+        param: String,
+        /// Where the values are listed.
+        key: String,
+    },
+    /// Narrow by one value. A yes-or-no facet arrives here directly, since picking the
+    /// facet is the whole of the choice.
+    Value { param: String, value: String },
+    /// Jump to a letter of the index.
+    Letter(String),
+    /// Go back to whatever order the server lists the section in.
+    ClearSort,
+    /// Drop the narrowing and list the whole section again.
+    ClearFilter,
+    /// Leave the letter index and take the section from the top.
+    ClearLetter,
 }
 
 /// A one-line text prompt. `Filter` narrows the rows already on screen as you type;
@@ -65,6 +97,7 @@ impl Row {
             Row::Section { title, .. } => title.clone(),
             Row::Item(item) => item.display_title(),
             Row::Server { name, .. } => name.clone(),
+            Row::Choice { title, .. } => title.clone(),
         }
     }
 

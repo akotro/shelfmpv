@@ -307,6 +307,28 @@ impl Server {
             .await
     }
 
+    /// The orderings a section offers. Each one names its key and which way round it is
+    /// normally wanted, and the set differs by library type: films can sort by resolution,
+    /// music by play count.
+    pub async fn sorts(&self, section: &str) -> Result<MediaContainer> {
+        self.container(&format!("/library/sections/{section}/sorts"), None)
+            .await
+    }
+
+    /// What a section can be narrowed by. A facet names the parameter it sets and, unless
+    /// it is a plain yes-or-no, where its possible values are listed.
+    pub async fn filters(&self, section: &str) -> Result<MediaContainer> {
+        self.container(&format!("/library/sections/{section}/filters"), None)
+            .await
+    }
+
+    /// The letters a section's titles start with. Each one is a path segment rather than
+    /// a query parameter: the items behind `A` live at `.../firstCharacter/A`.
+    pub async fn letters(&self, section: &str) -> Result<MediaContainer> {
+        self.container(&format!("/library/sections/{section}/firstCharacter"), None)
+            .await
+    }
+
     /// The shelves the web UI shows on a library's landing page. Each hub arrives with
     /// its items inline, so this is one request for the whole top of the screen.
     pub async fn section_hubs(&self, section: &str) -> Result<MediaContainer> {

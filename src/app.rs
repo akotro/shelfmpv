@@ -7,13 +7,13 @@ use tokio::task::JoinSet;
 use crate::cast;
 use crate::config::Config;
 use crate::connect;
-use crate::event::{Load, Msg, Playback, Source};
+use crate::event::{Letter, Load, Msg, Narrowing, Playback, Refine, Sorting, Source};
 use crate::playback::{self, Kind};
 use crate::plex::events;
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline;
 use crate::plex::{Http, Page, Server};
-use crate::screen::{Prompt, PromptKind, Row, Screen};
+use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
@@ -345,6 +345,9 @@ impl App {
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => self.back(),
             KeyCode::Char('/') => self.open_prompt(PromptKind::Filter),
             KeyCode::Char('f') => self.open_prompt(PromptKind::Search),
+            KeyCode::Char('s') => self.open_sorts(),
+            KeyCode::Char('F') => self.open_filters(),
+            KeyCode::Char('i') => self.open_letters(),
             KeyCode::Char('?') => self.help = true,
             _ => {}
         }
@@ -450,6 +453,10 @@ impl App {
                 }
                 let (id, name) = (id.clone(), name.clone());
                 self.switch_to(id, name);
+            }
+            Some(Row::Choice { pick, title, .. }) => {
+                let (pick, title) = (pick.clone(), title.clone());
+                self.pick(pick, title);
             }
             Some(Row::Item(item)) => {
                 let Some(rating_key) = item.rating_key.clone() else {
@@ -618,7 +625,10 @@ impl App {
         let Some(screen) = self.stack.last() else {
             return;
         };
-        let paginated = matches!(screen.source, Source::Section(_) | Source::Hub(_));
+        let paginated = matches!(
+            screen.source,
+            Source::Section(_) | Source::Hub(_) | Source::Refined(_)
+        );
         let more_available = (screen.paged as i64) < screen.total;
 
         if !paginated || screen.loading_more || !more_available {
@@ -700,9 +710,14 @@ impl App {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Section(section) => self.open_library(title, section),
-            source @ (Source::Children(_) | Source::Search(_) | Source::Hub(_)) => {
-                self.open(title, source)
-            }
+            source @ (Source::Children(_)
+            | Source::Search(_)
+            | Source::Hub(_)
+            | Source::Refined(_)
+            | Source::Sorts(_)
+            | Source::Filters(_)
+            | Source::Letters(_)
+            | Source::Values { .. }) => self.open(title, source),
         }
     }
 
@@ -739,6 +754,110 @@ impl App {
                 container,
             })
         });
+    }
+
+    /// The refinement the screen on top is working on, if it is a section's list or one of
+    /// the menus over it. A plain library screen has refined nothing yet, so it stands for
+    /// the section untouched.
+    fn refine(&self) -> Option<Refine> {
+        let screen = self.stack.last()?;
+        match &screen.source {
+            Source::Section(section) => Some(Refine::new(section.clone(), screen.title.clone())),
+            Source::Refined(refine)
+            | Source::Sorts(refine)
+            | Source::Filters(refine)
+            | Source::Letters(refine)
+            | Source::Values { refine, .. } => Some(refine.clone()),
+            _ => None,
+        }
+    }
+
+    /// A section's orderings. Nothing else has any to offer, so elsewhere the key does
+    /// nothing rather than reporting a failure.
+    fn open_sorts(&mut self) {
+        let Some(refine) = self.refine() else { return };
+        self.open(format!("Sort {}", refine.library), Source::Sorts(refine));
+    }
+
+    fn open_filters(&mut self) {
+        let Some(refine) = self.refine() else { return };
+        self.open(
+            format!("Filter {}", refine.library),
+            Source::Filters(refine),
+        );
+    }
+
+    fn open_letters(&mut self) {
+        let Some(refine) = self.refine() else { return };
+        self.open(
+            format!("{} by letter", refine.library),
+            Source::Letters(refine),
+        );
+    }
+
+    /// Act on a line picked from one of the menus. Each kind of choice replaces its own
+    /// kind and leaves the other alone, so the filter can be changed without losing the
+    /// sort.
+    fn pick(&mut self, pick: Pick, title: String) {
+        let Some(mut refine) = self.refine() else {
+            return;
+        };
+        match pick {
+            Pick::Sort(key) => {
+                refine.sort = Some(Sorting { key, label: title });
+                self.show(refine);
+            }
+            Pick::Value { param, value } => {
+                refine.filter = Some(Narrowing {
+                    param,
+                    value,
+                    label: title,
+                });
+                self.show(refine);
+            }
+            // Not a choice in itself, only the way to the values it stands in front of.
+            Pick::Facet { param, key } => {
+                self.open(title, Source::Values { refine, param, key });
+            }
+            Pick::Letter(key) => {
+                refine.letter = Some(Letter { key, label: title });
+                self.show(refine);
+            }
+            Pick::ClearSort => {
+                refine.sort = None;
+                self.show(refine);
+            }
+            Pick::ClearFilter => {
+                refine.filter = None;
+                self.show(refine);
+            }
+            Pick::ClearLetter => {
+                refine.letter = None;
+                self.show(refine);
+            }
+        }
+    }
+
+    /// Show the list as the refinement now describes it.
+    ///
+    /// The menus are a detour rather than a place, and one refinement supersedes the last,
+    /// so all of that comes off the stack first: escaping from the result lands back on
+    /// the library it was a view of, however many menus it took to get here.
+    fn show(&mut self, refine: Refine) {
+        while self.stack.len() > 1
+            && self
+                .stack
+                .last()
+                .is_some_and(|screen| screen.source.is_refinement())
+        {
+            self.stack.pop();
+        }
+        // A refinement that narrows nothing and reorders nothing is just the library.
+        if refine.sort.is_none() && refine.filter.is_none() && refine.letter.is_none() {
+            self.status = None;
+            return;
+        }
+        self.open(refine.title(), Source::Refined(refine));
     }
 
     fn open(&mut self, title: String, source: Source) {
@@ -811,6 +930,10 @@ impl App {
                 let total = container.total();
                 let rows = match &source {
                     Source::Search(_) => search_rows(container),
+                    Source::Sorts(refine) => sort_rows(container, refine),
+                    Source::Filters(refine) => filter_rows(container, refine),
+                    Source::Letters(refine) => letter_rows(container, refine),
+                    Source::Values { refine, param, .. } => value_rows(container, refine, param),
                     _ => container.metadata.into_iter().map(Row::Item).collect(),
                 };
                 self.place(Screen::new(title, source, rows, total));
@@ -914,6 +1037,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaCo
     match source {
         Source::Section(id) => server.section_items(id, page).await,
         Source::Hub(key) => server.container(key, Some(page)).await,
+        Source::Refined(refine) => server.container(&refine.path(), Some(page)).await,
         other => bail!("{other:?} is not a list that can be paged through"),
     }
 }
@@ -922,7 +1046,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaCo
 /// played. Kept separate from spawning so the decision is testable on its own.
 async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
     match source {
-        Source::Section(_) | Source::Hub(_) => {
+        Source::Section(_) | Source::Hub(_) | Source::Refined(_) => {
             page_of(
                 server,
                 source,
@@ -935,9 +1059,121 @@ async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
         }
         Source::Children(rating_key) => server.children(rating_key).await,
         Source::Search(query) => server.search(query).await,
+        // The menus are short lists the server hands over whole.
+        Source::Sorts(refine) => server.sorts(&refine.section).await,
+        Source::Filters(refine) => server.filters(&refine.section).await,
+        Source::Letters(refine) => server.letters(&refine.section).await,
+        Source::Values { key, .. } => server.container(key, None).await,
         Source::Home => bail!("home is not fetched through this path"),
         Source::Servers => bail!("the server list does not come from a server"),
     }
+}
+
+/// The sort menu. Each ordering names the direction it is normally wanted in, so "Date
+/// Added" means newest first while "Title" means A to Z, and that is what picking it does.
+fn sort_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> {
+    let mut rows = vec![Row::Choice {
+        pick: Pick::ClearSort,
+        title: "Server's own order".into(),
+        current: refine.sort.is_none(),
+    }];
+    rows.extend(container.directory.into_iter().filter_map(|dir| {
+        let title = dir.title?;
+        let key = match dir.default_direction.as_deref() {
+            Some("desc") => dir.desc_key.or(dir.key)?,
+            _ => dir.key?,
+        };
+        let current = refine.sort.as_ref().is_some_and(|sort| sort.key == key);
+        Some(Row::Choice {
+            pick: Pick::Sort(key),
+            title,
+            current,
+        })
+    }));
+    rows
+}
+
+/// The filter menu. A yes-or-no facet is the whole of its own choice, so picking it
+/// narrows straight away; the rest stand in front of a list of values.
+fn filter_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> {
+    let mut rows = vec![Row::Choice {
+        pick: Pick::ClearFilter,
+        title: "Everything".into(),
+        current: refine.filter.is_none(),
+    }];
+    rows.extend(container.directory.into_iter().filter_map(|dir| {
+        let title = dir.title?;
+        let param = dir.filter?;
+        let current = refine
+            .filter
+            .as_ref()
+            .is_some_and(|filter| filter.param == param);
+        let pick = if dir.filter_type.as_deref() == Some("boolean") {
+            Pick::Value {
+                param,
+                value: "1".into(),
+            }
+        } else {
+            Pick::Facet {
+                param,
+                key: dir.key?,
+            }
+        };
+        Some(Row::Choice {
+            pick,
+            title,
+            current,
+        })
+    }));
+    rows
+}
+
+/// The letter index. The server's key is already escaped for a path segment, so it is
+/// carried as given rather than rebuilt from the label.
+fn letter_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> {
+    let mut rows = vec![Row::Choice {
+        pick: Pick::ClearLetter,
+        title: "From the top".into(),
+        current: refine.letter.is_none(),
+    }];
+    rows.extend(container.directory.into_iter().filter_map(|dir| {
+        let title = dir.title?;
+        let key = dir.key?;
+        let current = refine
+            .letter
+            .as_ref()
+            .is_some_and(|letter| letter.key == key);
+        Some(Row::Choice {
+            pick: Pick::Letter(key),
+            title,
+            current,
+        })
+    }));
+    rows
+}
+
+/// One facet's values. Long enough to be worth `/` over, which works on them for free.
+fn value_rows(container: MediaContainer, refine: &Refine, param: &str) -> Vec<Row> {
+    container
+        .directory
+        .into_iter()
+        .filter_map(|dir| {
+            let title = dir.title?;
+            let value = dir.key?;
+            let current = refine
+                .filter
+                .as_ref()
+                .is_some_and(|filter| filter.param == param && filter.value == value);
+            Some(Row::Choice {
+                pick: Pick::Value {
+                    param: param.to_string(),
+                    value,
+                },
+                title,
+                current,
+            })
+        })
+        .collect()
 }
 
 fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<String>, items: Vec<Metadata>) {
@@ -1073,6 +1309,9 @@ mod tests {
                 Row::Section { title, .. } => format!("[{title}]"),
                 Row::Item(item) => item.display_title(),
                 Row::Server { name, .. } => format!("<{name}>"),
+                Row::Choice { title, current, .. } => {
+                    format!("{}{title}", if *current { "* " } else { "" })
+                }
             })
             .collect()
     }
@@ -1153,6 +1392,7 @@ mod tests {
                 Row::Item(item) => item.display_title(),
                 Row::Section { title, .. } => title.clone(),
                 Row::Server { name, .. } => name.clone(),
+                Row::Choice { title, .. } => title.clone(),
             })
             .collect();
 
@@ -2374,5 +2614,383 @@ mod tests {
             app.posters.claim("20472"),
             "the same rating key means something else now, so it must be asked about again"
         );
+    }
+
+    fn movies_refine() -> Refine {
+        Refine::new("1".into(), "Movies".into())
+    }
+
+    /// `/library/sections/1/sorts`, trimmed to the interesting pair: one ordering wanted
+    /// A to Z, one wanted newest first.
+    fn sorts_load(refine: Refine) -> Load {
+        Load::Screen {
+            title: format!("Sort {}", refine.library),
+            source: Source::Sorts(refine),
+            container: container(
+                r#"{"MediaContainer":{"Directory":[
+                    {"key":"titleSort","title":"Title","defaultDirection":"asc",
+                     "descKey":"titleSort:desc"},
+                    {"key":"addedAt","title":"Date Added","defaultDirection":"desc",
+                     "descKey":"addedAt:desc"}
+                ]}}"#,
+            ),
+        }
+    }
+
+    /// `/library/sections/1/filters`, with one facet of each shape that matters.
+    fn filters_load(refine: Refine) -> Load {
+        Load::Screen {
+            title: format!("Filter {}", refine.library),
+            source: Source::Filters(refine),
+            container: container(
+                r#"{"MediaContainer":{"Directory":[
+                    {"filter":"genre","title":"Genre","filterType":"string",
+                     "key":"/library/sections/1/genre"},
+                    {"filter":"year","title":"Year","filterType":"integer",
+                     "key":"/library/sections/1/year"},
+                    {"filter":"unwatched","title":"Unwatched","filterType":"boolean",
+                     "key":"/library/sections/1/unwatched"}
+                ]}}"#,
+            ),
+        }
+    }
+
+    fn values_load(refine: Refine) -> Load {
+        Load::Screen {
+            title: "Genre".into(),
+            source: Source::Values {
+                refine,
+                param: "genre".into(),
+                key: "/library/sections/1/genre".into(),
+            },
+            container: container(
+                r#"{"MediaContainer":{"Directory":[
+                    {"key":"13201","title":"Action","type":"genre"},
+                    {"key":"9","title":"Horror","type":"genre"}
+                ]}}"#,
+            ),
+        }
+    }
+
+    /// What each line of a menu would do, which is the part a label cannot show.
+    fn picks(app: &App) -> Vec<Pick> {
+        app.screen()
+            .expect("a screen is loaded")
+            .visible()
+            .filter_map(|row| match row {
+                Row::Choice { pick, .. } => Some(pick.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_sort_menu_offers_the_orderings_and_a_way_back_to_none() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.pending, 1, "the orderings come from the server");
+        app.handle(Msg::Loaded(Box::new(sorts_load(movies_refine()))));
+
+        assert_eq!(
+            labels(&app),
+            ["* Server's own order", "Title", "Date Added"],
+            "nothing is ordered yet, so that is the choice in force"
+        );
+    }
+
+    /// The menu says "Date Added" and means newest first. Sending the plain key would
+    /// quietly give the oldest films instead, which looks like a working feature.
+    #[tokio::test]
+    async fn an_ordering_usually_wanted_newest_first_carries_the_descending_key() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('s'));
+        app.handle(Msg::Loaded(Box::new(sorts_load(movies_refine()))));
+
+        assert_eq!(
+            picks(&app),
+            [
+                Pick::ClearSort,
+                Pick::Sort("titleSort".into()),
+                Pick::Sort("addedAt:desc".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_yes_or_no_facet_is_its_own_answer_while_the_rest_lead_to_a_list() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('F'));
+        assert_eq!(app.pending, 1);
+        app.handle(Msg::Loaded(Box::new(filters_load(movies_refine()))));
+
+        assert_eq!(labels(&app), ["* Everything", "Genre", "Year", "Unwatched"]);
+        assert_eq!(
+            picks(&app),
+            [
+                Pick::ClearFilter,
+                Pick::Facet {
+                    param: "genre".into(),
+                    key: "/library/sections/1/genre".into(),
+                },
+                Pick::Facet {
+                    param: "year".into(),
+                    key: "/library/sections/1/year".into(),
+                },
+                // Nothing to choose between, so picking it is the whole of the choice.
+                Pick::Value {
+                    param: "unwatched".into(),
+                    value: "1".into(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn picking_a_facet_opens_the_values_behind_it() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('F'));
+        app.handle(Msg::Loaded(Box::new(filters_load(movies_refine()))));
+
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.pending, 1, "the genres come from the server");
+        app.handle(Msg::Loaded(Box::new(values_load(movies_refine()))));
+
+        assert_eq!(labels(&app), ["Action", "Horror"]);
+        assert_eq!(
+            picks(&app),
+            [
+                Pick::Value {
+                    param: "genre".into(),
+                    value: "13201".into(),
+                },
+                Pick::Value {
+                    param: "genre".into(),
+                    value: "9".into(),
+                },
+            ]
+        );
+    }
+
+    /// Two menus deep, and escaping from the result should still land on the library
+    /// rather than walking back out through the menus that set it up.
+    #[tokio::test]
+    async fn choosing_leaves_the_library_under_the_result_not_the_menus() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('F'));
+        app.handle(Msg::Loaded(Box::new(filters_load(movies_refine()))));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        app.handle(Msg::Loaded(Box::new(values_load(movies_refine()))));
+        assert_eq!(app.stack.len(), 3, "library, facets, genres");
+
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.stack.len(), 1, "both menus have been cleared away");
+        assert_eq!(app.screen().expect("the library").title, "Movies");
+        assert_eq!(app.pending, 1, "the narrowed list is on its way");
+    }
+
+    /// Clearing what was never set has nothing to ask the server for.
+    #[tokio::test]
+    async fn returning_to_no_ordering_at_all_just_leaves_the_menu() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('s'));
+        app.handle(Msg::Loaded(Box::new(sorts_load(movies_refine()))));
+        assert_eq!(app.pending, 0);
+
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.stack.len(), 1);
+        assert_eq!(app.screen().expect("the library").title, "Movies");
+        assert_eq!(app.pending, 0, "the plain library is already on screen");
+    }
+
+    #[tokio::test]
+    async fn a_menu_marks_the_choice_already_in_force() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('s'));
+
+        let sorted = Refine {
+            sort: Some(Sorting {
+                key: "addedAt:desc".into(),
+                label: "Date Added".into(),
+            }),
+            ..movies_refine()
+        };
+        app.handle(Msg::Loaded(Box::new(sorts_load(sorted))));
+
+        assert_eq!(
+            labels(&app),
+            ["Server's own order", "Title", "* Date Added"]
+        );
+    }
+
+    /// `/library/sections/1/firstCharacter`, whose `#` bucket arrives already escaped
+    /// for the path segment it becomes.
+    fn letters_load(refine: Refine) -> Load {
+        Load::Screen {
+            title: format!("{} by letter", refine.library),
+            source: Source::Letters(refine),
+            // `##` because the `#` bucket would otherwise close the raw string.
+            container: container(
+                r##"{"MediaContainer":{"Directory":[
+                    {"key":"%23","title":"#"},
+                    {"key":"A","title":"A"},
+                    {"key":"B","title":"B"}
+                ]}}"##,
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_letter_index_offers_each_bucket_and_a_way_back_to_the_top() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.pending, 1, "the index comes from the server");
+        app.handle(Msg::Loaded(Box::new(letters_load(movies_refine()))));
+
+        assert_eq!(labels(&app), ["* From the top", "#", "A", "B"]);
+        assert_eq!(
+            picks(&app),
+            [
+                Pick::ClearLetter,
+                // Shown as `#`, but sent as the server wrote it.
+                Pick::Letter("%23".into()),
+                Pick::Letter("A".into()),
+                Pick::Letter("B".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn jumping_to_a_letter_leaves_the_library_underneath() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::Char('i'));
+        app.handle(Msg::Loaded(Box::new(letters_load(movies_refine()))));
+        assert_eq!(app.stack.len(), 2);
+
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.stack.len(), 1, "the index was a detour");
+        assert_eq!(app.screen().expect("the library").title, "Movies");
+        assert_eq!(app.pending, 1, "the letter's own list is on its way");
+    }
+
+    /// The three refinements are independent, and each menu is reachable from whatever
+    /// the last one produced.
+    #[tokio::test]
+    async fn a_menu_opened_over_a_refinement_keeps_what_is_already_chosen() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        let narrowed = Refine {
+            filter: Some(Narrowing {
+                param: "genre".into(),
+                value: "13201".into(),
+                label: "Action".into(),
+            }),
+            ..movies_refine()
+        };
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: narrowed.title(),
+            source: Source::Refined(narrowed.clone()),
+            container: container(r#"{"MediaContainer":{"size":0,"totalSize":0}}"#),
+        })));
+        assert_eq!(
+            app.screen().expect("the list").title,
+            "Movies \u{b7} Action"
+        );
+
+        // Sorting from here must keep the genre rather than starting over.
+        press(&mut app, KeyCode::Char('s'));
+        app.handle(Msg::Loaded(Box::new(sorts_load(narrowed))));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(
+            app.stack.len(),
+            1,
+            "the menu and the old list both gave way"
+        );
+        assert_eq!(app.screen().expect("the library").title, "Movies");
+    }
+
+    /// A narrowed list is still a list the server hands over a page at a time, and it is
+    /// the one most worth paging: 662 artists ordered by title is exactly the case `/`
+    /// could not see the far end of.
+    #[tokio::test]
+    async fn a_refined_list_pages_in_behind_the_prompt_too() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+
+        let narrowed = Refine {
+            filter: Some(Narrowing {
+                param: "genre".into(),
+                value: "13201".into(),
+                label: "Action".into(),
+            }),
+            ..movies_refine()
+        };
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: narrowed.title(),
+            source: Source::Refined(narrowed),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":3,"Metadata":[
+                    {"type":"movie","title":"Aliens","year":1986,"ratingKey":"2"}
+                ]}}"#,
+            ),
+        })));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "predator");
+
+        assert!(labels(&app).is_empty(), "nothing paged in so far matches");
+        assert_eq!(app.pending, 1, "so the rest of the genre is asked for");
+
+        let id = app.screen().expect("the narrowed list").id;
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: id,
+            container: container(
+                r#"{"MediaContainer":{"size":2,"totalSize":3,"Metadata":[
+                    {"type":"movie","title":"Predator","year":1987,"ratingKey":"6"},
+                    {"type":"movie","title":"Commando","year":1985,"ratingKey":"7"}
+                ]}}"#,
+            ),
+        })));
+
+        assert_eq!(labels(&app), ["Predator (1987)"]);
+        assert_eq!(app.pending, 0, "everything the genre has is in now");
+    }
+
+    /// Home is a set of shelves from all over, not a section, so there is nothing to
+    /// order it by and the key does nothing rather than reporting a failure.
+    #[tokio::test]
+    async fn there_is_nothing_to_sort_or_narrow_on_the_home_screen() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('F'));
+        press(&mut app, KeyCode::Char('i'));
+
+        assert_eq!(app.pending, 0);
+        assert_eq!(app.stack.len(), 1);
+        assert!(app.status.is_none());
     }
 }

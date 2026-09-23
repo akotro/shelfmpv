@@ -9,18 +9,20 @@ use ratatui::Frame;
 use super::theme;
 use crate::app::App;
 use crate::plex::models::Metadata;
-use crate::screen::{Row, Screen};
+use crate::screen::{Pick, Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The bar cannot hold every key and truncates from the right, so the three that
+/// refine a library are named together and `?` carries the full list.
 const HINTS: &str =
-    "j/k move  enter play  esc back  / filter  f search  r refresh  tab server  ? keys  q quit";
+    "j/k move  enter play  esc back  / filter  f search  s/F/i refine  tab server  ? keys  q quit";
 
 /// Share of the detail pane the artwork may take, and a ceiling so a tall terminal does
 /// not turn the poster into a billboard.
 const POSTER_SHARE: u16 = 45;
 const POSTER_MAX: u16 = 20;
 
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 18] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
@@ -28,6 +30,9 @@ const KEYS: [(&str, &str); 15] = [
     ("esc, h", "clear the filter, then go back"),
     ("/", "filter the rows on screen"),
     ("f", "search the whole library"),
+    ("s", "order the library by"),
+    ("F", "narrow the library to"),
+    ("i", "jump to a letter"),
     ("w", "toggle watched"),
     ("r", "refresh this screen"),
     ("tab", "switch server"),
@@ -232,6 +237,25 @@ fn row_line(row: &Row) -> Line<'_> {
         Row::Item(item) => Line::from(vec![
             marker(item),
             Span::styled(item.display_title(), Style::new().fg(theme::TEXT)),
+        ]),
+        Row::Choice {
+            title,
+            current,
+            pick,
+        } => Line::from(vec![
+            Span::styled(
+                if *current { "* " } else { "  " },
+                Style::default().fg(theme::ACCENT),
+            ),
+            Span::styled(title.as_str(), Style::new().fg(theme::TEXT)),
+            // A facet is a way on rather than a choice, and says so.
+            Span::styled(
+                match pick {
+                    Pick::Facet { .. } => " …",
+                    _ => "",
+                },
+                Style::new().fg(theme::FAINT),
+            ),
         ]),
     }
 }

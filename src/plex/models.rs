@@ -52,6 +52,19 @@ pub struct Directory {
     pub kind: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub agent: Option<String>,
+    /// On `/library/sections/{id}/filters`, the query parameter this facet narrows by.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub filter: Option<String>,
+    /// `string` and `integer` facets list their possible values at `key`. A `boolean` one
+    /// has no list: there is only the one choice, so picking the facet is picking it.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub filter_type: Option<String>,
+    /// On `/library/sections/{id}/sorts`, the same ordering the other way round.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub desc_key: Option<String>,
+    /// Which way round a sort is normally wanted: newest first, but titles A to Z.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub default_direction: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

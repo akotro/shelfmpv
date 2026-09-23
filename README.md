@@ -86,6 +86,9 @@ it.
 | `esc`, `h`        | clear filter, then go back      |
 | `/`               | filter rows on screen           |
 | `f`               | search the whole library        |
+| `s`               | order the library by            |
+| `F`               | narrow the library to           |
+| `i`               | jump to a letter                |
 | `w`               | toggle watched                  |
 | `r`               | refresh this screen             |
 | `tab`             | switch server                   |
