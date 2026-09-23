@@ -97,13 +97,29 @@ impl Options {
         }
     }
 
+    /// Every setting at its default, as a layer like any other. Kept this way for the
+    /// same reason `settings::Options::defaults` is: so a default is a value that can be
+    /// compared against and reported, not an `unwrap_or` buried in `settle`.
+    pub fn defaults() -> Self {
+        Self {
+            enabled: Some(true),
+            name: Some(hostname()),
+            bind: Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            port: Some(DEFAULT_PORT),
+            // Unspecified is not "nothing": it is what asks the routing table to choose.
+            interface: Some(Ipv4Addr::UNSPECIFIED),
+        }
+    }
+
     pub fn settle(self) -> Settings {
+        // Every field is filled by the layer underneath, so nothing here can be absent.
+        let all = Self::defaults().overridden_by(self);
         Settings {
-            enabled: self.enabled.unwrap_or(true),
-            name: self.name.unwrap_or_else(hostname),
-            bind: self.bind.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-            port: self.port.unwrap_or(DEFAULT_PORT),
-            interface: self.interface.unwrap_or(Ipv4Addr::UNSPECIFIED),
+            enabled: all.enabled.expect("enabled has no default"),
+            name: all.name.expect("name has no default"),
+            bind: all.bind.expect("bind has no default"),
+            port: all.port.expect("port has no default"),
+            interface: all.interface.expect("interface has no default"),
         }
     }
 }
@@ -570,6 +586,39 @@ mod tests {
             port: Some(port),
             ..Default::default()
         }
+    }
+
+    /// `settle` unwraps rather than defaulting a second time, which is only sound while
+    /// `defaults` fills every field. Building the struct exhaustively makes an added field
+    /// a compile error - but not if someone reaches for `..Default::default()`, which
+    /// would leave it absent and panic the first time anyone started plexmpv.
+    #[test]
+    fn every_cast_setting_has_a_default_to_fall_back_on() {
+        let all = serde_json::to_value(Options::defaults()).expect("defaults serialise");
+        let named = serde_json::to_value(Options {
+            enabled: Some(true),
+            name: Some("x".into()),
+            bind: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            port: Some(1),
+            interface: Some(Ipv4Addr::LOCALHOST),
+        })
+        .expect("a full layer serialises");
+
+        let keys = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value
+                .as_object()
+                .expect("an object")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            keys(&all),
+            keys(&named),
+            "a setting with no default would panic on the first settle"
+        );
     }
 
     #[test]

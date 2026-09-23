@@ -45,7 +45,7 @@ program rather than its tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 576 | CLI, subcommands, settings layering, connecting |
+| `src/main.rs` | 671 | CLI, subcommands, settings layering, connecting |
 | `src/app.rs` | 1289 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
 | `src/ui/draw.rs` | 500 | Rendering. Reads `App`, never writes it |
@@ -68,12 +68,12 @@ program rather than its tests.
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/timeline.rs` | 104 | The progress-reporting request |
 | `src/plex/events.rs` | 130 | The server's change feed, and what is worth waking up for |
-| `src/cast/mod.rs` | 563 | Cast options, identity, shared state, lifecycle |
+| `src/cast/mod.rs` | 579 | Cast options, identity, shared state, lifecycle |
 | `src/cast/http.rs` | 335 | The control API a remote talks to (axum) |
 | `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
 | `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them |
 | `src/config.rs` | 115 | The on-disk config file |
-| `src/settings.rs` | 155 | Player and display settings, and their layering |
+| `src/settings.rs` | 247 | Player and display settings, and their layering |
 | `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
 | `src/event.rs` | 286 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
@@ -87,10 +87,10 @@ detecting the terminal's graphics protocol is genuinely a terminal concern.
 
 ### Starting up
 
-`main()` (`src/main.rs:182`) parses the CLI, settles settings, initialises logging, then
+`main()` (`src/main.rs:184`) parses the CLI, settles settings, initialises logging, then
 dispatches. With no subcommand you get the TUI.
 
-`connect()` (`src/main.rs:444`) is the interesting part, in `src/connect.rs`:
+`connect()` (`src/main.rs:539`) is the interesting part, in `src/connect.rs`:
 
 1. If the config remembers an address and token, **probe it** (1.5s budget). If it
    answers, use it and kick off a rediscovery in the background so the cache heals
@@ -311,7 +311,7 @@ which is why `App::shutdown` drains `writes: JoinSet<()>` before the terminal is
 
 ### Casting
 
-`cast::start` (`src/cast/mod.rs:475`) binds two things:
+`cast::start` (`src/cast/mod.rs:491`) binds two things:
 
 - **TCP** — an axum app (`src/cast/http.rs`) serving the Plex control protocol:
   `/resources`, `/player/playback/playMedia`, `seekTo`, `setStreams`,
@@ -364,6 +364,21 @@ error** rather than a surprise later.
 
 `serve` injects a "floor" layer beneath the config file (`log: plexmpv=info`) so headless
 mode is chatty by default but every real layer still overrides it.
+
+Defaults are a layer too. `Options::defaults()` fills every field and `settle` is
+`defaults().overridden_by(self)` with unwraps that cannot fail, rather than `unwrap_or` at
+each field - so there is one place a default is written down, and "what would this be if
+nobody said anything" is a value rather than something scattered through a function. Both
+groups work this way.
+
+That is what makes `plexmpv config` possible. Defaults stay in code so they can be improved
+without everyone who ever ran an older version being frozen on the old value, which leaves
+nothing on disk to read them off; `settings::effective` reports them instead, along with
+which layer had the last word. It works that out by asking each layer, through serde,
+whether it mentioned a setting at all - the same absent-versus-set distinction the layering
+already runs on - so a setting added later is reported without anything being touched. It
+is given its layers already merged, so one function covers both groups without knowing
+either one's `overridden_by`. Tokens are never among what it prints.
 
 ## Concurrency
 

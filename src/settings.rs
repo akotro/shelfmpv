@@ -85,23 +85,101 @@ impl Options {
         }
     }
 
-    pub fn settle(self) -> Settings {
-        Settings {
-            mpv: crate::mpv::Settings {
-                binary: self.mpv.unwrap_or_else(|| "mpv".into()),
-                args: self.mpv_args.unwrap_or_default(),
-            },
-            posters: self.posters.unwrap_or(true),
-            skip_intro: self.skip_intro.unwrap_or(true),
-            skip_intro_always: self.skip_intro_always.unwrap_or(false),
-            skip_credits: self.skip_credits.unwrap_or(true),
+    /// Every setting at its default, as a layer like any other.
+    ///
+    /// Kept as a layer rather than as `unwrap_or` scattered through `settle` so that there
+    /// is one place a default is written down, and so that "what would this be if nobody
+    /// said anything" is a value that can be compared against and reported.
+    pub fn defaults() -> Self {
+        Self {
+            mpv: Some("mpv".into()),
+            mpv_args: Some(Vec::new()),
+            posters: Some(true),
+            skip_intro: Some(true),
+            skip_intro_always: Some(false),
+            skip_credits: Some(true),
             // Naming any shelf at all replaces this rather than adding to it, so an
             // explicit list is also how On Deck is asked back and `[]` shows everything.
-            hide_shelves: self
-                .hide_shelves
-                .unwrap_or_else(|| HIDDEN_BY_DEFAULT.iter().map(|s| (*s).to_string()).collect()),
-            log: self.log.unwrap_or_else(|| "warn".into()),
+            hide_shelves: Some(HIDDEN_BY_DEFAULT.iter().map(|s| (*s).to_string()).collect()),
+            log: Some("warn".into()),
         }
+    }
+
+    pub fn settle(self) -> Settings {
+        // Every field is filled by the layer underneath, so nothing here can be absent.
+        // `defaults` missing a field would panic on the first settle rather than quietly
+        // inventing a second default here.
+        let all = Self::defaults().overridden_by(self);
+
+        Settings {
+            mpv: crate::mpv::Settings {
+                binary: all.mpv.expect("mpv has no default"),
+                args: all.mpv_args.expect("mpv_args has no default"),
+            },
+            posters: all.posters.expect("posters has no default"),
+            skip_intro: all.skip_intro.expect("skip_intro has no default"),
+            skip_intro_always: all
+                .skip_intro_always
+                .expect("skip_intro_always has no default"),
+            skip_credits: all.skip_credits.expect("skip_credits has no default"),
+            hide_shelves: all.hide_shelves.expect("hide_shelves has no default"),
+            log: all.log.expect("log has no default"),
+        }
+    }
+}
+
+/// One setting as it actually stands, and what put it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    /// The name it goes by in the config file.
+    pub name: String,
+    pub value: String,
+    /// Which layer supplied it: `default`, `config file`, `environment`, `command line`.
+    pub source: &'static str,
+}
+
+/// Every setting in a group as it actually stands, and which layer decided it.
+///
+/// Worked out from the layers themselves rather than tracked as they merge, so a setting
+/// added later is reported without anything here being touched. A layer is asked whether
+/// it mentioned a setting at all, which is exactly what the absent-versus-set distinction
+/// already means everywhere else. That question is the same shape for any group, so this
+/// takes the layers already merged rather than knowing how to merge them: the caller has
+/// the one `overridden_by` that belongs to its own group.
+pub fn effective<T: Serialize>(layers: &[(&'static str, T)], merged: &T) -> Vec<Setting> {
+    // Serialising is what makes this survive a new setting: the keys come from the struct
+    // rather than from a list here that would have to be remembered.
+    let spoken: Vec<(&'static str, serde_json::Value)> = layers
+        .iter()
+        .map(|(name, layer)| (*name, serde_json::to_value(layer).unwrap_or_default()))
+        .collect();
+    let Ok(serde_json::Value::Object(values)) = serde_json::to_value(merged) else {
+        return Vec::new();
+    };
+
+    values
+        .into_iter()
+        .map(|(name, value)| Setting {
+            source: spoken
+                .iter()
+                .rev()
+                .find(|(_, layer)| layer.get(&name).is_some())
+                .map_or("default", |(source, _)| *source),
+            value: shown(&value),
+            name,
+        })
+        .collect()
+}
+
+/// A value as someone would want to read it rather than as JSON writes it.
+fn shown(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Bool(true) => "on".into(),
+        serde_json::Value::Bool(false) => "off".into(),
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(items) if items.is_empty() => "(none)".into(),
+        serde_json::Value::Array(items) => items.iter().map(shown).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
     }
 }
 
@@ -268,6 +346,118 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into()]),
                 log: Some("plexmpv=debug".into()),
             }
+        );
+    }
+
+    /// `settle` unwraps rather than defaulting a second time, which is only sound while
+    /// `defaults` fills every field. Left untested, a field added to `Options` and
+    /// forgotten here would panic the first time anyone started plexmpv.
+    #[test]
+    fn every_setting_has_a_default_to_fall_back_on() {
+        let all = serde_json::to_value(Options::defaults()).expect("defaults serialise");
+        let named = serde_json::to_value(Options {
+            // Absent is how a layer says nothing, so a field missing from `defaults` is
+            // invisible in its own serialisation. Compared against a layer that does set
+            // everything, it is not.
+            mpv: Some("x".into()),
+            mpv_args: Some(vec!["x".into()]),
+            posters: Some(true),
+            skip_intro: Some(true),
+            skip_intro_always: Some(true),
+            skip_credits: Some(true),
+            hide_shelves: Some(vec!["x".into()]),
+            log: Some("x".into()),
+        })
+        .expect("a full layer serialises");
+
+        let keys = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value
+                .as_object()
+                .expect("an object")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            keys(&all),
+            keys(&named),
+            "a setting with no default would panic on the first settle"
+        );
+
+        // And the settle itself, which is where the panic would land.
+        Options::default().settle();
+    }
+
+    /// An override that is not taking looks exactly like one that was never written, so
+    /// the layer that had the last word is as much the answer as the value is.
+    #[test]
+    fn each_setting_reports_the_layer_that_had_the_last_word() {
+        let configured = Options {
+            posters: Some(false),
+            log: Some("from-config".into()),
+            ..Options::default()
+        };
+        let environment = Options {
+            log: Some("from-env".into()),
+            hide_shelves: Some(vec!["home.playlists".into()]),
+            ..Options::default()
+        };
+        let command_line = Options {
+            log: Some("from-cli".into()),
+            ..Options::default()
+        };
+
+        let layers = [
+            ("default", Options::defaults()),
+            ("config file", configured),
+            ("environment", environment),
+            ("command line", command_line),
+        ];
+        let merged = layers.iter().fold(Options::default(), |below, (_, layer)| {
+            below.overridden_by(layer.clone())
+        });
+        let settings = effective(&layers, &merged);
+        let of = |name: &str| {
+            settings
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name} is reported"))
+                .clone()
+        };
+
+        let log = of("log");
+        assert_eq!(
+            (log.value.as_str(), log.source),
+            ("from-cli", "command line")
+        );
+
+        let shelves = of("hide_shelves");
+        assert_eq!(
+            (shelves.value.as_str(), shelves.source),
+            ("home.playlists", "environment"),
+            "the only layer that named it, even though a lower one has a default"
+        );
+
+        let posters = of("posters");
+        assert_eq!(
+            (posters.value.as_str(), posters.source),
+            ("off", "config file"),
+            "read as words rather than as JSON"
+        );
+
+        let mpv = of("mpv");
+        assert_eq!(
+            (mpv.value.as_str(), mpv.source),
+            ("mpv", "default"),
+            "nobody said anything about it"
+        );
+
+        assert_eq!(
+            of("mpv_args").value,
+            "(none)",
+            "an empty list reads as nothing rather than as blank"
         );
     }
 

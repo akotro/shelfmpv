@@ -25,7 +25,7 @@ struct Cli {
 /// nothing here leaves the environment and the config file to decide.
 /// Marked global throughout: `plexmpv serve --cast-port 32500` is the way anyone would
 /// reach for these, and clap otherwise only accepts them before the subcommand.
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct SettingsArgs {
     /// Use a different config file [env: PLEXMPV_CONFIG]
     #[arg(long, value_name = "PATH", global = true)]
@@ -174,6 +174,8 @@ enum Command {
     Search { query: String },
     /// GET an arbitrary server path and pretty-print the JSON.
     Raw { path: String },
+    /// Show every setting as it stands, and which layer decided it.
+    Config,
     /// Run as a cast target only, with no terminal UI, until interrupted.
     Serve,
 }
@@ -198,7 +200,7 @@ async fn main() -> Result<()> {
         },
         _ => settings::Options::default(),
     };
-    let settings = settle(cli.settings, floor)?;
+    let settings = settle(cli.settings.clone(), floor)?;
     tracing_subscriber::fmt()
         // Parsed strictly: the lossy parse drops what it cannot read, which would mean
         // a typo in the filter quietly producing no logs at all.
@@ -213,6 +215,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Some(Command::Login) => login().await,
         Some(Command::Logout) => logout(),
+        Some(Command::Config) => show_config(cli.settings, cli.cast),
         Some(Command::Servers) => servers().await,
         Some(Command::UseServer { server }) => use_server(&server).await,
         Some(Command::Sections) => {
@@ -401,6 +404,98 @@ async fn use_server(needle: &str) -> Result<()> {
 
 /// Everything settable that is not about casting, with the command line beating the
 /// environment, and the environment beating the config file.
+/// What the settings actually are, and what put them there.
+///
+/// Defaults live in code so that they can be improved without everyone who ever ran an
+/// older version being stuck with the old value, which leaves no file to read them off.
+/// This stands in for that file. Naming the layer matters as much as the value: an
+/// override that is not taking looks identical to one that was never written, until
+/// something says which of the four had the last word.
+fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
+    // Reported as absent rather than fatal, exactly as `settle` treats it, or this could
+    // not be used to work out what is wrong with a config file that will not parse.
+    let configured = Config::load().ok();
+
+    // Each group merges itself, because each has its own `overridden_by`; the reporting is
+    // the only part that is the same for both.
+    let general = [
+        ("default", settings::Options::defaults()),
+        (
+            "config file",
+            configured
+                .as_ref()
+                .map(|cfg| cfg.settings.clone())
+                .unwrap_or_default(),
+        ),
+        ("environment", settings::Options::from_env()?),
+        ("command line", asked.into()),
+    ];
+    let casting = [
+        ("default", cast::Options::defaults()),
+        (
+            "config file",
+            configured
+                .as_ref()
+                .map(|cfg| cfg.cast.clone())
+                .unwrap_or_default(),
+        ),
+        ("environment", cast::Options::from_env()?),
+        ("command line", cast_asked.into()),
+    ];
+
+    let merge = |layers: &[(&str, settings::Options)]| {
+        layers
+            .iter()
+            .fold(settings::Options::default(), |below, (_, layer)| {
+                below.overridden_by(layer.clone())
+            })
+    };
+    let merge_cast = |layers: &[(&str, cast::Options)]| {
+        layers
+            .iter()
+            .fold(cast::Options::default(), |below, (_, layer)| {
+                below.overridden_by(layer.clone())
+            })
+    };
+
+    let mut rows = settings::effective(&general, &merge(&general));
+    // Prefixed because `name` and `port` mean nothing on their own, and because that is
+    // how they are nested in the config file.
+    rows.extend(
+        settings::effective(&casting, &merge_cast(&casting))
+            .into_iter()
+            .map(|setting| settings::Setting {
+                name: format!("cast.{}", setting.name),
+                ..setting
+            }),
+    );
+
+    match Config::path() {
+        Ok(path) => println!("config file  {}", path.display()),
+        Err(e) => println!("config file  not known: {e:#}"),
+    }
+    // The server is the other thing anyone opens this to check. The tokens that sit beside
+    // it in the same file are deliberately never printed.
+    match configured
+        .as_ref()
+        .and_then(|cfg| cfg.server_uri.as_deref())
+    {
+        Some(uri) => println!("server       {uri}"),
+        None => println!("server       none chosen yet"),
+    }
+    println!();
+
+    let name = rows.iter().map(|s| s.name.len()).max().unwrap_or(0);
+    let value = rows.iter().map(|s| s.value.len()).max().unwrap_or(0);
+    for setting in rows {
+        println!(
+            "{:<name$}  {:<value$}  {}",
+            setting.name, setting.value, setting.source
+        );
+    }
+    Ok(())
+}
+
 fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Settings> {
     // A config that cannot be read should not stop `plexmpv login` from writing one, so
     // the layer below is skipped rather than the whole thing failing.

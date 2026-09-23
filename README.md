@@ -115,6 +115,7 @@ The same client without the UI, for scripting.
 | `recent`     | recently added                                |
 | `search`     | search the library                            |
 | `raw`        | GET any server path and pretty-print the JSON |
+| `config`     | show every setting and which layer decided it |
 | `serve`      | run headless, with no terminal UI             |
 
 ## Settings
@@ -131,7 +132,7 @@ value that cannot be used is refused at startup rather than ignored.
 | offer to skip intros | `--skip-intro`/`--no-skip-intro` | `PLEXMPV_SKIP_INTRO` | on          |
 | skip intros unasked | `--skip-intro-always`/`--no-skip-intro-always` | `PLEXMPV_SKIP_INTRO_ALWAYS` | off |
 | offer to skip credits | `--skip-credits`/`--no-skip-credits` | `PLEXMPV_SKIP_CREDITS` | on |
-| hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | none            |
+| hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | on deck         |
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 
 Extra arguments are handed to mpv after plexmpv's own, so yours win:
@@ -182,6 +183,50 @@ spaces.
 
 `PLEXMPV_HIDE_SHELVES` takes a comma separated list; `--hide-shelf` takes one at a time and
 may be repeated.
+
+On Deck is hidden to begin with. It holds the next unwatched episode of a show being
+watched, which is most of what Continue Watching already shows, so the two shelves largely
+repeat each other. Naming any shelf at all replaces that rather than adding to it, so an
+explicit list is also how On Deck is asked back:
+
+```json
+{ "hide_shelves": [] }
+```
+
+That is the difference between absent and empty: absent takes the default, `[]` asks for
+every shelf the server offers.
+
+### Seeing what is in force
+
+Defaults live in the program rather than being written into your config file, so that a
+later version can improve one without everybody who ever ran an older version being stuck
+with the old value. Nothing on disk says what they are, so ask:
+
+```
+plexmpv config
+```
+
+```
+config file  /home/you/.config/plexmpv/config.json
+server       https://192-168-1-10.<hash>.plex.direct:32400
+
+hide_shelves       home.ondeck  default
+log                warn         default
+mpv                mpv          default
+posters            on           default
+cast.enabled       on           default
+cast.name          your-machine default
+cast.port          32500        default
+```
+
+Everything is listed, casting included. Tokens are the one thing never printed, though they
+live in the same file.
+
+The last column is the point. Settings are layered - config file, then environment, then
+command line - and an override that is not taking looks exactly like one that was never
+written. This says which of the four had the last word, so it answers both questions at
+once. It respects whatever you pass it, so `plexmpv config --cast-port 32599` shows that
+flag winning.
 
 Where the server has found an intro or credits, mpv shows `Seek forward to skip intro`
 while it plays; seeking forward during it jumps to the end instead of seeking. No key is
