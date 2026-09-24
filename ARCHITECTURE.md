@@ -46,7 +46,7 @@ program rather than its tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 671 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 1362 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/app.rs` | 1367 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 77 | The whole of items whose listing gave only part |
 | `src/ui/draw.rs` | 643 | Rendering. Reads `App`, never writes it |
@@ -105,7 +105,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:1004`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:1009`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -167,10 +167,17 @@ shaped after it: it asks only where the listing is known to have left something 
 file whose streams are all missing, or an item with no file whose contents were never
 counted - claims the key so repeated redraws fire one request, and stays out of `pending`
 because the listing's own description is already on screen and this only adds to it. What
-comes back lands in `details` (`src/details.rs`), a bounded cache cleared on a server change
-because rating keys mean nothing on a server they did not come from. `draw::described`
-prefers the fetched item when it has arrived and the listed one otherwise, so the panel
-never waits.
+comes back lands in `details` (`src/details.rs`), a bounded cache holding the last
+sixty-four items, evicted oldest-fetched first. `draw::described` prefers the fetched item
+when it has arrived and the listed one otherwise, so the panel never waits.
+
+Being preferred is what decides when the cache has to go. It is cleared on a server change,
+because rating keys mean nothing on a server they did not come from; and it is cleared in
+`App::refresh`, because a refresh is the server saying something changed, and a description
+fetched before that would otherwise be drawn in place of the listing that just corrected it
+- a film watched to the end would go on showing the progress it had when it was first
+looked at. The row under the cursor is asked about again immediately, so clearing costs one
+request rather than a blank panel.
 
 An item with no file is fetched twice over, because the second question is a different one:
 having established that it holds something, the task asks what. `Server::children_described`
@@ -391,7 +398,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1339`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1344`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

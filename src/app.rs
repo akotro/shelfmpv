@@ -834,6 +834,11 @@ impl App {
         let Some(screen) = self.stack.last() else {
             return;
         };
+        // A refresh is the server saying something changed. A description fetched before
+        // that is preferred over the listing when the panel draws, so keeping it would
+        // hide the very correction being fetched - a film watched to the end would go on
+        // showing the progress it had when it was first looked at.
+        self.details.clear();
         let title = screen.title.clone();
         match screen.source.clone() {
             Source::Home => self.load_home(),
@@ -3524,6 +3529,75 @@ mod tests {
             app.details.claim("230"),
             "a track whose streams the listing carried has nothing left to ask"
         );
+    }
+
+    /// A refresh is the server saying that something has changed, which is exactly when a
+    /// description fetched before it stops being trustworthy. It would otherwise be
+    /// preferred over the very listing that just corrected it - so a film watched to the
+    /// end would keep drawing the progress it had when it was first looked at.
+    #[tokio::test]
+    async fn refreshing_drops_descriptions_fetched_before_it() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/77"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Stalker","ratingKey":"77","duration":100,
+                     "viewOffset":50,"Media":[{"videoCodec":"h264","Part":[{"Stream":[
+                        {"streamType":1,"codec":"h264"}]}]}]}
+                ]}}"#,
+            ))
+            .mount(&mock)
+            .await;
+        // What the refresh itself goes out and asks for, so the screen comes back rather
+        // than failing and leaving the test reading a different message.
+        Mock::given(method("GET"))
+            .and(path("/library/sections/1/all"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"movie","title":"Stalker","ratingKey":"77","duration":100,
+                     "viewOffset":99,"Media":[{"videoCodec":"h264","Part":[{}]}]}
+                ]}}"#,
+            ))
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Movies".into(),
+            source: Source::Section("1".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"movie","title":"Stalker","ratingKey":"77","duration":100,
+                     "viewOffset":50,"Media":[{"videoCodec":"h264","Part":[{}]}]}
+                ]}}"#,
+            ),
+        })));
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the film is described in full")
+            .expect("the channel stays open");
+        app.handle(msg);
+        assert!(app.details.get("77").is_some(), "it arrived");
+
+        press(&mut app, KeyCode::Char('r'));
+        assert!(
+            app.details.get("77").is_none(),
+            "what was fetched before the refresh cannot speak for what is after it"
+        );
+
+        // Dropped is only half of it: the row under the cursor has to be asked about
+        // again, or the panel would simply say less than it did a moment ago. The
+        // refreshed screen arrives down the same channel, so take whatever comes.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.details.get("77").is_none() {
+            let msg = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("the film is described again")
+                .expect("the channel stays open");
+            app.handle(msg);
+        }
     }
 
     /// An artist counts nothing, so there is nothing for a list of its contents to say -
