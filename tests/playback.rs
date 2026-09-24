@@ -493,10 +493,15 @@ async fn quitting_right_after_w_still_marks_the_item_watched() {
     app.shutdown().await;
 
     // `expect(1)` above is asserted when the stub drops, but check it here so the
-    // failure names this test rather than a panic in the harness.
-    assert_eq!(
-        stub.received_requests().await.expect("recorded").len(),
-        1,
-        "shutdown should have waited for the scrobble"
-    );
+    // failure names this test rather than a panic in the harness. Counted by path rather
+    // than in total: selecting a row also asks the server to describe it, and that is
+    // nothing to do with whether shutdown waited.
+    let scrobbles = stub
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/:/scrobble")
+        .count();
+    assert_eq!(scrobbles, 1, "shutdown should have waited for the scrobble");
 }

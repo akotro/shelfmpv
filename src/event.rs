@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{self, Event};
 use tokio::sync::mpsc;
 
 use crate::cast;
+use crate::details::Detail;
 use crate::playback::Kind;
 use crate::plex::client::Resource;
 use crate::plex::models::MediaContainer;
@@ -23,6 +24,9 @@ pub enum Msg {
     /// Artwork for a rating key, already decoded so the UI thread only has to encode it
     /// for the terminal.
     Poster(String, Box<image::DynamicImage>),
+    /// The whole of an item whose listing described only part of it, together with what
+    /// it is made of where it is a container rather than a file.
+    Details(Box<Detail>),
     /// A write landed on the server, so what home is showing is now out of date.
     Refresh,
     Tick,

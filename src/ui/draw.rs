@@ -8,7 +8,8 @@ use ratatui::Frame;
 
 use super::theme;
 use crate::app::App;
-use crate::plex::models::Metadata;
+use crate::details::Details;
+use crate::plex::models::{Media, Metadata, Stream};
 use crate::screen::{Pick, Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -296,15 +297,16 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         false => [Rect { height: 0, ..inner }, inner],
     };
 
-    if let Some(Row::Item(item)) = app.screen().and_then(|s| s.selected()) {
-        draw_facts(frame, item, rest);
+    if let Some(Row::Item(listed)) = app.screen().and_then(|s| s.selected()) {
+        let (item, contents) = described(listed, &app.details);
+        draw_facts(frame, item, contents, rest);
     }
     if let Some(key) = &key {
         app.posters.draw(frame, key, art);
     }
 }
 
-fn draw_facts(frame: &mut Frame, item: &Metadata, area: Rect) {
+fn draw_facts(frame: &mut Frame, item: &Metadata, contents: &[Metadata], area: Rect) {
     let mut heading = Vec::new();
     if let Some(context) = context(item) {
         heading.push(Line::styled(context, Style::new().fg(theme::ACCENT)));
@@ -352,31 +354,172 @@ fn draw_facts(frame: &mut Frame, item: &Metadata, area: Rect) {
             Style::new().fg(theme::TEXT),
         ));
     }
-    if let Some(media) = item.best_media() {
-        let specs: Vec<String> = [
-            media
-                .width
-                .zip(media.height)
-                .map(|(w, h)| format!("{w}x{h}")),
-            media.video_codec.clone(),
-            media.audio_codec.clone(),
-            media.container.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if !specs.is_empty() {
-            lines.push(Line::default());
-            lines.push(Line::styled(
-                specs.join("  "),
-                Style::new().fg(theme::FAINT),
-            ));
-        }
+    let specs = specs(item, contents);
+    if !specs.is_empty() {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            specs.join("  "),
+            Style::new().fg(theme::FAINT),
+        ));
     }
     frame.render_widget(
         Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
         body,
     );
+}
+
+/// What the file is, in the order someone reads it: how big the picture is, what kind of
+/// picture it is, then what it is all stored as. Anything the server did not say is left
+/// out rather than shown as a gap.
+/// The fullest description of an item there is to hand.
+///
+/// Most listings describe an item only in part, leaving out the streams and the dynamic
+/// range with them. The whole of it, once fetched, says everything the listing did and
+/// more - so it is preferred whenever it has arrived, and waited for never.
+fn described<'a>(listed: &'a Metadata, details: &'a Details) -> (&'a Metadata, &'a [Metadata]) {
+    match listed
+        .rating_key
+        .as_deref()
+        .and_then(|key| details.get(key))
+    {
+        Some(detail) => (&detail.item, &detail.contents),
+        None => (listed, &[]),
+    }
+}
+
+fn specs(item: &Metadata, contents: &[Metadata]) -> Vec<String> {
+    let Some(media) = item.best_media() else {
+        // Nothing here has a file of its own to describe. An album is still made of files
+        // though, so where they are all the same it can say what they are - and whatever
+        // it is, it can say who put it out.
+        return [alike(contents), item.studio.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+    };
+    let video = item.video_stream();
+    // Sample depth and rate are half the point of a music file and noise on a film, where
+    // nobody asks what the soundtrack was sampled at.
+    let music = video.is_none();
+
+    [
+        media
+            .width
+            .zip(media.height)
+            .map(|(w, h)| format!("{w}x{h}")),
+        media.aspect_ratio.map(|ratio| format!("{ratio:.2}:1")),
+        media.video_frame_rate.clone(),
+        video.and_then(Stream::dynamic_range),
+        // Bit depth is the colour depth of a picture and the sample depth of a sound, so
+        // it goes with whichever of the two the file is for.
+        joined([
+            media.video_codec.clone(),
+            video.and_then(|stream| stream.bit_depth).map(bits),
+        ]),
+        sound(item, media, music),
+        // A lossless music file names its container after its codec, and saying flac
+        // twice is not saying anything more.
+        media
+            .container
+            .clone()
+            .filter(|container| media.audio_codec.as_deref() != Some(container.as_str())),
+        item.best_part().and_then(|part| part.size).map(bytes),
+        media.bitrate.map(|kbps| rate(kbps, music)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The sound of a file as one word, being one fact said in several parts.
+///
+/// Sample depth and rate are given only for music, where they are what a listener asks
+/// about a recording; on a film they are noise, and nobody asks what the soundtrack was
+/// sampled at.
+fn sound(item: &Metadata, media: &Media, music: bool) -> Option<String> {
+    let audio = item.audio_stream();
+    joined([
+        media.audio_codec.clone(),
+        music
+            .then(|| audio.and_then(|stream| stream.bit_depth).map(bits))
+            .flatten(),
+        music
+            .then(|| audio.and_then(|stream| stream.sampling_rate).map(hertz))
+            .flatten(),
+        layout(audio, media),
+        media.object_audio().map(str::to_string),
+    ])
+}
+
+/// What the files inside a container all are, where they all say the same thing.
+///
+/// An album of one format can describe itself. One that mixes them says nothing rather
+/// than letting a single track speak for the rest, and sameness is judged on the words
+/// that would be printed, which is exactly the question being asked.
+fn alike(contents: &[Metadata]) -> Option<String> {
+    let mut sounds = contents
+        .iter()
+        .map(|item| item.best_media().and_then(|media| sound(item, media, true)));
+    let first = sounds.next().flatten()?;
+    sounds
+        .all(|other| other.as_deref() == Some(first.as_str()))
+        .then_some(first)
+}
+
+/// The speaker layout the stream names itself, tidied: ffmpeg writes `5.1(side)` where a
+/// person writes `5.1`. Falls back to counting the channels, which is all a listing gives.
+fn layout(audio: Option<&Stream>, media: &Media) -> Option<String> {
+    audio
+        .and_then(|stream| stream.audio_channel_layout.as_deref())
+        .map(|named| named.split('(').next().unwrap_or(named).trim().to_string())
+        .filter(|named| !named.is_empty())
+        .or_else(|| media.channels())
+}
+
+fn bits(depth: i64) -> String {
+    format!("{depth}-bit")
+}
+
+/// A sampling rate as it is spoken: `44.1 kHz`, `96 kHz`.
+fn hertz(hz: i64) -> String {
+    let khz = hz as f64 / 1000.0;
+    match khz.fract() == 0.0 {
+        true => format!("{khz:.0} kHz"),
+        false => format!("{khz:.1} kHz"),
+    }
+}
+
+/// The parts that exist, spaced; nothing at all if none do.
+fn joined<const N: usize>(parts: [Option<String>; N]) -> Option<String> {
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    match parts.is_empty() {
+        true => None,
+        false => Some(parts.join(" ")),
+    }
+}
+
+/// A file size in the units someone would say it in. Binary units, because that is what
+/// every other tool reports a file as. A decimal below a hundred mebibytes, where whole
+/// numbers would round a music file to uselessness, and none above it.
+fn bytes(size: i64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    let size = size as f64;
+    match size {
+        size if size >= MIB * 1024.0 => format!("{:.1} GiB", size / (MIB * 1024.0)),
+        size if size >= MIB * 100.0 => format!("{:.0} MiB", size / MIB),
+        size => format!("{:.1} MiB", size / MIB),
+    }
+}
+
+/// A bitrate, which Plex gives in kbps.
+///
+/// Music is quoted in kilobits whatever the number - a CD rip is `1411 kbps`, never
+/// `1.4 Mbps` - while anything about a film worth calling a megabit is called one.
+fn rate(kbps: i64, music: bool) -> String {
+    match !music && kbps >= 1000 {
+        true => format!("{:.1} Mbps", kbps as f64 / 1000.0),
+        false => format!("{kbps} kbps"),
+    }
 }
 
 /// The show an episode belongs to, with its place in the run. Nothing for anything else.
@@ -501,6 +644,22 @@ fn format_ms(ms: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::details::Detail;
+
+    /// What the panel would draw for a row: the fetched item where one has arrived, and
+    /// what it is made of where the server said.
+    fn drawn(listed: &Metadata, details: &Details) -> Vec<String> {
+        let (item, contents) = described(listed, details);
+        specs(item, contents)
+    }
+
+    fn held(key: &str, item: Metadata, contents: Vec<Metadata>) -> Detail {
+        Detail {
+            key: key.to_string(),
+            item,
+            contents,
+        }
+    }
 
     #[test]
     fn nobody_controlling_us_takes_up_no_room() {
@@ -529,6 +688,320 @@ mod tests {
         assert_eq!(format_ms(None), "-");
         assert_eq!(format_ms(Some(0)), "-");
         assert_eq!(format_ms(Some(-1)), "-");
+    }
+
+    /// Read in the order someone would ask: how big the picture is, what shape and pace,
+    /// what kind of picture, then what it is stored as and what it costs. Values taken
+    /// verbatim from a 4K disc rip.
+    #[test]
+    fn the_spec_line_says_what_kind_of_picture_it_is() {
+        let item: Metadata = serde_json::from_str(
+            r#"{"title":"Kassa","Media":[{"width":3840,"height":2160,"aspectRatio":1.78,
+                "videoFrameRate":"24p","videoCodec":"hevc","audioCodec":"truehd",
+                "audioChannels":8,"audioProfile":"dolby truehd + dolby atmos",
+                "container":"mkv","bitrate":66831,
+                "Part":[{"size":19655740256,"Stream":[
+                    {"streamType":1,"codec":"hevc","DOVIPresent":true,"colorTrc":"smpte2084"}
+                ]}]}]}"#,
+        )
+        .expect("an item parses");
+
+        assert_eq!(
+            specs(&item, &[]),
+            [
+                "3840x2160",
+                "1.78:1",
+                "24p",
+                "DoVi/HDR10",
+                "hevc",
+                // One fact said in three parts, so it stays one word.
+                "truehd 7.1 Atmos",
+                "mkv",
+                "18.3 GiB",
+                "66.8 Mbps",
+            ]
+        );
+    }
+
+    /// A music file is described by what a listener would ask about - depth, rate, layout -
+    /// none of which is worth saying about a film's soundtrack. Values from a hi-res FLAC.
+    #[test]
+    fn a_track_is_described_by_what_matters_about_a_recording() {
+        let track: Metadata = serde_json::from_str(
+            r#"{"title":"Vampire Empire","type":"track","Media":[{"audioCodec":"flac",
+                "audioChannels":2,"container":"flac","bitrate":3037,
+                "Part":[{"size":89579660,"Stream":[
+                    {"streamType":2,"codec":"flac","bitDepth":24,"samplingRate":96000,
+                     "audioChannelLayout":"stereo","selected":true}
+                ]}]}]}"#,
+        )
+        .expect("an item parses");
+
+        assert_eq!(
+            specs(&track, &[]),
+            [
+                "flac 24-bit 96 kHz stereo",
+                // The container is not repeated: a FLAC file is named after its codec.
+                "85.4 MiB",
+                "3037 kbps",
+            ]
+        );
+    }
+
+    /// The same facts about a film would be noise, so they are left off it - and the
+    /// container is said there, because `mkv` is not what the sound is.
+    #[test]
+    fn a_films_soundtrack_is_not_described_like_a_recording() {
+        let film: Metadata = serde_json::from_str(
+            r#"{"title":"Kassa","type":"episode","Media":[{"width":3840,"height":2160,
+                "videoCodec":"hevc","audioCodec":"truehd","container":"mkv",
+                "audioProfile":"dolby truehd + dolby atmos","bitrate":66831,
+                "Part":[{"size":19655740256,"Stream":[
+                    {"streamType":1,"codec":"hevc","bitDepth":10,"DOVIPresent":true,
+                     "colorTrc":"smpte2084"},
+                    {"streamType":2,"codec":"ac3","audioChannelLayout":"5.1(side)"},
+                    {"streamType":2,"codec":"truehd","bitDepth":24,"samplingRate":48000,
+                     "audioChannelLayout":"7.1","selected":true}
+                ]}]}]}"#,
+        )
+        .expect("an item parses");
+
+        assert_eq!(
+            specs(&film, &[]),
+            [
+                "3840x2160",
+                "DoVi/HDR10",
+                // The depth here is the picture's, not the soundtrack's 24, and the
+                // layout is the track that plays rather than the commentary above it.
+                "hevc 10-bit",
+                "truehd 7.1 Atmos",
+                "mkv",
+                "18.3 GiB",
+                "66.8 Mbps",
+            ]
+        );
+    }
+
+    /// An album is not a file, but it is made of them, so where its tracks all say the
+    /// same thing it can say what they are. Values from a real album, whose eleven tracks
+    /// are one format throughout.
+    #[test]
+    fn an_album_is_described_by_what_its_tracks_turn_out_to_be() {
+        let track = |depth: i64, rate: i64| -> Metadata {
+            serde_json::from_str(&format!(
+                r#"{{"type":"track","Media":[{{"audioCodec":"flac","container":"flac",
+                    "Part":[{{"Stream":[{{"streamType":2,"codec":"flac","bitDepth":{depth},
+                        "samplingRate":{rate},"audioChannelLayout":"stereo"}}]}}]}}]}}"#
+            ))
+            .expect("a track parses")
+        };
+        let album: Metadata = serde_json::from_str(
+            r#"{"title":"Mind Palace Music","type":"album","studio":"Carpark Records"}"#,
+        )
+        .expect("an item parses");
+
+        let alike = vec![track(16, 44_100), track(16, 44_100), track(16, 44_100)];
+        assert_eq!(
+            specs(&album, &alike),
+            ["flac 16-bit 44.1 kHz stereo", "Carpark Records"],
+            "an album of one format can say what it is"
+        );
+
+        // A bonus track at another rate makes the album no single thing, and naming one
+        // of the two would be a claim about the rest that is not true.
+        let mixed = vec![track(16, 44_100), track(24, 96_000)];
+        assert_eq!(
+            specs(&album, &mixed),
+            ["Carpark Records"],
+            "no track speaks for the others"
+        );
+        assert_eq!(
+            specs(&album, &[]),
+            ["Carpark Records"],
+            "and an album whose tracks have not arrived says only what it knows"
+        );
+    }
+
+    /// The tracks reach the panel the same way the rest of a description does, through
+    /// whatever has been fetched for the row the cursor is on.
+    #[test]
+    fn an_albums_tracks_reach_the_panel_once_they_have_been_fetched() {
+        let listed: Metadata = serde_json::from_str(
+            r#"{"title":"Mind Palace Music","type":"album","ratingKey":"229",
+                "studio":"Carpark Records"}"#,
+        )
+        .expect("an item parses");
+        let track: Metadata = serde_json::from_str(
+            r#"{"type":"track","Media":[{"audioCodec":"flac","container":"flac",
+                "Part":[{"Stream":[{"streamType":2,"codec":"flac","bitDepth":24,
+                    "samplingRate":96000,"audioChannelLayout":"stereo"}]}]}]}"#,
+        )
+        .expect("a track parses");
+
+        let mut details = Details::default();
+        assert_eq!(
+            drawn(&listed, &details),
+            ["Carpark Records"],
+            "the listing knows the label and nothing about the files"
+        );
+
+        details.insert(held("229", listed.clone(), vec![track]));
+        assert_eq!(
+            drawn(&listed, &details),
+            ["flac 24-bit 96 kHz stereo", "Carpark Records"],
+        );
+    }
+
+    /// An album has no file of its own, so there are no specifications to give. What it
+    /// can say is who put it out - and the count of what is inside reaches the heading
+    /// only once the whole album has been fetched, since no listing carries it.
+    #[test]
+    fn an_album_says_who_put_it_out_for_want_of_a_file() {
+        let album: Metadata = serde_json::from_str(
+            r#"{"title":"Mind Palace Music","type":"album","year":2023,
+                "studio":"Carpark Records","leafCount":11,"viewedLeafCount":7}"#,
+        )
+        .expect("an item parses");
+
+        assert_eq!(specs(&album, &[]), ["Carpark Records"]);
+        assert!(
+            facts(&album).contains("7/11 watched"),
+            "the heading counts the tracks: {}",
+            facts(&album)
+        );
+
+        let artist: Metadata =
+            serde_json::from_str(r#"{"title":"@","type":"artist"}"#).expect("an item parses");
+        assert!(
+            specs(&artist, &[]).is_empty(),
+            "an artist has neither a file nor a label"
+        );
+    }
+
+    /// ffmpeg names a layout in a way nobody says out loud, and a listing does not name it
+    /// at all - so the stream is preferred, tidied, and counting is the fallback.
+    #[test]
+    fn a_layout_is_taken_from_the_stream_and_read_the_way_it_is_said() {
+        let with = |json: &str| -> Metadata { serde_json::from_str(json).expect("parses") };
+
+        let sided = with(
+            r#"{"Media":[{"audioCodec":"dca","audioChannels":6,"container":"mkv","Part":[{"Stream":[
+                {"streamType":1,"codec":"h264"},
+                {"streamType":2,"audioChannelLayout":"5.1(side)"}
+            ]}]}]}"#,
+        );
+        assert!(
+            specs(&sided, &[]).iter().any(|s| s == "dca 5.1"),
+            "nobody says five point one side: {:?}",
+            specs(&sided, &[])
+        );
+
+        let counted = with(
+            r#"{"Media":[{"audioCodec":"dca","audioChannels":6,"container":"mkv",
+                "Part":[{"Stream":[{"streamType":1,"codec":"h264"}]}]}]}"#,
+        );
+        assert!(
+            specs(&counted, &[]).iter().any(|s| s == "dca 5.1"),
+            "a listing gives only the count, which still comes to the same place: {:?}",
+            specs(&counted, &[])
+        );
+    }
+
+    /// Everything is optional, and anything the server did not say is left out rather than
+    /// shown as a gap - including ordinary range, which is said by saying nothing.
+    #[test]
+    fn the_spec_line_leaves_out_what_the_server_did_not_say() {
+        let sdr: Metadata = serde_json::from_str(
+            r#"{"title":"Murder by the Book","Media":[{"width":1920,"height":1080,
+                "videoCodec":"h264","audioCodec":"aac","audioChannels":2,
+                "container":"mkv","Part":[{"Stream":[
+                    {"streamType":1,"codec":"h264","colorTrc":"bt709"}
+                ]}]}]}"#,
+        )
+        .expect("an item parses");
+        assert_eq!(
+            specs(&sdr, &[]),
+            ["1920x1080", "h264", "aac stereo", "mkv"],
+            "no aspect, pace, range, size or rate was reported, so none is invented"
+        );
+
+        let show: Metadata =
+            serde_json::from_str(r#"{"title":"Slow Horses"}"#).expect("an item parses");
+        assert!(
+            specs(&show, &[]).is_empty(),
+            "a show has no file of its own to describe"
+        );
+    }
+
+    /// The panel must say the same things wherever a row was reached from, so the fuller
+    /// description wins once it arrives - and until it does, the listing still draws
+    /// rather than the panel waiting on it.
+    #[test]
+    fn the_fullest_description_to_hand_is_the_one_drawn() {
+        let listed: Metadata = serde_json::from_str(
+            r#"{"title":"Tony","ratingKey":"21192","Media":[{"width":3836,"height":2072,
+                "videoCodec":"hevc","container":"mkv","Part":[{}]}]}"#,
+        )
+        .expect("an item parses");
+        let whole: Metadata = serde_json::from_str(
+            r#"{"title":"Tony","ratingKey":"21192","Media":[{"width":3836,"height":2072,
+                "videoCodec":"hevc","container":"mkv","Part":[{"Stream":[
+                    {"streamType":1,"DOVIPresent":true,"HDR10PlusPresent":true,
+                     "colorTrc":"smpte2084"}
+                ]}]}]}"#,
+        )
+        .expect("an item parses");
+
+        let mut details = Details::default();
+        assert!(
+            !drawn(&listed, &details).iter().any(|s| s == "DoVi/HDR10+"),
+            "nothing has arrived yet, so the listing is what there is"
+        );
+        assert!(
+            !drawn(&listed, &details).is_empty(),
+            "and it draws rather than waiting"
+        );
+
+        details.insert(held("21192", whole, Vec::new()));
+        assert!(
+            drawn(&listed, &details).iter().any(|s| s == "DoVi/HDR10+"),
+            "once the whole item is here it is what the panel describes"
+        );
+    }
+
+    /// Sizes and rates are read the way someone would say them, not as the raw counts the
+    /// server sends.
+    #[test]
+    fn sizes_and_rates_are_read_the_way_they_are_spoken() {
+        assert_eq!(bytes(19_655_740_256), "18.3 GiB");
+        assert_eq!(bytes(786_432_000), "750 MiB");
+        assert_eq!(
+            bytes(1024 * 1024 * 1024),
+            "1.0 GiB",
+            "the turn happens at a gibibyte, not before it"
+        );
+        assert_eq!(
+            bytes(9_625_332),
+            "9.2 MiB",
+            "a music file rounded to whole mebibytes says almost nothing"
+        );
+
+        assert_eq!(rate(66_831, false), "66.8 Mbps");
+        assert_eq!(rate(1_000, false), "1.0 Mbps");
+        assert_eq!(
+            rate(320, false),
+            "320 kbps",
+            "a rate not worth calling a megabit is not called one"
+        );
+        assert_eq!(
+            rate(3_037, true),
+            "3037 kbps",
+            "music is quoted in kilobits however many there are"
+        );
+
+        assert_eq!(hertz(44_100), "44.1 kHz");
+        assert_eq!(hertz(96_000), "96 kHz", "a whole number needs no decimal");
+        assert_eq!(hertz(48_000), "48 kHz");
     }
 
     #[test]

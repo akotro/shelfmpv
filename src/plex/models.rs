@@ -198,6 +198,9 @@ pub struct Metadata {
     pub viewed_leaf_count: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     pub child_count: Option<i64>,
+    /// Who put it out: a record label on an album, a network on a show.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub studio: Option<String>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     pub last_viewed_at: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
@@ -300,7 +303,29 @@ impl Metadata {
     pub fn best_part(&self) -> Option<&Part> {
         self.best_media()?.part.first()
     }
+
+    /// The video stream of the part that would actually be opened, so that what is
+    /// described is what would play.
+    pub fn video_stream(&self) -> Option<&Stream> {
+        self.best_part()?
+            .stream
+            .iter()
+            .find(|stream| stream.stream_type == Some(VIDEO))
+    }
+
+    /// The audio stream that would actually be heard: the one the server says is selected,
+    /// or the first if it says nothing. A film carries several and only one of them plays.
+    pub fn audio_stream(&self) -> Option<&Stream> {
+        let streams = &self.best_part()?.stream;
+        let audio = || streams.iter().filter(|s| s.stream_type == Some(AUDIO));
+        audio()
+            .find(|stream| stream.selected == Some(true))
+            .or_else(|| audio().next())
+    }
 }
+
+const VIDEO: i64 = 1;
+const AUDIO: i64 = 2;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -321,8 +346,49 @@ pub struct Media {
     pub audio_codec: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub container: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_f64")]
+    pub aspect_ratio: Option<f64>,
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub audio_channels: Option<i64>,
+    /// What the audio really is, past the codec: `dolby truehd + dolby atmos`, `ma + dts:x`,
+    /// `ma`, `lc`. Present at this level, so the object formats can be named without
+    /// asking for the streams.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub audio_profile: Option<String>,
+    /// Already a label rather than a number: `24p`, `60p`, `PAL`.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub video_frame_rate: Option<String>,
     #[serde(default, rename = "Part")]
     pub part: Vec<Part>,
+}
+
+impl Media {
+    /// The object audio format, which the codec alone does not tell you: a TrueHD track
+    /// may or may not carry Atmos, and a DTS-HD MA track may or may not carry DTS:X.
+    pub fn object_audio(&self) -> Option<&'static str> {
+        let profile = self.audio_profile.as_deref()?.to_ascii_lowercase();
+        match () {
+            () if profile.contains("atmos") => Some("Atmos"),
+            () if profile.contains("dts:x") => Some("DTS:X"),
+            () => None,
+        }
+    }
+
+    /// The speaker layout, named the way a viewer would say it.
+    ///
+    /// Counted from the channels rather than read from the stream's own
+    /// `audioChannelLayout`, which is not sent with a library listing. The counts that do
+    /// not have a household name are given as a count, which is at least not wrong.
+    pub fn channels(&self) -> Option<String> {
+        match self.audio_channels? {
+            1 => Some("mono".into()),
+            2 => Some("stereo".into()),
+            6 => Some("5.1".into()),
+            8 => Some("7.1".into()),
+            other if other > 0 => Some(format!("{other}ch")),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -366,11 +432,217 @@ pub struct Stream {
     /// Present only on external subtitle streams.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub key: Option<String>,
+
+    /// Dolby Vision and HDR10+ are announced by flags whose names `camelCase` would never
+    /// produce, so they are named outright. Getting one wrong is not an error - the field
+    /// simply never arrives and everything quietly looks like plain HDR.
+    #[serde(default, rename = "DOVIPresent", deserialize_with = "de::opt_bool")]
+    pub dovi_present: Option<bool>,
+    #[serde(
+        default,
+        rename = "HDR10PlusPresent",
+        deserialize_with = "de::opt_bool"
+    )]
+    pub hdr10_plus_present: Option<bool>,
+    /// The transfer characteristic, which is what says HDR at all: `smpte2084` is PQ and
+    /// `arib-std-b67` is HLG. Anything else, `bt709` included, is ordinary range.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub color_trc: Option<String>,
+    /// Bits per sample. On a video stream this is the colour depth, on an audio stream the
+    /// sample depth - the same word for two different things, which is why it is read off
+    /// whichever stream is being described rather than off the file.
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub bit_depth: Option<i64>,
+    /// Audio only, in Hz.
+    #[serde(default, deserialize_with = "de::opt_i64")]
+    pub sampling_rate: Option<i64>,
+    /// What the stream itself calls its layout: `stereo`, `5.1(side)`, `7.1`. More exact
+    /// than counting the channels, but absent from every listing.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub audio_channel_layout: Option<String>,
+}
+
+/// Transfer characteristics that mean high dynamic range.
+const PQ: &str = "smpte2084";
+const HLG: &str = "arib-std-b67";
+
+impl Stream {
+    /// How the dynamic range should be named, or `None` for ordinary range.
+    ///
+    /// Worked out from the flags rather than taken from the server's own `displayTitle`,
+    /// which reads `4K DoVi/HDR10` - it leads with the resolution, which is already shown
+    /// beside this and would read twice.
+    ///
+    /// Dolby Vision is carried over a base of HDR10 or HDR10+ rather than instead of one,
+    /// and Plex's own apps name both, so these compose rather than choosing a winner.
+    pub fn dynamic_range(&self) -> Option<String> {
+        let dolby_vision = self.dovi_present.unwrap_or(false);
+        let base = if self.hdr10_plus_present.unwrap_or(false) {
+            Some("HDR10+")
+        } else {
+            match self.color_trc.as_deref() {
+                Some(PQ) => Some("HDR10"),
+                Some(HLG) => Some("HLG"),
+                _ => None,
+            }
+        };
+
+        match (dolby_vision, base) {
+            (true, Some(base)) => Some(format!("DoVi/{base}")),
+            // Profile 5 carries no HDR10 base layer to fall back on.
+            (true, None) => Some("DoVi".into()),
+            (false, Some(base)) => Some(base.to_string()),
+            (false, None) => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The codec does not say whether the object formats are there: a TrueHD track may or
+    /// may not carry Atmos, and DTS-HD MA may or may not carry DTS:X. Every profile string
+    /// here is one the library actually holds.
+    #[test]
+    fn object_audio_is_read_off_the_profile_rather_than_the_codec() {
+        let media = |profile: &str| Media {
+            audio_profile: Some(profile.into()),
+            ..Media::default()
+        };
+
+        assert_eq!(
+            media("dolby truehd + dolby atmos").object_audio(),
+            Some("Atmos")
+        );
+        assert_eq!(
+            media("dolby digital plus + dolby atmos").object_audio(),
+            Some("Atmos"),
+            "the carrying codec is not what decides it"
+        );
+        assert_eq!(media("ma + dts:x").object_audio(), Some("DTS:X"));
+        assert_eq!(
+            media("ma").object_audio(),
+            None,
+            "lossless is not the same as object audio"
+        );
+        assert_eq!(media("lc").object_audio(), None);
+        assert_eq!(Media::default().object_audio(), None);
+        assert_eq!(
+            media("Dolby TrueHD + Dolby Atmos").object_audio(),
+            Some("Atmos"),
+            "the server's wording is not promised to stay lower case"
+        );
+    }
+
+    /// A layout is what a viewer would say, and the counts without a household name are
+    /// given as counts rather than guessed at.
+    #[test]
+    fn a_speaker_layout_is_named_where_it_has_a_name() {
+        let media = |channels: i64| Media {
+            audio_channels: Some(channels),
+            ..Media::default()
+        };
+
+        assert_eq!(media(8).channels().as_deref(), Some("7.1"));
+        assert_eq!(media(6).channels().as_deref(), Some("5.1"));
+        assert_eq!(media(2).channels().as_deref(), Some("stereo"));
+        assert_eq!(media(1).channels().as_deref(), Some("mono"));
+        assert_eq!(
+            media(3).channels().as_deref(),
+            Some("3ch"),
+            "no household name, so it is counted rather than invented"
+        );
+        assert_eq!(Media::default().channels(), None);
+    }
+
+    /// The flags Plex announces dynamic range with are not names `camelCase` produces, so
+    /// a wrong guess is silent: the field never arrives and Dolby Vision quietly reads as
+    /// plain HDR. Parsed from the server's own wording rather than built by hand.
+    #[test]
+    fn dolby_vision_is_named_alongside_the_base_layer_it_rides_on() {
+        let stream = |json: &str| serde_json::from_str::<Stream>(json).expect("a stream parses");
+
+        // Taken verbatim from a 4K disc rip; the server renders this "4K DoVi/HDR10+".
+        assert_eq!(
+            stream(
+                r#"{"streamType":1,"codec":"hevc","DOVIPresent":true,
+                    "HDR10PlusPresent":true,"colorTrc":"smpte2084"}"#
+            )
+            .dynamic_range()
+            .as_deref(),
+            Some("DoVi/HDR10+"),
+            "both are named, because one is carried over the other"
+        );
+
+        assert_eq!(
+            stream(r#"{"streamType":1,"DOVIPresent":true,"colorTrc":"smpte2084"}"#)
+                .dynamic_range()
+                .as_deref(),
+            Some("DoVi/HDR10")
+        );
+        assert_eq!(
+            stream(r#"{"streamType":1,"colorTrc":"smpte2084"}"#)
+                .dynamic_range()
+                .as_deref(),
+            Some("HDR10")
+        );
+        assert_eq!(
+            stream(r#"{"streamType":1,"colorTrc":"arib-std-b67"}"#)
+                .dynamic_range()
+                .as_deref(),
+            Some("HLG")
+        );
+        assert_eq!(
+            stream(r#"{"streamType":1,"DOVIPresent":true}"#)
+                .dynamic_range()
+                .as_deref(),
+            Some("DoVi"),
+            "profile 5 has no HDR10 base layer to fall back on"
+        );
+        assert_eq!(
+            stream(r#"{"streamType":1,"codec":"h264","colorTrc":"bt709"}"#).dynamic_range(),
+            None,
+            "ordinary range is said by saying nothing"
+        );
+        assert_eq!(
+            stream(r#"{"streamType":1,"codec":"h264"}"#).dynamic_range(),
+            None,
+            "a server that mentions no colour at all is not HDR"
+        );
+    }
+
+    /// What is described has to be what would play, so the stream is taken from the part
+    /// that would actually be opened rather than from whichever version came first.
+    #[test]
+    fn the_video_stream_described_is_the_one_that_would_play() {
+        let item: Metadata = serde_json::from_str(
+            r#"{"title":"Kassa","Media":[{"videoCodec":"hevc","Part":[{"Stream":[
+                {"streamType":2,"codec":"truehd","DOVIPresent":true},
+                {"streamType":1,"codec":"hevc","colorTrc":"smpte2084"}
+            ]}]}]}"#,
+        )
+        .expect("an item parses");
+
+        let video = item.video_stream().expect("there is a video stream");
+        assert_eq!(video.codec.as_deref(), Some("hevc"));
+        assert_eq!(
+            video.dynamic_range().as_deref(),
+            Some("HDR10"),
+            "and not the audio stream, which is listed first and carries a stray flag"
+        );
+
+        let music: Metadata = serde_json::from_str(
+            r#"{"title":"a track","Media":[{"Part":[{"Stream":[
+                {"streamType":2,"codec":"flac"}
+            ]}]}]}"#,
+        )
+        .expect("an item parses");
+        assert!(
+            music.video_stream().is_none(),
+            "nothing to say about the picture when there is none"
+        );
+    }
 
     /// A name written into a config file has to survive libraries being added and removed,
     /// and the obvious name does not: `hubIdentifier` has the library's number in it.

@@ -7,6 +7,7 @@ use tokio::task::JoinSet;
 use crate::cast;
 use crate::config::Config;
 use crate::connect;
+use crate::details::{Detail, Details};
 use crate::event::{Letter, Load, Msg, Narrowing, Playback, Refine, Sorting, Source};
 use crate::playback::{self, Kind};
 use crate::plex::events;
@@ -58,6 +59,9 @@ pub struct App {
     /// Replaced with `Posters::detect()` once the terminal has been asked what it can
     /// draw. Disabled until then, so nothing fetches artwork it cannot show.
     pub posters: Posters,
+    /// The whole of items whose listing described only part of them, so the detail panel
+    /// says the same things wherever a row was reached from.
+    pub details: Details,
     /// Set when plexmpv is castable. Everything that happens to playback is mirrored
     /// here so remote controllers see it.
     pub cast: Option<std::sync::Arc<cast::Shared>>,
@@ -112,6 +116,7 @@ impl App {
             tick: 0,
             quit: false,
             posters: Posters::disabled(),
+            details: Details::default(),
             home: HomeRows::default(),
             cast: None,
             hidden_shelves: Vec::new(),
@@ -166,10 +171,77 @@ impl App {
             Msg::Playback(playback) => self.on_playback(playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster(key, image) => self.posters.insert(key, *image),
+            Msg::Details(detail) => self.details.insert(*detail),
         }
         // Every message that can move the cursor lands here, so this is the one place
-        // the poster has to be kept in step with the selection.
+        // the selection's artwork and full description have to be kept in step with it.
         self.fetch_poster();
+        self.fetch_details();
+    }
+
+    /// Fetches the whole of the selected item when the listing it came from described
+    /// only part of it.
+    ///
+    /// Which listings carry the streams is the server's business and is not consistent,
+    /// so what is missing is checked for rather than inferred from where the row came
+    /// from. Deliberately not counted in `pending`: the listing's own description already
+    /// draws, and this only ever adds to it.
+    fn fetch_details(&mut self) {
+        let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
+            return;
+        };
+        // Worth asking only where the listing is known to have left something out. A file
+        // whose streams are missing cannot say what kind of picture or sound it is; an
+        // item with no file is described by what is inside it instead, and albums are
+        // the kind that arrive without that count while shows and seasons carry theirs.
+        let missing = match item.best_media() {
+            Some(_) => item.video_stream().is_none() && item.audio_stream().is_none(),
+            None => item.leaf_count.is_none(),
+        };
+        if !missing {
+            return;
+        }
+        let Some(key) = item.rating_key.clone() else {
+            return;
+        };
+        if !self.details.claim(&key) {
+            return;
+        }
+
+        let (server, tx) = (self.server.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let item = match server.metadata(&key).await {
+                Ok(container) => container.metadata.into_iter().next(),
+                // What the listing gave is still on screen; a fuller description is an
+                // addition to it, not a precondition for it.
+                Err(e) => return tracing::warn!(key, "details: {e:#}"),
+            };
+            let Some(item) = item else {
+                return tracing::warn!(key, "details: the server returned no item");
+            };
+
+            // An album is not a file, so there is nothing about it to describe except what
+            // it is made of - asked for with its streams, which children otherwise leave
+            // out. Only where the item says it holds something: an album counts its
+            // tracks, an artist does not count its songs.
+            let contents = match item.best_media().is_none() && item.leaf_count.is_some() {
+                true => match server.children_described(&key).await {
+                    Ok(container) => container.metadata,
+                    Err(e) => {
+                        tracing::warn!(key, "details: contents: {e:#}");
+                        Vec::new()
+                    }
+                },
+                false => Vec::new(),
+            };
+
+            let detail = Detail {
+                key,
+                item,
+                contents,
+            };
+            let _ = tx.send(Msg::Details(Box::new(detail))).await;
+        });
     }
 
     fn fetch_poster(&mut self) {
@@ -1050,6 +1122,7 @@ impl App {
                 }
                 // Rating keys only mean anything on the server they came from.
                 self.posters.clear();
+                self.details.clear();
                 self.stack.clear();
                 self.home = HomeRows::default();
                 self.status = Some(format!("on {name}"));
@@ -1293,6 +1366,8 @@ mod tests {
     use crate::plex::models::Envelope;
     use crate::plex::Http;
     use ratatui::crossterm::event::{Event, KeyEvent};
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn container(json: &str) -> MediaContainer {
         serde_json::from_str::<Envelope>(json)
@@ -1371,8 +1446,8 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn home_leads_with_continue_watching_and_skips_empty_groups() {
+    #[tokio::test]
+    async fn home_leads_with_continue_watching_and_skips_empty_groups() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -1388,15 +1463,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_cursor_starts_on_the_first_real_row_not_a_header() {
+    #[tokio::test]
+    async fn the_cursor_starts_on_the_first_real_row_not_a_header() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         assert_eq!(app.screen().unwrap().state.selected(), Some(1));
     }
 
-    #[test]
-    fn moving_down_steps_over_headers() {
+    #[tokio::test]
+    async fn moving_down_steps_over_headers() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -1404,8 +1479,8 @@ mod tests {
         assert_eq!(app.screen().unwrap().state.selected(), Some(3));
     }
 
-    #[test]
-    fn the_cursor_stops_at_the_ends_instead_of_wrapping() {
+    #[tokio::test]
+    async fn the_cursor_stops_at_the_ends_instead_of_wrapping() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -1418,8 +1493,8 @@ mod tests {
         assert_eq!(app.screen().unwrap().state.selected(), Some(4));
     }
 
-    #[test]
-    fn first_and_last_jumps_land_on_real_rows() {
+    #[tokio::test]
+    async fn first_and_last_jumps_land_on_real_rows() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -1481,8 +1556,8 @@ mod tests {
         assert_eq!(app.screen().unwrap().title, "plexmpv");
     }
 
-    #[test]
-    fn back_at_the_root_is_a_no_op() {
+    #[tokio::test]
+    async fn back_at_the_root_is_a_no_op() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -1528,8 +1603,8 @@ mod tests {
         assert_eq!(app.pending, 1);
     }
 
-    #[test]
-    fn a_remote_asking_for_something_this_server_does_not_have_says_so() {
+    #[tokio::test]
+    async fn a_remote_asking_for_something_this_server_does_not_have_says_so() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::Cast {
             container: container(r#"{"MediaContainer":{}}"#),
@@ -1543,8 +1618,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_remote_asking_for_something_unplayable_reports_why() {
+    #[tokio::test]
+    async fn a_remote_asking_for_something_unplayable_reports_why() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::Cast {
             container: container(
@@ -1557,8 +1632,8 @@ mod tests {
         assert!(app.status.is_some());
     }
 
-    #[test]
-    fn a_remote_stopping_playback_clears_what_is_playing() {
+    #[tokio::test]
+    async fn a_remote_stopping_playback_clears_what_is_playing() {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
@@ -1571,8 +1646,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_remotes_volume_shows_up_on_the_timeline_even_though_mpv_is_never_asked() {
+    #[tokio::test]
+    async fn a_remotes_volume_shows_up_on_the_timeline_even_though_mpv_is_never_asked() {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
@@ -1583,8 +1658,8 @@ mod tests {
         assert!(line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("volume=\"40\""));
     }
 
-    #[test]
-    fn a_direction_from_a_remote_moves_the_list_like_a_keypress_would() {
+    #[tokio::test]
+    async fn a_direction_from_a_remote_moves_the_list_like_a_keypress_would() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         let before = app.screen().unwrap().state.selected();
@@ -1593,8 +1668,8 @@ mod tests {
         assert_ne!(app.screen().unwrap().state.selected(), before);
     }
 
-    #[test]
-    fn a_remote_can_go_back_out_of_a_screen() {
+    #[tokio::test]
+    async fn a_remote_can_go_back_out_of_a_screen() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(Msg::Loaded(Box::new(library_load())));
@@ -1605,8 +1680,8 @@ mod tests {
     }
 
     /// Home is the bottom of the stack, so one press unwinds however deep we are.
-    #[test]
-    fn a_remote_can_go_home_from_anywhere() {
+    #[tokio::test]
+    async fn a_remote_can_go_home_from_anywhere() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(Msg::Loaded(Box::new(library_load())));
@@ -1617,8 +1692,8 @@ mod tests {
         assert_eq!(app.stack.len(), 1);
     }
 
-    #[test]
-    fn what_is_playing_locally_is_what_remotes_are_told() {
+    #[tokio::test]
+    async fn what_is_playing_locally_is_what_remotes_are_told() {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
@@ -1637,8 +1712,8 @@ mod tests {
     /// Building a queue is a round trip, so it lands after playback was announced and
     /// has already moved on. Applying it must add the queue and nothing else - re-sending
     /// the whole of what is playing would walk the position back to the start.
-    #[test]
-    fn the_queue_catches_up_without_rewinding_what_is_playing() {
+    #[tokio::test]
+    async fn the_queue_catches_up_without_rewinding_what_is_playing() {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Kassa"));
@@ -1679,8 +1754,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn playback_failing_leaves_remotes_showing_nothing_playing() {
+    #[tokio::test]
+    async fn playback_failing_leaves_remotes_showing_nothing_playing() {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
@@ -1693,8 +1768,8 @@ mod tests {
 
     /// Casting is optional, so every path that touches the timeline has to cope with
     /// there not being one.
-    #[test]
-    fn playback_works_the_same_when_nothing_is_castable() {
+    #[tokio::test]
+    async fn playback_works_the_same_when_nothing_is_castable() {
         let (mut app, _rx) = test_app();
         assert!(app.cast.is_none());
         app.handle(started("Stalker"));
@@ -1710,8 +1785,8 @@ mod tests {
         assert!(app.playing.is_none());
     }
 
-    #[test]
-    fn an_item_with_no_file_explains_itself_rather_than_starting_mpv() {
+    #[tokio::test]
+    async fn an_item_with_no_file_explains_itself_rather_than_starting_mpv() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -1725,8 +1800,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn playback_progress_drives_the_status_bar() {
+    #[tokio::test]
+    async fn playback_progress_drives_the_status_bar() {
         let (mut app, _rx) = test_app();
 
         app.handle(started("Stalker (1979)"));
@@ -1744,8 +1819,8 @@ mod tests {
         assert!(playing.paused);
     }
 
-    #[test]
-    fn moving_to_the_next_episode_records_the_last_one_without_stopping_the_player() {
+    #[tokio::test]
+    async fn moving_to_the_next_episode_records_the_last_one_without_stopping_the_player() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(started("Andor - S01E01"));
@@ -2110,8 +2185,8 @@ mod tests {
         assert_eq!(item.view_offset, Some(300));
     }
 
-    #[test]
-    fn a_playback_failure_surfaces_in_the_status_bar() {
+    #[tokio::test]
+    async fn a_playback_failure_surfaces_in_the_status_bar() {
         let (mut app, _rx) = test_app();
         app.handle(started("Stalker"));
 
@@ -2142,8 +2217,8 @@ mod tests {
         assert!(!item.is_watched(), "and back again");
     }
 
-    #[test]
-    fn an_item_without_a_rating_key_cannot_be_opened() {
+    #[tokio::test]
+    async fn an_item_without_a_rating_key_cannot_be_opened() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Broken".into(),
@@ -2167,8 +2242,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_search_prompt_edits_and_cancels() {
+    #[tokio::test]
+    async fn the_search_prompt_edits_and_cancels() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -2183,8 +2258,8 @@ mod tests {
         assert_eq!(typed(&app), None);
     }
 
-    #[test]
-    fn keys_typed_into_the_search_prompt_do_not_reach_the_list() {
+    #[tokio::test]
+    async fn keys_typed_into_the_search_prompt_do_not_reach_the_list() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         let before = app.screen().unwrap().state.selected();
@@ -2198,8 +2273,8 @@ mod tests {
         assert_eq!(app.screen().unwrap().state.selected(), before);
     }
 
-    #[test]
-    fn an_empty_search_does_not_open_a_screen() {
+    #[tokio::test]
+    async fn an_empty_search_does_not_open_a_screen() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -2340,8 +2415,8 @@ mod tests {
         assert_eq!(labels(&app), all);
     }
 
-    #[test]
-    fn help_opens_on_question_mark_and_any_key_dismisses_it() {
+    #[tokio::test]
+    async fn help_opens_on_question_mark_and_any_key_dismisses_it() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -2354,8 +2429,8 @@ mod tests {
         assert!(!app.quit);
     }
 
-    #[test]
-    fn quitting_sets_the_flag() {
+    #[tokio::test]
+    async fn quitting_sets_the_flag() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
@@ -2363,8 +2438,8 @@ mod tests {
         assert!(app.quit);
     }
 
-    #[test]
-    fn a_failed_request_surfaces_as_status_and_clears_the_spinner() {
+    #[tokio::test]
+    async fn a_failed_request_surfaces_as_status_and_clears_the_spinner() {
         let (mut app, _rx) = test_app();
         app.pending = 1;
         app.handle(Msg::Failed("boom".into()));
@@ -3177,5 +3252,324 @@ mod tests {
         assert_eq!(app.pending, 0);
         assert_eq!(app.stack.len(), 1);
         assert!(app.status.is_none());
+    }
+
+    /// A listing as most of them arrive: `Media` and `Part`, but no `Stream` records
+    /// under them, so nothing that lives on a stream can be shown from it alone.
+    fn partial_load() -> Msg {
+        Msg::Loaded(Box::new(Load::Screen {
+            title: "Recently Added".into(),
+            source: Source::Hub("/library/sections/1/all?sort=addedAt:desc".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"movie","title":"Tony","year":2026,"ratingKey":"21192",
+                     "Media":[{"width":3836,"height":2072,"videoCodec":"hevc",
+                               "container":"mkv","Part":[{"size":20187433984}]}]}
+                ]}}"#,
+            ),
+        }))
+    }
+
+    fn app_against(mock: &MockServer) -> (App, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel(16);
+        let server = Server::new(
+            Http::new("test-client").expect("client builds"),
+            mock.uri(),
+            "token".into(),
+            Some("test-machine".into()),
+        );
+        (App::new(server, tx), rx)
+    }
+
+    /// Which listings carry the streams is the server's business and is not consistent,
+    /// so what the panel can say must not depend on which shelf a row was reached from.
+    /// The rest of the item is fetched for whatever is being looked at.
+    #[tokio::test]
+    async fn an_item_its_listing_described_only_in_part_is_fetched_in_full() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/21192"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Tony","ratingKey":"21192",
+                     "Media":[{"width":3836,"height":2072,"videoCodec":"hevc",
+                               "container":"mkv","Part":[{"size":20187433984,"Stream":[
+                                   {"streamType":1,"codec":"hevc","DOVIPresent":true,
+                                    "HDR10PlusPresent":true,"colorTrc":"smpte2084"}
+                               ]}]}]}
+                ]}}"#,
+            ))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        app.handle(partial_load());
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the rest of the item should be fetched")
+            .expect("the channel stays open");
+        app.handle(msg);
+
+        let range = app
+            .details
+            .get("21192")
+            .and_then(|held| held.item.video_stream())
+            .and_then(crate::plex::models::Stream::dynamic_range);
+        assert_eq!(
+            range.as_deref(),
+            Some("DoVi/HDR10+"),
+            "what the listing left out is what the fetch is for"
+        );
+    }
+
+    /// Music is described by its streams as much as film is, and no music listing carries
+    /// them either, so a track is asked about on the same terms.
+    #[tokio::test]
+    async fn a_track_is_fetched_in_full_the_same_as_anything_else() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/8432"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"track","title":"Vampire Empire","ratingKey":"8432",
+                     "Media":[{"audioCodec":"flac","container":"flac","bitrate":3037,
+                       "Part":[{"size":89579660,"Stream":[
+                           {"streamType":2,"codec":"flac","bitDepth":24,
+                            "samplingRate":96000,"audioChannelLayout":"stereo"}
+                       ]}]}]}
+                ]}}"#,
+            ))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Mind Palace Music".into(),
+            source: Source::Children("229".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"track","title":"Vampire Empire","ratingKey":"8432",
+                     "Media":[{"audioCodec":"flac","container":"flac","bitrate":3037,
+                               "Part":[{"size":89579660}]}]}
+                ]}}"#,
+            ),
+        })));
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a track should be asked about, having no streams either")
+            .expect("the channel stays open");
+        app.handle(msg);
+
+        let depth = app
+            .details
+            .get("8432")
+            .and_then(|held| held.item.audio_stream())
+            .and_then(|stream| stream.bit_depth);
+        assert_eq!(
+            depth,
+            Some(24),
+            "what the listing left out is the recording"
+        );
+    }
+
+    /// An album has no file, so nothing about streams applies - but no listing says how
+    /// many tracks are on one either, so it is still worth asking. Shows and seasons do
+    /// carry that count, and an artist has nothing to count at all.
+    #[tokio::test]
+    async fn an_album_is_asked_about_because_no_listing_says_what_is_on_it() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/229"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"album","title":"Mind Palace Music","ratingKey":"229",
+                     "studio":"Carpark Records","leafCount":11,"viewedLeafCount":7}
+                ]}}"#,
+            ))
+            .expect(1)
+            .mount(&mock)
+            .await;
+        // Children leave the streams out unless asked, and without them there is nothing
+        // to say about the tracks - so the request that is made has to be the asking one.
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/229/children"))
+            .and(query_param("includeElements", "Stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"size":2,"Metadata":[
+                    {"type":"track","title":"Parapet","ratingKey":"230",
+                     "Media":[{"audioCodec":"flac","container":"flac",
+                       "Part":[{"Stream":[{"streamType":2,"codec":"flac","bitDepth":16,
+                           "samplingRate":44100,"audioChannelLayout":"stereo"}]}]}]},
+                    {"type":"track","title":"Nanou2","ratingKey":"231",
+                     "Media":[{"audioCodec":"flac","container":"flac",
+                       "Part":[{"Stream":[{"streamType":2,"codec":"flac","bitDepth":16,
+                           "samplingRate":44100,"audioChannelLayout":"stereo"}]}]}]}
+                ]}}"#,
+            ))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Albums".into(),
+            source: Source::Section("3".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"album","title":"Mind Palace Music","ratingKey":"229","year":2023}
+                ]}}"#,
+            ),
+        })));
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("an album should be asked about")
+            .expect("the channel stays open");
+        app.handle(msg);
+
+        assert_eq!(
+            app.details.get("229").and_then(|held| held.item.leaf_count),
+            Some(11),
+            "what the listing left out is the count of what is inside"
+        );
+        assert_eq!(
+            app.details
+                .get("229")
+                .map(|held| held.contents.len())
+                .unwrap_or_default(),
+            2,
+            "an album is not a file, so it is described by the files it is made of"
+        );
+        assert_eq!(
+            app.details
+                .get("229")
+                .and_then(|held| held.contents.first())
+                .and_then(|track| track.audio_stream())
+                .and_then(|stream| stream.sampling_rate),
+            Some(44_100),
+            "and the tracks have to arrive with their streams to be any use"
+        );
+    }
+
+    /// A listing that already carried the streams has nothing left to ask about, an item
+    /// whose count the listing gave has nothing left either, and an item with no file
+    /// behind it has nothing to ask about at all.
+    #[tokio::test]
+    async fn an_item_already_described_in_full_is_left_alone() {
+        let mock = MockServer::start().await;
+        // Any request at all is the failure this is looking for.
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"MediaContainer":{}}"#))
+            .expect(0)
+            .mount(&mock)
+            .await;
+
+        let (mut app, _rx) = app_against(&mock);
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Continue Watching".into(),
+            source: Source::Hub("/hubs/continueWatching".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"episode","title":"Cautionary Tale","ratingKey":"31000",
+                     "Media":[{"width":3840,"height":1920,"videoCodec":"hevc",
+                               "container":"mkv","Part":[{"size":6553600000,"Stream":[
+                                   {"streamType":1,"codec":"hevc","DOVIPresent":true,
+                                    "HDR10PlusPresent":true,"colorTrc":"smpte2084"}
+                               ]}]}]}
+                ]}}"#,
+            ),
+        })));
+
+        assert!(
+            app.details.claim("31000"),
+            "the item was never asked about, so the question is still open"
+        );
+
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "TV Shows".into(),
+            source: Source::Section("2".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"show","title":"Slow Horses","ratingKey":"40000",
+                     "leafCount":36,"viewedLeafCount":30}
+                ]}}"#,
+            ),
+        })));
+        assert!(
+            app.details.claim("40000"),
+            "a listing that counted the episodes left nothing to ask"
+        );
+
+        // A track has no video stream by its nature, so having none cannot be what makes
+        // a file look unfinished - what matters is whether any stream arrived at all.
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Mind Palace Music".into(),
+            source: Source::Children("229".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"track","title":"Parapet","ratingKey":"230",
+                     "Media":[{"audioCodec":"flac","container":"flac","bitrate":823,
+                       "Part":[{"size":9625332,"Stream":[
+                           {"streamType":2,"codec":"flac","bitDepth":16,
+                            "samplingRate":44100,"audioChannelLayout":"stereo"}
+                       ]}]}]}
+                ]}}"#,
+            ),
+        })));
+        assert!(
+            app.details.claim("230"),
+            "a track whose streams the listing carried has nothing left to ask"
+        );
+    }
+
+    /// An artist counts nothing, so there is nothing for a list of its contents to say -
+    /// and asking for one anyway would be a request per artist walked past.
+    #[tokio::test]
+    async fn an_artist_is_not_asked_what_it_is_made_of() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/300"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"artist","title":"Aphex Twin","ratingKey":"300"}
+                ]}}"#,
+            ))
+            .expect(1)
+            .mount(&mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/300/children"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Artists".into(),
+            source: Source::Section("3".into()),
+            container: container(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"artist","title":"Aphex Twin","ratingKey":"300"}
+                ]}}"#,
+            ),
+        })));
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the artist itself is still asked about")
+            .expect("the channel stays open");
+        app.handle(msg);
+
+        assert!(
+            app.details
+                .get("300")
+                .is_some_and(|held| held.contents.is_empty()),
+            "nothing was asked for and nothing came back"
+        );
     }
 }

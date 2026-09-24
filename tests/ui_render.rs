@@ -131,8 +131,8 @@ fn home_loads() -> [Load; 3] {
     ]
 }
 
-#[test]
-fn the_home_screen_leads_with_continue_watching() {
+#[tokio::test]
+async fn the_home_screen_leads_with_continue_watching() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -155,8 +155,8 @@ fn the_home_screen_leads_with_continue_watching() {
     assert!(screen[6].contains("Movies  (movie)"), "{:?}", screen[6]);
 }
 
-#[test]
-fn the_detail_pane_describes_the_selected_item() {
+#[tokio::test]
+async fn the_detail_pane_describes_the_selected_item() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -179,8 +179,8 @@ fn the_detail_pane_describes_the_selected_item() {
     assert!(detail.contains("1920x1080  h264  eac3"), "{detail}");
 }
 
-#[test]
-fn the_detail_pane_is_blank_for_a_library_row() {
+#[tokio::test]
+async fn the_detail_pane_is_blank_for_a_library_row() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -191,8 +191,8 @@ fn the_detail_pane_is_blank_for_a_library_row() {
     assert!(!detail_pane(&mut app).contains("Junk"));
 }
 
-#[test]
-fn the_breadcrumb_tracks_the_navigation_stack() {
+#[tokio::test]
+async fn the_breadcrumb_tracks_the_navigation_stack() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(Msg::Loaded(Box::new(Load::Screen {
@@ -216,8 +216,8 @@ fn the_breadcrumb_tracks_the_navigation_stack() {
     );
 }
 
-#[test]
-fn watch_state_markers_distinguish_seen_partial_and_unseen() {
+#[tokio::test]
+async fn watch_state_markers_distinguish_seen_partial_and_unseen() {
     let (mut app, _rx) = test_app();
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Andor".into(),
@@ -252,8 +252,8 @@ fn watch_state_markers_distinguish_seen_partial_and_unseen() {
     );
 }
 
-#[test]
-fn the_status_bar_shows_hints_when_idle() {
+#[tokio::test]
+async fn the_status_bar_shows_hints_when_idle() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -264,8 +264,8 @@ fn the_status_bar_shows_hints_when_idle() {
     );
 }
 
-#[test]
-fn the_status_bar_shows_the_position_while_mpv_plays() {
+#[tokio::test]
+async fn the_status_bar_shows_the_position_while_mpv_plays() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(started("Stalker (1979)"));
@@ -293,8 +293,8 @@ fn the_status_bar_shows_the_position_while_mpv_plays() {
     );
 }
 
-#[test]
-fn a_paused_player_looks_different_from_a_playing_one() {
+#[tokio::test]
+async fn a_paused_player_looks_different_from_a_playing_one() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(started("Stalker"));
@@ -312,8 +312,8 @@ fn a_paused_player_looks_different_from_a_playing_one() {
     );
 }
 
-#[test]
-fn an_error_takes_the_status_bar_back_from_the_player() {
+#[tokio::test]
+async fn an_error_takes_the_status_bar_back_from_the_player() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(started("Stalker"));
@@ -323,8 +323,8 @@ fn an_error_takes_the_status_bar_back_from_the_player() {
     assert!(status.contains("server went away"), "{status:?}");
 }
 
-#[test]
-fn the_header_spins_while_a_request_is_in_flight() {
+#[tokio::test]
+async fn the_header_spins_while_a_request_is_in_flight() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -339,8 +339,8 @@ fn the_header_spins_while_a_request_is_in_flight() {
     assert_ne!(first, second, "the spinner should advance with ticks");
 }
 
-#[test]
-fn the_status_bar_distinguishes_the_two_prompts_while_typing() {
+#[tokio::test]
+async fn the_status_bar_distinguishes_the_two_prompts_while_typing() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -357,8 +357,8 @@ fn the_status_bar_distinguishes_the_two_prompts_while_typing() {
     assert!(render(&mut app, 100, 8)[7].starts_with(" search: bear"));
 }
 
-#[test]
-fn the_help_popup_covers_the_list_and_lists_the_keys() {
+#[tokio::test]
+async fn the_help_popup_covers_the_list_and_lists_the_keys() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -381,8 +381,8 @@ fn the_help_popup_covers_the_list_and_lists_the_keys() {
     );
 }
 
-#[test]
-fn an_error_replaces_the_hints() {
+#[tokio::test]
+async fn an_error_replaces_the_hints() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.pending = 1;
@@ -394,8 +394,8 @@ fn an_error_replaces_the_hints() {
     );
 }
 
-#[test]
-fn nothing_loaded_yet_renders_a_loading_frame_rather_than_panicking() {
+#[tokio::test]
+async fn nothing_loaded_yet_renders_a_loading_frame_rather_than_panicking() {
     let (mut app, _rx) = test_app();
 
     let screen = render(&mut app, 60, 6).join("\n");
@@ -453,8 +453,8 @@ async fn no_artwork_slot_is_reserved_when_the_terminal_cannot_draw_one() {
     );
 }
 
-#[test]
-fn an_empty_library_renders_an_empty_list_without_panicking() {
+#[tokio::test]
+async fn an_empty_library_renders_an_empty_list_without_panicking() {
     let (mut app, _rx) = test_app();
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Empty".into(),
@@ -466,8 +466,8 @@ fn an_empty_library_renders_an_empty_list_without_panicking() {
     assert!(screen[0].contains("Empty"), "{:?}", screen[0]);
 }
 
-#[test]
-fn a_narrow_terminal_still_renders() {
+#[tokio::test]
+async fn a_narrow_terminal_still_renders() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
@@ -475,8 +475,8 @@ fn a_narrow_terminal_still_renders() {
     assert_eq!(screen.len(), 5);
 }
 
-#[test]
-fn long_titles_are_clipped_rather_than_wrapping_the_list() {
+#[tokio::test]
+async fn long_titles_are_clipped_rather_than_wrapping_the_list() {
     let (mut app, _rx) = test_app();
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Movies".into(),

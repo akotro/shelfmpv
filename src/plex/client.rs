@@ -548,6 +548,17 @@ impl Server {
             .await
     }
 
+    /// The same call, asked to include the `Stream` records it otherwise leaves out. Worth
+    /// the extra payload only for a handful of children at a time - which is what an album
+    /// is, and why it is not how whole pages of a library are fetched.
+    pub async fn children_described(&self, rating_key: &str) -> Result<MediaContainer> {
+        self.container(
+            &format!("/library/metadata/{rating_key}/children?includeElements=Stream"),
+            None,
+        )
+        .await
+    }
+
     /// The documented path answers with the hub rather than its contents. The hub's own
     /// `key` points one level down at `/hubs/continueWatching/items`, which is the list
     /// on its own but is not described anywhere, so we take the documented route and

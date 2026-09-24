@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:148`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:153`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -46,9 +46,10 @@ program rather than its tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 671 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 1289 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/app.rs` | 1362 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
-| `src/ui/draw.rs` | 500 | Rendering. Reads `App`, never writes it |
+| `src/details.rs` | 77 | The whole of items whose listing gave only part |
+| `src/ui/draw.rs` | 643 | Rendering. Reads `App`, never writes it |
 | `src/ui/mod.rs` | 77 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
@@ -62,9 +63,9 @@ program rather than its tests.
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
 | `src/playback/session.rs` | 305 | The live session tying all of the above together |
 | `src/mpv.rs` | 356 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 642 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 370 | Wire format structs |
-| `src/plex/de.rs` | 57 | Deserialisation helpers for Plex's loose typing |
+| `src/plex/client.rs` | 653 | HTTP to plex.tv and to the server |
+| `src/plex/models.rs` | 499 | Wire format structs |
+| `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/timeline.rs` | 104 | The progress-reporting request |
 | `src/plex/events.rs` | 130 | The server's change feed, and what is worth waking up for |
@@ -75,7 +76,7 @@ program rather than its tests.
 | `src/config.rs` | 115 | The on-disk config file |
 | `src/settings.rs` | 247 | Player and display settings, and their layering |
 | `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 286 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 290 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
@@ -104,7 +105,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:932`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:1004`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -147,6 +148,50 @@ creates: it names the shelf but sends it empty, so `HomeRows` holds it as a gap
 (`Shelf::ContinueWatching`) that keeps the server's place in the order and is filled when
 the separate `/hubs/continueWatching` call lands. `hide_shelves` is the only opinion kept
 over the server's.
+
+### Describing what is selected
+
+The detail panel draws whatever row the cursor is on, so what it can say is limited by what
+the listing behind that row carried, and listings are not consistent about it. Most carry
+`Media` and `Part` but leave out the `Stream` records underneath, and everything that lives
+on a stream goes with them. Which listings include streams is the server's decision, not a
+rule - on one home screen the Continue Watching shelf sends them and the Recently Added in
+Movies shelf does not, and search omits them however it is asked. Albums are short in a
+different way: they have no file at all, so they have no streams to be missing, and no
+listing says how many tracks are on one, though every show and season listing does carry
+its episode count.
+
+Rather than make every page carry streams for every row, `App::fetch_details` fetches the
+whole of the one item being looked at. It runs from `handle`, next to `fetch_poster` and
+shaped after it: it asks only where the listing is known to have left something out - a
+file whose streams are all missing, or an item with no file whose contents were never
+counted - claims the key so repeated redraws fire one request, and stays out of `pending`
+because the listing's own description is already on screen and this only adds to it. What
+comes back lands in `details` (`src/details.rs`), a bounded cache cleared on a server change
+because rating keys mean nothing on a server they did not come from. `draw::described`
+prefers the fetched item when it has arrived and the listed one otherwise, so the panel
+never waits.
+
+An item with no file is fetched twice over, because the second question is a different one:
+having established that it holds something, the task asks what. `Server::children_described`
+is the ordinary children call with `includeElements=Stream` added, which the server honours
+here even though it ignores it on a search - worth its extra payload for the dozen children
+of an album and not for a page of a library. Both answers travel as one `Msg::Details`
+carrying a `Detail`, so the panel never sees an album half described.
+
+`draw::specs` turns whichever of the two it gets into a line. The same slots serve film and
+music, because the difference between them is which slots have anything in them, but two
+judgements are made rather than printed blindly. Bit depth means the colour depth of a
+picture and the sample depth of a sound, so it is read off whichever stream the file is for;
+and sample depth, sampling rate and a bitrate spoken in kilobits are given only where there
+is no video, since they are what a listener asks about a recording and noise on a film.
+
+An item with no file has no specifications of its own, so `draw::alike` asks what its
+contents are instead. It compares the words `draw::sound` would print for each of them and
+answers only where they all match, which is the question being asked rather than a proxy
+for it; an album that mixes formats says nothing rather than letting one track speak for the
+rest. Measured against the library, 122 of 128 albums are one format throughout. Whatever
+the answer, the item can still say who put it out.
 
 ### Narrowing a library
 
@@ -211,7 +256,8 @@ new `Server` only replaces the old one once that lands, a failed switch leaves t
 exactly as it was.
 
 Everything keyed by the old server then has to go: the nav stack, `HomeRows`, and the
-poster cache, whose rating keys only mean something on the server they came from. The cast
+poster and detail caches, whose rating keys only mean something on the server they came
+from. The cast
 `Target` is swapped too, so a remote controller looks the next item up where it now lives.
 Switching is refused outright while anything is playing, rather than stranding an mpv
 process pointed at a server the app has forgotten.
@@ -345,7 +391,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1266`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1339`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

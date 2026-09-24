@@ -42,6 +42,19 @@ where
     })
 }
 
+pub fn opt_f64<'de, D>(d: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Scalar>::deserialize(d)? {
+        None => None,
+        Some(Scalar::Bool(b)) => Some(f64::from(u8::from(b))),
+        Some(Scalar::Int(i)) => Some(i as f64),
+        Some(Scalar::Float(f)) => Some(f),
+        Some(Scalar::Str(s)) => s.trim().parse::<f64>().ok(),
+    })
+}
+
 pub fn opt_string<'de, D>(d: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,

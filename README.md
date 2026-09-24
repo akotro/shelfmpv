@@ -15,6 +15,12 @@ back to Plex.
   the player between episodes.
 - Gapless music: picking a track queues the rest of the album.
 - Mark watched and unwatched from the list.
+- Details say what the file actually is, not just how big:
+  `3840x2160  1.78:1  24p  DoVi/HDR10+  hevc 10-bit  truehd 7.1 Atmos  mkv  18.3 GiB  66.8 Mbps`,
+  and for music what a listener would ask: `flac 24-bit 96 kHz stereo  85.4 MiB  3037 kbps`.
+  An album is not a file, so it says what its tracks turn out to be, where they all agree.
+  Most listings describe an item only in part, so the rest of whatever is selected is
+  fetched in the background and the panel says the same things wherever you got there from.
 - Intros and credits are skippable: mpv says so, and seeking forward steps over them.
 - Screens keep up with the server on their own, so a scan finishing or someone else
   finishing an episode lands without a keypress.
