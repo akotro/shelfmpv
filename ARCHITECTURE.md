@@ -46,25 +46,25 @@ program rather than its tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 671 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 1367 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/app.rs` | 1385 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 77 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 643 | Rendering. Reads `App`, never writes it |
+| `src/ui/draw.rs` | 662 | Rendering. Reads `App`, never writes it |
 | `src/ui/mod.rs` | 77 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
 | `src/playback/mod.rs` | 16 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 115 | What Plex says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 165 | One playable thing, and how to ask mpv for it |
+| `src/playback/entry.rs` | 198 | One playable thing, and how to ask mpv for it |
 | `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back |
-| `src/playback/playlist.rs` | 210 | The server's play queue, mirrored into mpv's |
+| `src/playback/playlist.rs` | 218 | The server's play queue, mirrored into mpv's |
 | `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace |
 | `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for |
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
 | `src/playback/session.rs` | 305 | The live session tying all of the above together |
 | `src/mpv.rs` | 356 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 653 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 499 | Wire format structs |
+| `src/plex/client.rs` | 691 | HTTP to plex.tv and to the server |
+| `src/plex/models.rs` | 520 | Wire format structs |
 | `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/timeline.rs` | 104 | The progress-reporting request |
@@ -76,7 +76,7 @@ program rather than its tests.
 | `src/config.rs` | 115 | The on-disk config file |
 | `src/settings.rs` | 247 | Player and display settings, and their layering |
 | `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 290 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 293 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
@@ -105,7 +105,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:1009`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:1026`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -148,6 +148,14 @@ creates: it names the shelf but sends it empty, so `HomeRows` holds it as a gap
 (`Shelf::ContinueWatching`) that keeps the server's place in the order and is filled when
 the separate `/hubs/continueWatching` call lands. `hide_shelves` is the only opinion kept
 over the server's.
+
+The one thing home adds is a `Playlists` heading, appended unconditionally after the
+libraries. It is a heading with a key like any other, so it opens through the same path a
+shelf does, and deciding whether to show it would cost a request on every home load.
+Playlists are the one listing that does not answer to `/library/metadata/{id}/children`, so
+opening one is `Source::Playlist`, which fetches `/playlists/{id}/items`. That variant
+carries the playlist's id rather than a path because playback needs it too: what is picked
+out of a playlist has to be followed by the playlist.
 
 ### Describing what is selected
 
@@ -309,6 +317,14 @@ a round trip and the file does not wait for it, so what is playing is announced 
 the queue catches up a moment later on its own `Playback::Queued` message - re-announcing
 everything would walk the reported position back to zero.
 
+What the queue is *of* travels with the request, as `Follow`. Naming the item is enough
+almost everywhere - the server reads it as "this season" or "this album" - but that is
+exactly wrong for a playlist, where it would queue the album the picked track happens to
+live on instead of the playlist it was picked from. So a playlist is named outright, by
+`playlistID`, and `Follow` makes the pair inseparable rather than leaving a playlist that
+does not know whether it is music or video. It also overrides one rule: a film normally has
+nothing to follow, but a film reached through a playlist does.
+
 A queue is an identity as well as an order. `Queued` (`src/plex/timeline.rs`) carries the
 queue's id and version together with the item's slot in it, and the cast timeline reports
 all three alongside a `containerKey` of `/playQueues/{id}`. That is what lets a phone step
@@ -398,7 +414,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1344`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1362`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

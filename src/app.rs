@@ -13,7 +13,7 @@ use crate::playback::{self, Kind};
 use crate::plex::events;
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline::{self, Queued};
-use crate::plex::{Http, Page, Server};
+use crate::plex::{Http, Page, Server, PLAYLISTS};
 use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
 
@@ -248,10 +248,8 @@ impl App {
         let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
             return;
         };
-        let (Some(key), Some(art)) = (
-            item.rating_key.clone(),
-            item.thumb.clone().or_else(|| item.art.clone()),
-        ) else {
+        let (Some(key), Some(art)) = (item.rating_key.clone(), item.artwork().map(str::to_owned))
+        else {
             return;
         };
         if !self.posters.claim(&key) {
@@ -572,6 +570,7 @@ impl App {
                     Some("show" | "season" | "artist" | "album") => {
                         self.open(title, Source::Children(rating_key))
                     }
+                    Some("playlist") => self.open(title, Source::Playlist(rating_key)),
                     _ => self.play(),
                 }
             }
@@ -628,10 +627,21 @@ impl App {
     }
 
     fn play(&mut self) {
-        let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
+        let Some(screen) = self.stack.last() else {
             return;
         };
-        match playback::Request::new(&self.server, item) {
+        let Some(Row::Item(item)) = screen.selected() else {
+            return;
+        };
+        // Which list the item was chosen from decides what follows it, so a track picked
+        // out of a mix queues the mix rather than its album.
+        let request = match &screen.source {
+            Source::Playlist(id) => {
+                playback::Request::from_playlist(&self.server, item, id.clone())
+            }
+            _ => playback::Request::new(&self.server, item),
+        };
+        match request {
             Err(reason) => self.status = Some(reason),
             Ok(request) => self.launch(request),
         }
@@ -807,6 +817,12 @@ impl App {
             }
         }
         rows.extend(self.home.libraries.iter().cloned());
+        // The server's own Recent Playlists shelf is a window onto six of them, and can be
+        // hidden or missing entirely. This is the way in that does not depend on it.
+        rows.push(Row::Header {
+            title: "Playlists".into(),
+            key: Some(PLAYLISTS.into()),
+        });
 
         let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
         if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
@@ -847,6 +863,7 @@ impl App {
             source @ (Source::Children(_)
             | Source::Search(_)
             | Source::Hub(_)
+            | Source::Playlist(_)
             | Source::Refined(_)
             | Source::Sorts(_)
             | Source::Filters(_)
@@ -1168,6 +1185,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaCo
     match source {
         Source::Section(id) => server.section_items(id, page).await,
         Source::Hub(key) => server.container(key, Some(page)).await,
+        Source::Playlist(id) => server.playlist(id, Some(page)).await,
         Source::Refined(refine) => server.container(&refine.path(), Some(page)).await,
         other => bail!("{other:?} is not a list that can be paged through"),
     }
@@ -1177,7 +1195,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaCo
 /// played. Kept separate from spawning so the decision is testable on its own.
 async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
     match source {
-        Source::Section(_) | Source::Hub(_) | Source::Refined(_) => {
+        Source::Section(_) | Source::Hub(_) | Source::Playlist(_) | Source::Refined(_) => {
             page_of(
                 server,
                 source,
@@ -1464,6 +1482,7 @@ mod tests {
                 "# Libraries",
                 "[Movies]",
                 "[TV Shows]",
+                "# Playlists",
             ]
         );
     }
@@ -1495,7 +1514,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('G'));
         press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(4));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(5));
     }
 
     #[tokio::test]
@@ -1504,7 +1523,7 @@ mod tests {
         fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('G'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(4));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(5));
 
         press(&mut app, KeyCode::Char('g'));
         assert_eq!(app.screen().unwrap().state.selected(), Some(1));
@@ -1904,7 +1923,8 @@ mod tests {
             labels(&app),
             vec![
                 "# Continue Watching".to_string(),
-                "Half Watched (2001)".to_string()
+                "Half Watched (2001)".to_string(),
+                "# Playlists".to_string(),
             ],
             "the fast row is on screen before the slow one has landed"
         );
@@ -1939,6 +1959,7 @@ mod tests {
                 "# Libraries".to_string(),
                 "[Movies]".to_string(),
                 "[TV Shows]".to_string(),
+                "# Playlists".to_string(),
             ],
             "arrival order must not decide the layout"
         );
@@ -2047,6 +2068,7 @@ mod tests {
                 "Stalker (1979)".to_string(),
                 "# Recently Added".to_string(),
                 "Solaris (1972)".to_string(),
+                "# Playlists".to_string(),
             ],
             "filled into the server's slot, not stuck on the front"
         );
@@ -2063,7 +2085,11 @@ mod tests {
             ]}}"#,
         )))));
 
-        assert!(labels(&app).is_empty(), "no stranded heading");
+        assert_eq!(
+            labels(&app),
+            ["# Playlists"],
+            "the empty shelf left no heading, and the way in to playlists is always there"
+        );
     }
 
     #[tokio::test]
@@ -3284,6 +3310,90 @@ mod tests {
             Some("test-machine".into()),
         );
         (App::new(server, tx), rx)
+    }
+
+    /// Drive the app until `done` holds, handling whatever arrives on the way. Which
+    /// messages a screen change produces, and in what order, is not the point of a test
+    /// about where it ended up.
+    async fn settle(
+        app: &mut App,
+        rx: &mut mpsc::Receiver<Msg>,
+        what: &str,
+        done: impl Fn(&App) -> bool,
+    ) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done(app) {
+            let msg = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .expect("the channel stays open");
+            app.handle(msg);
+        }
+    }
+
+    /// The way in to playlists, end to end: the entry that is always on home, the list of
+    /// playlists behind it, and what is on one of them. A playlist does not answer to the
+    /// children route everything else uses, so opening one has to ask for its items.
+    #[tokio::test]
+    async fn a_playlist_opens_onto_what_is_on_it() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/playlists/all"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                    {"type":"playlist","title":"Black Country, New Road Mix",
+                     "ratingKey":"10681","playlistType":"audio","leafCount":114,
+                     "composite":"/playlists/10681/composite/1790118065"}
+                ]}}"#,
+            ))
+            .mount(&mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/playlists/10681/items"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"size":2,"totalSize":2,"Metadata":[
+                    {"type":"track","title":"Change","ratingKey":"9499"},
+                    {"type":"track","title":"Ready or Not","ratingKey":"9145"}
+                ]}}"#,
+            ))
+            .mount(&mock)
+            .await;
+        // The route the rest of the library opens by answers nothing for a playlist, so
+        // taking it would leave an empty screen rather than an error.
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/10681/children"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        fill_home(&mut app);
+
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(
+            app.screen().and_then(Screen::selected).map(Row::label),
+            Some("Playlists".to_string()),
+            "the last thing on home is the way in to playlists"
+        );
+
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut rx, "the list of playlists", |app| {
+            labels(app) == ["Black Country, New Road Mix"]
+        })
+        .await;
+
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut rx, "what is on the playlist", |app| {
+            labels(app) == ["Change", "Ready or Not"]
+        })
+        .await;
+
+        assert_eq!(
+            app.screen().map(|screen| screen.source.clone()),
+            Some(Source::Playlist("10681".into())),
+            "the screen remembers which playlist it is, so playing out of it can queue it"
+        );
     }
 
     /// Which listings carry the streams is the server's business and is not consistent,

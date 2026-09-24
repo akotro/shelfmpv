@@ -201,6 +201,13 @@ pub struct Metadata {
     /// Who put it out: a record label on an album, a network on a show.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub studio: Option<String>,
+    /// `audio` or `video`, on a playlist. What it holds, which decides what kind of queue
+    /// playing out of it builds.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub playlist_type: Option<String>,
+    /// Set on a playlist the server maintains from a query rather than one built by hand.
+    #[serde(default, deserialize_with = "de::opt_bool")]
+    pub smart: Option<bool>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     pub last_viewed_at: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
@@ -210,6 +217,10 @@ pub struct Metadata {
     pub thumb: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub art: Option<String>,
+    /// A playlist's artwork, which is a mosaic the server builds out of what is on it. It
+    /// has no `thumb` or `art` of its own, so this is the only picture there is.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub composite: Option<String>,
 
     #[serde(default, rename = "Media")]
     pub media: Vec<Media>,
@@ -302,6 +313,16 @@ impl Metadata {
     /// The playable `Part` of the best `Media`.
     pub fn best_part(&self) -> Option<&Part> {
         self.best_media()?.part.first()
+    }
+
+    /// The picture to show for this item, in the order of how well it suits a poster
+    /// frame. A playlist has neither `thumb` nor `art`, only the mosaic the server builds
+    /// out of what is on it, so without `composite` every playlist row would be blank.
+    pub fn artwork(&self) -> Option<&str> {
+        self.thumb
+            .as_deref()
+            .or(self.art.as_deref())
+            .or(self.composite.as_deref())
     }
 
     /// The video stream of the part that would actually be opened, so that what is
@@ -836,6 +857,29 @@ mod tests {
         // A viewCount on a container is meaningless and must not count.
         show.view_count = Some(5);
         assert!(!show.is_watched());
+    }
+
+    /// A playlist has neither `thumb` nor `art`, only the mosaic the server builds out of
+    /// what is on it, so a poster that looks no further leaves every playlist row blank.
+    #[test]
+    fn a_playlist_is_pictured_by_its_composite() {
+        let mut playlist = Metadata {
+            kind: Some("playlist".into()),
+            composite: Some("/playlists/10681/composite/1790118065".into()),
+            ..Metadata::default()
+        };
+        assert_eq!(
+            playlist.artwork(),
+            Some("/playlists/10681/composite/1790118065")
+        );
+
+        // Where there is a real poster it still wins, so nothing else changes picture.
+        playlist.art = Some("/art".into());
+        assert_eq!(playlist.artwork(), Some("/art"));
+        playlist.thumb = Some("/thumb".into());
+        assert_eq!(playlist.artwork(), Some("/thumb"));
+
+        assert_eq!(Metadata::default().artwork(), None);
     }
 
     #[test]

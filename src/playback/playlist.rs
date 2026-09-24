@@ -5,8 +5,8 @@ use crate::mpv::Ipc;
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline::Queued;
 
-use super::{gone, Entry};
-use crate::plex::{Queue, Server};
+use super::{gone, Entry, Follow};
+use crate::plex::Server;
 
 /// Names the queue itself, as opposed to a position in it. Both halves are needed
 /// together or not at all, so they travel as one.
@@ -21,19 +21,19 @@ struct Built {
 pub(super) struct Playlist {
     entries: Vec<Entry>,
     pos: usize,
-    /// What kind of queue to ask the server for, or `None` for something nothing
+    /// What to ask the server to queue behind this, or `None` for something nothing
     /// follows.
-    queue: Option<Queue>,
+    follow: Option<Follow>,
     /// Which queue the server built, once it has built one.
     built: Option<Built>,
 }
 
 impl Playlist {
-    pub(super) fn new(entry: Entry, queue: Option<Queue>) -> Self {
+    pub(super) fn new(entry: Entry, follow: Option<Follow>) -> Self {
         Self {
             entries: vec![entry],
             pos: 0,
-            queue,
+            follow,
             built: None,
         }
     }
@@ -78,12 +78,12 @@ impl Playlist {
     /// so this is one question instead of a walk up the show. Anything that cannot be
     /// played is skipped, and a failure here costs the playlist, not the playback.
     pub(super) async fn fill(&mut self, server: &Server, ipc: &mut Ipc) {
-        let Some(kind) = self.queue else {
+        let Some(follow) = self.follow.clone() else {
             return;
         };
         let playing = self.entries[0].item.rating_key.clone();
 
-        let Some(queue) = build(server, kind, &playing).await else {
+        let Some(queue) = build(server, &follow, &playing).await else {
             return;
         };
         let Some((before, after)) = arrange(server, &queue.metadata, &playing) else {
@@ -184,8 +184,16 @@ fn arrange(
 ///
 /// Unlike a listing, a queue arrives with its `Stream` and `Marker` elements already on
 /// it, so there is nothing further to fetch for the tracks or the intro markers.
-async fn build(server: &Server, kind: Queue, rating_key: &str) -> Option<MediaContainer> {
-    let created = match server.create_queue(kind, rating_key).await {
+async fn build(server: &Server, follow: &Follow, rating_key: &str) -> Option<MediaContainer> {
+    let asked = match follow {
+        Follow::Item(kind) => server.create_queue(*kind, rating_key).await,
+        // The starting item is named, so the server centres its window on it rather than
+        // handing back the top of the playlist.
+        Follow::Playlist { id, queue } => {
+            server.create_playlist_queue(*queue, id, rating_key).await
+        }
+    };
+    let created = match asked {
         Ok(created) => created,
         Err(e) => {
             tracing::warn!("could not build a play queue: {e:#}");
@@ -211,8 +219,10 @@ async fn build(server: &Server, kind: Queue, rating_key: &str) -> Option<MediaCo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::plex::Queue;
     use serde_json::json;
-    use wiremock::matchers::{method, path, query_param};
+    use wiremock::matchers::{method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::playback::{fixtures::*, Kind};
@@ -353,7 +363,7 @@ mod tests {
             .mount(&plex)
             .await;
 
-        let queue = build(&against(&plex), Queue::Video, "102")
+        let queue = build(&against(&plex), &Follow::Item(Queue::Video), "102")
             .await
             .expect("the server built a queue");
         assert_eq!(queue.metadata.len(), 3);
@@ -392,10 +402,45 @@ mod tests {
             .mount(&plex)
             .await;
 
-        let queue = build(&against(&plex), Queue::Video, "102")
+        let queue = build(&against(&plex), &Follow::Item(Queue::Video), "102")
             .await
             .expect("the server built a queue");
         assert_eq!(keys_of(&queue.metadata), ["101", "102", "103", "104"]);
+    }
+
+    /// A track picked out of a mix is followed by the mix, not by its album. That is a
+    /// different request from the ordinary one: it names the playlist and where in it to
+    /// start, and sends no `server://` URI at all, which is what the server would
+    /// otherwise use to work out the surroundings we are trying not to get.
+    #[tokio::test]
+    async fn a_queue_out_of_a_playlist_names_the_playlist_and_not_the_item() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .and(query_param("type", "audio"))
+            .and(query_param("playlistID", "10681"))
+            // Sent encoded; wiremock matches what it decodes to.
+            .and(query_param("key", "/library/metadata/102"))
+            .and(query_param_is_missing("uri"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 2,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2)],
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let follow = Follow::Playlist {
+            id: "10681".into(),
+            queue: Queue::Audio,
+        };
+        let queue = build(&against(&plex), &follow, "102")
+            .await
+            .expect("the server built a queue");
+        assert_eq!(keys_of(&queue.metadata), ["101", "102"]);
     }
 
     /// Three separate mistakes - a missing machine identifier, a wrong one, and a bare
@@ -413,7 +458,9 @@ mod tests {
             .await;
 
         assert!(
-            build(&against(&plex), Queue::Video, "102").await.is_none(),
+            build(&against(&plex), &Follow::Item(Queue::Video), "102")
+                .await
+                .is_none(),
             "an empty queue means the item plays on its own, not that nothing plays"
         );
     }
@@ -470,7 +517,7 @@ mod tests {
         });
         let mut ipc = Ipc::connect(&socket).await.expect("connect");
 
-        let mut playlist = Playlist::new(entry("102"), Some(Queue::Video));
+        let mut playlist = Playlist::new(entry("102"), Some(Follow::Item(Queue::Video)));
         playlist.fill(&against(&plex), &mut ipc).await;
 
         assert_eq!(

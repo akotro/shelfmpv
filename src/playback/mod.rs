@@ -17,7 +17,7 @@ mod writes;
 #[cfg(test)]
 mod fixtures;
 
-pub use entry::{Kind, Request};
+pub use entry::{Follow, Kind, Request};
 pub use markers::Skip;
 pub use session::{play, Command, Handle};
 pub use tracks::{StreamIds, Subtitle, Tracks};

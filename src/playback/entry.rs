@@ -109,6 +109,18 @@ impl Entry {
     }
 }
 
+/// What to queue up behind the chosen item. The kind of queue is never known without
+/// knowing which list it is a queue of, so the two travel as one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// Whatever the server says follows the item itself: the rest of the show and then
+    /// the next season, or the rest of the album.
+    Item(Queue),
+    /// The rest of the playlist it was picked out of, which is a different list. A track
+    /// in a mix is followed by the mix, not by its album.
+    Playlist { id: String, queue: Queue },
+}
+
 /// An episode queues the rest of its show and a track the rest of its album; a film has
 /// nothing to step on to. The server works out what actually follows, so the only thing
 /// it needs told is which kind of queue to build.
@@ -120,10 +132,19 @@ fn queue_of(item: &Metadata) -> Option<Queue> {
     }
 }
 
+/// A playlist is followed by the rest of itself whatever is on it, so anything picked out
+/// of one has something after it - including a film, which on its own would not.
+fn queue_on(item: &Metadata) -> Queue {
+    match Kind::of(item) {
+        Kind::Music => Queue::Audio,
+        Kind::Video => Queue::Video,
+    }
+}
+
 pub struct Request {
     pub entry: Entry,
     /// What to queue up behind this item, if anything follows it at all.
-    pub queue: Option<Queue>,
+    pub follow: Option<Follow>,
 }
 
 impl Request {
@@ -131,7 +152,7 @@ impl Request {
     pub fn new(server: &Server, item: &Metadata) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item)?,
-            queue: queue_of(item),
+            follow: queue_of(item).map(Follow::Item),
         })
     }
 
@@ -141,6 +162,18 @@ impl Request {
         let mut request = Request::new(server, item)?;
         request.entry.start_ms = offset_ms;
         Ok(request)
+    }
+
+    /// The same, for an item picked out of a playlist, which is what it will be followed
+    /// by rather than its own surroundings.
+    pub fn from_playlist(server: &Server, item: &Metadata, id: String) -> Result<Self, String> {
+        Ok(Request {
+            entry: Entry::from_metadata(server, item)?,
+            follow: Some(Follow::Playlist {
+                id,
+                queue: queue_on(item),
+            }),
+        })
     }
 }
 
@@ -217,7 +250,7 @@ mod tests {
     fn picking_a_track_asks_for_music_playback_of_the_whole_album() {
         let request = Request::new(&test_server(), &of_kind("track")).expect("playable");
         assert_eq!(request.entry.kind, Kind::Music);
-        assert_eq!(request.queue, Some(Queue::Audio));
+        assert_eq!(request.follow, Some(Follow::Item(Queue::Audio)));
     }
 
     #[test]
@@ -252,14 +285,42 @@ mod tests {
     #[test]
     fn only_an_episode_brings_the_rest_of_the_show_along() {
         let film = Request::new(&test_server(), &playable()).expect("playable");
-        assert_eq!(film.queue, None, "a film has nothing to step to");
+        assert_eq!(film.follow, None, "a film has nothing to step to");
 
         let mut episode = playable();
         episode.kind = Some("episode".into());
         episode.parent_rating_key = Some("300".into());
 
         let request = Request::new(&test_server(), &episode).expect("playable");
-        assert_eq!(request.queue, Some(Queue::Video));
+        assert_eq!(request.follow, Some(Follow::Item(Queue::Video)));
+    }
+
+    /// A film has nothing to step on to, so on its own it queues nothing. Picked out of
+    /// a playlist it does have something after it, and that has to be the playlist rather
+    /// than the film's own surroundings.
+    #[test]
+    fn anything_out_of_a_playlist_is_followed_by_the_playlist() {
+        let film =
+            Request::from_playlist(&test_server(), &playable(), "10681".into()).expect("playable");
+        assert_eq!(
+            film.follow,
+            Some(Follow::Playlist {
+                id: "10681".into(),
+                queue: Queue::Video,
+            }),
+        );
+
+        let mut song = playable();
+        song.kind = Some("track".into());
+        let track = Request::from_playlist(&test_server(), &song, "1937".into()).expect("playable");
+        assert_eq!(
+            track.follow,
+            Some(Follow::Playlist {
+                id: "1937".into(),
+                queue: Queue::Audio,
+            }),
+            "a music playlist builds a music queue",
+        );
     }
 
     #[test]

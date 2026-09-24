@@ -169,7 +169,7 @@ async fn session(
     mut stop: oneshot::Receiver<()>,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(Report, Item)> {
-    let Request { mut entry, queue } = request;
+    let Request { mut entry, follow } = request;
     with_tracks(&server, &mut entry).await;
     permitted(&server, &entry).await?;
     let (mut mpv, mut ipc) = Mpv::spawn(
@@ -188,7 +188,7 @@ async fn session(
     let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
     let mut skipper = Skipper::new(entry.segments.clone(), skip);
-    let mut playlist = Playlist::new(entry, queue);
+    let mut playlist = Playlist::new(entry, follow);
     let _ = tx.send(Msg::Playback(playlist.started())).await;
 
     let mut selection = Selection::new(playlist.current());

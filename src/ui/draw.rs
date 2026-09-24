@@ -548,9 +548,28 @@ fn facts(item: &Metadata) -> String {
     }
     match (item.viewed_leaf_count, item.leaf_count) {
         (Some(seen), Some(total)) if total > 0 => parts.push(format!("{seen}/{total} watched")),
+        // A playlist counts what is on it but never says how much of that has been
+        // watched, so the count is worth stating on its own.
+        (None, Some(total)) if total > 0 && item.kind.as_deref() == Some("playlist") => {
+            parts.push(format!("{total} {}", holds(item)));
+        }
         _ => {}
     }
+    // Worth knowing because a smart playlist is a saved query rather than a list someone
+    // put together, so what is on it changes without anyone touching it.
+    if item.smart == Some(true) {
+        parts.push("smart".into());
+    }
     parts.join(" · ")
+}
+
+/// What a playlist holds, in the plural so it can be counted. Plex offers only the two
+/// kinds, and anything it has not named is left as the vaguer word.
+fn holds(item: &Metadata) -> &'static str {
+    match item.playlist_type.as_deref() {
+        Some("audio") => "tracks",
+        _ => "items",
+    }
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
@@ -659,6 +678,60 @@ mod tests {
             item,
             contents,
         }
+    }
+
+    /// A playlist is the one container that counts what is on it without ever saying how
+    /// much has been watched, so the `seen/total` line it would otherwise get says
+    /// nothing at all. Smart is worth stating because such a playlist changes on its own.
+    #[test]
+    fn a_playlist_says_how_much_is_on_it() {
+        let mut mix = Metadata {
+            kind: Some("playlist".into()),
+            playlist_type: Some("audio".into()),
+            leaf_count: Some(114),
+            ..Metadata::default()
+        };
+        assert_eq!(facts(&mix), "playlist · 114 tracks");
+
+        mix.smart = Some(true);
+        assert_eq!(facts(&mix), "playlist · 114 tracks · smart");
+
+        // A video playlist holds no tracks, and Plex names only these two kinds.
+        mix.smart = None;
+        mix.playlist_type = Some("video".into());
+        assert_eq!(facts(&mix), "playlist · 114 items");
+
+        // An empty smart playlist is a real thing - "Fresh ❤️" on the server this was
+        // written against - and a count of zero is worth less than saying nothing.
+        let empty = Metadata {
+            kind: Some("playlist".into()),
+            leaf_count: Some(0),
+            smart: Some(true),
+            ..Metadata::default()
+        };
+        assert_eq!(facts(&empty), "playlist · smart");
+    }
+
+    /// A show counts what has been watched, and that reading must not be replaced by the
+    /// bare total a playlist gets.
+    #[test]
+    fn a_show_still_says_how_much_of_it_has_been_watched() {
+        let show = Metadata {
+            kind: Some("show".into()),
+            leaf_count: Some(24),
+            viewed_leaf_count: Some(3),
+            ..Metadata::default()
+        };
+        assert_eq!(facts(&show), "show · 3/24 watched");
+
+        // Without a watched count it says neither, because "24 items" is not what a
+        // season or a show is usefully described by.
+        let season = Metadata {
+            kind: Some("season".into()),
+            leaf_count: Some(24),
+            ..Metadata::default()
+        };
+        assert_eq!(facts(&season), "season");
     }
 
     #[test]

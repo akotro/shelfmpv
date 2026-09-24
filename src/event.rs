@@ -199,6 +199,9 @@ pub enum Source {
     Children(String),
     /// A shelf opened out into the full list it was a window onto.
     Hub(String),
+    /// What is on one playlist, by its id. Named rather than left as the path it resolves
+    /// to, because playing out of a playlist has to say which playlist it was.
+    Playlist(String),
     Search(String),
     /// The server list. Not fetched from a server at all, so it never paginates.
     Servers,

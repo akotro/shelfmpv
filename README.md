@@ -14,6 +14,8 @@ back to Plex.
 - Whole season loaded into mpv's playlist, so `<` and `>` and autoplay do not restart
   the player between episodes.
 - Gapless music: picking a track queues the rest of the album.
+- Playlists, listed from the home screen and paged through like anything else. Playing
+  something out of one follows the playlist, not the album or season it came from.
 - Mark watched and unwatched from the list.
 - Details say what the file actually is, not just how big:
   `3840x2160  1.78:1  24p  DoVi/HDR10+  hevc 10-bit  truehd 7.1 Atmos  mkv  18.3 GiB  66.8 Mbps`,

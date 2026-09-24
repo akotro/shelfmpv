@@ -15,6 +15,12 @@ pub const PRODUCT: &str = "plexmpv";
 /// silently, which is why markers cannot be collected while loading a season.
 const MARKERS: &str = "?includeMarkers=1";
 
+/// Where every playlist is listed. This is the server's own key for the "see all"
+/// behind its Recent Playlists shelf, rather than a path of our choosing, so home
+/// reaches playlists the same way the shelf would have.
+pub const PLAYLISTS: &str =
+    "/playlists/all?type=15&sort=lastViewedAt:desc&playlistType=video,audio";
+
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// A LAN address either answers at once or is not there at all, so waiting the full probe
 /// timeout on one only delays reaching the remote address that does work.
@@ -474,7 +480,32 @@ impl Server {
             encode(&uri),
         );
 
-        let container = self.send(Method::POST, &path).await?;
+        self.queue(&path, rating_key).await
+    }
+
+    /// Queue a playlist rather than the item's own surroundings. A track picked out of a
+    /// mix is followed by the mix, not by its album, so the playlist has to be named.
+    ///
+    /// `key` says where in the playlist to start; without it the server begins at the top
+    /// whatever was chosen. `type` is the one parameter that cannot be left out - the
+    /// server answers `400` rather than guessing it from the playlist.
+    pub async fn create_playlist_queue(
+        &self,
+        kind: Queue,
+        playlist: &str,
+        rating_key: &str,
+    ) -> Result<MediaContainer> {
+        let path = format!(
+            "/playQueues?type={}&playlistID={playlist}&key={}&includeMarkers=1",
+            kind.as_str(),
+            encode(&format!("/library/metadata/{rating_key}")),
+        );
+
+        self.queue(&path, rating_key).await
+    }
+
+    async fn queue(&self, path: &str, rating_key: &str) -> Result<MediaContainer> {
+        let container = self.send(Method::POST, path).await?;
         if container.metadata.is_empty() {
             bail!("the server built an empty play queue for {rating_key}");
         }
@@ -545,6 +576,13 @@ impl Server {
     /// seasons away into every episode, and on a season it answers with nothing at all.
     pub async fn children(&self, rating_key: &str) -> Result<MediaContainer> {
         self.container(&format!("/library/metadata/{rating_key}/children"), None)
+            .await
+    }
+
+    /// What is on a playlist. `/library/metadata/{id}/children` does not answer for a
+    /// playlist, so this is its own route rather than a case of the one above.
+    pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<MediaContainer> {
+        self.container(&format!("/playlists/{id}/items"), page)
             .await
     }
 
