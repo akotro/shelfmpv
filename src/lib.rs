@@ -10,6 +10,7 @@ pub mod event;
 pub mod mpv;
 pub mod playback;
 pub mod plex;
+pub mod quality;
 pub mod screen;
 pub mod serve;
 pub mod settings;

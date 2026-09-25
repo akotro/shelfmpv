@@ -4,6 +4,7 @@ use crate::event::Playback;
 use crate::mpv::Ipc;
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline::Queued;
+use crate::quality::Quality;
 
 use super::{gone, Entry, Follow};
 use crate::plex::Server;
@@ -26,15 +27,19 @@ pub(super) struct Playlist {
     follow: Option<Follow>,
     /// Which queue the server built, once it has built one.
     built: Option<Built>,
+    /// How much of each file to ask for. Everything queued behind the chosen item is
+    /// fetched the same way it was, or stepping on would change quality by itself.
+    quality: Quality,
 }
 
 impl Playlist {
-    pub(super) fn new(entry: Entry, follow: Option<Follow>) -> Self {
+    pub(super) fn new(entry: Entry, follow: Option<Follow>, quality: Quality) -> Self {
         Self {
             entries: vec![entry],
             pos: 0,
             follow,
             built: None,
+            quality,
         }
     }
 
@@ -57,6 +62,18 @@ impl Playlist {
 
     pub(super) fn current(&self) -> &Entry {
         &self.entries[self.pos]
+    }
+
+    /// Everything mpv was handed, played or not. Only the tidying up needs all of them.
+    pub(super) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Add an entry without going near the server, for tests about what happens to a
+    /// playlist once it has been filled.
+    #[cfg(test)]
+    pub(super) fn push_for_test(&mut self, entry: Entry) {
+        self.entries.push(entry);
     }
 
     /// Move to `pos`, returning the entry left behind when that is a real change.
@@ -86,7 +103,7 @@ impl Playlist {
         let Some(queue) = build(server, &follow, &playing).await else {
             return;
         };
-        let Some((before, after)) = arrange(server, &queue.metadata, &playing) else {
+        let Some((before, after)) = arrange(server, &queue.metadata, &playing, self.quality) else {
             return;
         };
 
@@ -154,6 +171,7 @@ fn arrange(
     server: &Server,
     siblings: &[Metadata],
     playing: &str,
+    quality: Quality,
 ) -> Option<(Vec<Entry>, Vec<Entry>)> {
     let mut before = Vec::new();
     let mut after = Vec::new();
@@ -164,7 +182,7 @@ fn arrange(
             found = true;
             continue;
         }
-        let Ok(entry) = Entry::from_metadata(server, item) else {
+        let Ok(entry) = Entry::from_metadata(server, item, quality) else {
             continue;
         };
         if found {
@@ -235,7 +253,8 @@ mod tests {
     fn an_album_is_split_around_the_track_already_playing_just_as_a_season_is() {
         let album: Vec<_> = (1..=4).map(|i| track(&(200 + i).to_string(), i)).collect();
 
-        let (before, after) = arrange(&test_server(), &album, "202").expect("on this album");
+        let (before, after) =
+            arrange(&test_server(), &album, "202", Quality::Original).expect("on this album");
 
         assert_eq!(keys(&before), ["201"]);
         assert_eq!(keys(&after), ["203", "204"]);
@@ -243,7 +262,8 @@ mod tests {
 
     #[test]
     fn a_queued_track_carries_music_with_it_so_mpv_is_launched_for_music() {
-        let entry = Entry::from_metadata(&test_server(), &track("201", 1)).expect("playable");
+        let entry = Entry::from_metadata(&test_server(), &track("201", 1), Quality::Original)
+            .expect("playable");
         assert_eq!(entry.kind, Kind::Music);
     }
 
@@ -253,7 +273,8 @@ mod tests {
             .map(|i| episode(&(100 + i).to_string(), i))
             .collect();
 
-        let (before, after) = arrange(&test_server(), &season, "103").expect("in this season");
+        let (before, after) =
+            arrange(&test_server(), &season, "103", Quality::Original).expect("in this season");
 
         assert_eq!(keys(&before), ["101", "102"]);
         assert_eq!(keys(&after), ["104"]);
@@ -264,7 +285,7 @@ mod tests {
         let season = vec![episode("101", 1), episode("102", 2)];
 
         assert_eq!(
-            arrange(&test_server(), &season, "999"),
+            arrange(&test_server(), &season, "999", Quality::Original),
             None,
             "better to play the one file we know about than to build the wrong playlist"
         );
@@ -276,7 +297,8 @@ mod tests {
         missing.media.clear();
         let season = vec![missing, episode("102", 2), episode("103", 3)];
 
-        let (before, after) = arrange(&test_server(), &season, "102").expect("in this season");
+        let (before, after) =
+            arrange(&test_server(), &season, "102", Quality::Original).expect("in this season");
 
         assert!(before.is_empty(), "the unplayable episode is skipped");
         assert_eq!(keys(&after), ["103"]);
@@ -284,7 +306,7 @@ mod tests {
 
     #[test]
     fn only_a_real_move_closes_off_the_previous_episode() {
-        let mut playlist = Playlist::new(entry("101"), None);
+        let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
         playlist.entries.push(entry("102"));
 
         assert_eq!(
@@ -300,7 +322,7 @@ mod tests {
 
     #[test]
     fn the_end_of_the_playlist_is_an_exit_rather_than_an_episode_change() {
-        let mut playlist = Playlist::new(entry("101"), None);
+        let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
 
         // mpv reports -1 once nothing is playing, and never an index past the end.
         assert_eq!(playlist.move_to(-1), None);
@@ -517,7 +539,11 @@ mod tests {
         });
         let mut ipc = Ipc::connect(&socket).await.expect("connect");
 
-        let mut playlist = Playlist::new(entry("102"), Some(Follow::Item(Queue::Video)));
+        let mut playlist = Playlist::new(
+            entry("102"),
+            Some(Follow::Item(Queue::Video)),
+            Quality::Original,
+        );
         playlist.fill(&against(&plex), &mut ipc).await;
 
         assert_eq!(

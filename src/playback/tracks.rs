@@ -65,6 +65,23 @@ impl Tracks {
         }
     }
 
+    /// The Plex id of the chosen subtitle, where it is a track inside the file.
+    ///
+    /// What the server has to be told to burn one in, which is the only way to keep a
+    /// subtitle through a conversion: `sid` counts tracks in the original file, and a
+    /// re-encoded stream does not have them. A sidecar needs none of this - mpv fetches
+    /// it itself and lays it over whatever it is playing.
+    pub fn burned(&self) -> Option<&str> {
+        match self.subtitle {
+            Subtitle::Embedded(n) => self
+                .ids
+                .subtitle
+                .get(usize::try_from(n).ok()?.checked_sub(1)?)
+                .map(String::as_str),
+            _ => None,
+        }
+    }
+
     pub fn sub_file(&self) -> Option<&str> {
         match &self.subtitle {
             Subtitle::External(url) => Some(url),
@@ -223,6 +240,65 @@ mod tests {
             Subtitle::Embedded(1),
             "the sidecar is not in the file, so mpv does not count it"
         );
+    }
+
+    /// A conversion throws the original track numbering away, so the only way to keep a
+    /// subtitle is to have the server paint it on - and that is asked for by Plex's id,
+    /// not by the position mpv would have counted.
+    #[test]
+    fn the_chosen_subtitle_is_named_to_plex_by_its_own_id_for_burning_in() {
+        let part = part(vec![
+            identified(AUDIO, Some("101"), None),
+            identified(SUBTITLE, Some("201"), None),
+            identified(SUBTITLE, Some("202"), None),
+        ]);
+        let mut tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
+
+        tracks.subtitle = Subtitle::Embedded(2);
+        assert_eq!(tracks.burned(), Some("202"));
+        tracks.subtitle = Subtitle::Embedded(1);
+        assert_eq!(tracks.burned(), Some("201"));
+    }
+
+    /// A sidecar survives a conversion untouched because it never went through it, and
+    /// asking the server to burn in a stream that is not in the file would be a lie.
+    #[test]
+    fn nothing_is_burned_in_for_a_sidecar_or_for_subtitles_that_are_off() {
+        let sidecar = part(vec![
+            stream(AUDIO, true, None),
+            stream(SUBTITLE, true, Some("/library/streams/77")),
+        ]);
+        assert_eq!(
+            Tracks::from_part(&test_server(), &sidecar)
+                .expect("streams")
+                .burned(),
+            None
+        );
+
+        let off = part(vec![
+            stream(AUDIO, true, None),
+            stream(SUBTITLE, false, None),
+        ]);
+        assert_eq!(
+            Tracks::from_part(&test_server(), &off)
+                .expect("streams")
+                .burned(),
+            None
+        );
+    }
+
+    /// The numbering is dropped whole when any id is missing, so there is nothing to name
+    /// the chosen track by - and guessing would burn in the wrong one.
+    #[test]
+    fn a_subtitle_with_no_id_is_not_burned_in_by_guesswork() {
+        let part = part(vec![
+            identified(SUBTITLE, Some("201"), None),
+            identified(SUBTITLE, None, None),
+        ]);
+        let mut tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
+
+        tracks.subtitle = Subtitle::Embedded(1);
+        assert_eq!(tracks.burned(), None);
     }
 
     #[test]

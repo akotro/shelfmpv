@@ -313,6 +313,12 @@ pub struct Open<'a> {
     pub start_secs: f64,
     pub tracks: Option<&'a Tracks>,
     pub kind: Kind,
+    /// The profile claim a converted stream has to be fetched under, where this is one.
+    ///
+    /// mpv fetches the playlist and every segment itself, and the server answers those as
+    /// whatever profile the request claims to be, so the claim has to travel with mpv
+    /// rather than only with the decision we asked for ourselves.
+    pub profile: Option<&'a str>,
 }
 
 fn args(settings: &Settings, socket: &std::path::Path, auth: &str, open: Open<'_>) -> Vec<String> {
@@ -357,6 +363,9 @@ fn args(settings: &Settings, socket: &std::path::Path, auth: &str, open: Open<'_
     // After the user's, and appending rather than setting: the token is not a
     // preference to be overridden, and without it the server refuses to serve.
     args.push(format!("--http-header-fields-append={auth}"));
+    if let Some(profile) = open.profile {
+        args.push(format!("--http-header-fields-append={profile}"));
+    }
     args.push(open.url.into());
     args
 }
@@ -467,6 +476,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Music,
+                profile: None,
             },
         );
 
@@ -502,6 +512,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
+                profile: None,
             },
         );
 
@@ -533,6 +544,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind,
+                profile: None,
             },
         )
     }
@@ -545,6 +557,38 @@ mod tests {
         assert!(args.contains(&"--no-terminal".into()));
         // The url goes last, so nothing that follows can be read as an option.
         assert_eq!(args.last().unwrap(), "http://server:32400/file.mkv");
+    }
+
+    /// mpv fetches the playlist and every segment of a converted stream itself, and the
+    /// server answers those as whatever profile the request claims to be. A segment
+    /// fetched without the claim is not the stream that was agreed.
+    #[test]
+    fn a_converted_stream_is_fetched_under_the_profile_it_was_agreed_as() {
+        let args = args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            "X-Plex-Token: SECRET",
+            Open {
+                url: "http://server:32400/video/:/transcode/universal/start.m3u8?session=abc",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: None,
+                kind: Kind::Video,
+                profile: Some("X-Plex-Client-Profile-Name: Plex Home Theater"),
+            },
+        );
+
+        assert!(
+            args.contains(
+                &"--http-header-fields-append=X-Plex-Client-Profile-Name: Plex Home Theater".into()
+            ),
+            "{args:?}"
+        );
+        // Appended rather than set, so it joins the token instead of replacing it.
+        assert!(
+            args.contains(&"--http-header-fields-append=X-Plex-Token: SECRET".into()),
+            "{args:?}"
+        );
     }
 
     /// An album should play as one performance rather than as a list of files.
@@ -591,6 +635,7 @@ mod tests {
                 start_secs: 61.5,
                 tracks: None,
                 kind: Kind::Video,
+                profile: None,
             },
         );
         assert!(args.contains(&"--start=61.5".into()), "{args:?}");
@@ -612,6 +657,7 @@ mod tests {
                     ids: Default::default(),
                 }),
                 kind: Kind::Video,
+                profile: None,
             },
         );
         assert!(args.contains(&"--aid=2".into()), "{args:?}");
@@ -640,6 +686,7 @@ mod tests {
                     ids: Default::default(),
                 }),
                 kind: Kind::Video,
+                profile: None,
             },
         );
         assert!(

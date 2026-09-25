@@ -13,17 +13,19 @@ use crate::plex::models::{Media, Metadata, Stream};
 use crate::screen::{Pick, Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// The bar cannot hold every key and truncates from the right, so the three that
-/// refine a library are named together and `?` carries the full list.
-const HINTS: &str =
-    "j/k move  enter play  esc back  / filter  f search  s/F/i refine  tab server  ? keys  q quit";
+/// The bar truncates from the right, so the three that refine a library are named
+/// together and `?` carries the full list. It is not kept inside eighty columns: that
+/// width is a convention rather than anything a window actually is, and the keys are
+/// worth more on screen than the rule is. At its longest this wants 104 columns.
+const HINTS: &str = "j/k move  enter play  esc back  / filter  f search  s/F/i refine  \
+                     tab server  Q quality  ? keys  q quit";
 
 /// Share of the detail pane the artwork may take, and a ceiling so a tall terminal does
 /// not turn the poster into a billboard.
 const POSTER_SHARE: u16 = 45;
 const POSTER_MAX: u16 = 20;
 
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 19] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
@@ -37,6 +39,7 @@ const KEYS: [(&str, &str); 18] = [
     ("w", "toggle watched"),
     ("r", "refresh this screen"),
     ("tab", "switch server"),
+    ("Q", "picture quality"),
     ("< / >", "previous / next episode (in mpv)"),
     ("space", "play / pause (in mpv)"),
     ("q", "quit"),

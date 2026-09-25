@@ -71,9 +71,22 @@ pub enum Playback {
         rating_key: String,
         position_ms: i64,
         duration_ms: i64,
+        /// Which playback this is the end of. A playback that has been replaced still has
+        /// a task finishing behind it, and its ending must not be taken for its
+        /// successor's.
+        epoch: Epoch,
     },
-    Failed(String),
+    Failed {
+        error: String,
+        epoch: Epoch,
+    },
 }
+
+/// Which playback something is about. Handed out by whoever starts one and echoed back by
+/// the task running it, so an ending can be told from a *later* playback's ending - which
+/// naming the item cannot do, since restarting the same item at a different quality is
+/// exactly the case that needs telling apart.
+pub type Epoch = u64;
 
 /// An ordering picked from a section's sort menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +221,9 @@ pub enum Source {
     /// to, because playing out of a playlist has to say which playlist it was.
     Playlist(String),
     Search(String),
+    /// The quality ladder. Local like the server list: the choices are ours rather than
+    /// the server's, so there is nothing to fetch and nothing to page.
+    Quality,
     /// The server list. Not fetched from a server at all, so it never paginates.
     Servers,
     /// What is playing on the server right now. A handful of rows at most, handed over
@@ -258,8 +274,10 @@ pub enum Load {
         screen: u64,
         container: MediaContainer,
     },
-    /// An item a remote controller asked for, resolved to something playable.
-    Cast {
+    /// An item to start at a given point rather than wherever Plex left it: what a
+    /// remote controller asked for, or what was already playing when the quality
+    /// changed under it.
+    StartAt {
         container: MediaContainer,
         offset_ms: i64,
     },

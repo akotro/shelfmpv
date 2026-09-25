@@ -6,7 +6,7 @@ use anyhow::{bail, Result};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::event::{Msg, Playback};
+use crate::event::{Epoch, Msg, Playback};
 use crate::mpv::{self, Ipc, Mpv, Open};
 use crate::plex::timeline::{Item, Report};
 
@@ -15,6 +15,7 @@ use super::{
     Write,
 };
 use crate::plex::Server;
+use crate::quality::Quality;
 
 use super::entry::with_tracks;
 use super::report::to_ms;
@@ -65,32 +66,51 @@ impl Handle {
     }
 }
 
+/// Everything about how to play, as against what to play.
+///
+/// These travel together because they are all answers to "how was this player asked to
+/// behave", they all come from the same settled settings, and they are all wanted at once
+/// by the task that runs a playback. Kept apart they were three arguments threaded through
+/// the same three functions, and the next one would have been a fourth.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct How {
+    /// How to launch mpv.
+    pub mpv: crate::mpv::Settings,
+    /// Whether to step over intros, and whether to wait to be asked.
+    pub skip: Skip,
+    /// How much of the file to ask the server for.
+    pub quality: Quality,
+}
+
 /// Start mpv and report progress until it exits or is shut down.
 pub fn play(
     server: Server,
-    settings: crate::mpv::Settings,
-    skip: Skip,
+    how: How,
     request: Request,
     tx: mpsc::Sender<Msg>,
+    epoch: Epoch,
 ) -> Handle {
     let (stop_tx, stop_rx) = oneshot::channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let join = tokio::spawn(async move {
-        let (report, item) =
-            match session(server, settings, skip, request, &tx, stop_rx, command_rx).await {
-                Ok(finished) => finished,
-                Err(e) => {
-                    let _ = tx
-                        .send(Msg::Playback(Playback::Failed(format!("{e:#}"))))
-                        .await;
-                    return;
-                }
-            };
+        let (report, item) = match session(server, how, request, &tx, stop_rx, command_rx).await {
+            Ok(finished) => finished,
+            Err(e) => {
+                let _ = tx
+                    .send(Msg::Playback(Playback::Failed {
+                        error: format!("{e:#}"),
+                        epoch,
+                    }))
+                    .await;
+                return;
+            }
+        };
         let _ = tx
             .send(Msg::Playback(Playback::Ended {
                 rating_key: item.rating_key,
                 position_ms: report.time_ms,
                 duration_ms: report.duration_ms,
+                epoch,
             }))
             .await;
     });
@@ -109,18 +129,11 @@ pub fn play(
 /// Only a stated refusal stops anything. A server that cannot be asked at all - an older
 /// one, or an answer in a shape we do not recognise - is no reason not to play: opening
 /// the file without asking first is what this has always done, and it usually works.
-async fn permitted(server: &Server, entry: &Entry) -> Result<()> {
-    let decision = server
-        .decide(
-            entry.kind.as_plex(),
-            &entry.item.rating_key,
-            entry.media_index,
-            entry.part_index,
-        )
-        .await;
+async fn permitted(server: &Server, entry: &Entry, quality: Quality) -> Result<()> {
+    let decision = server.decide(&entry.wanted(quality)).await;
 
     match decision {
-        Ok(decision) if !decision.allows_direct_play() => bail!("{}", decision.refusal()),
+        Ok(decision) if !decision.allows(&quality) => bail!("{}", decision.refusal()),
         Ok(_) => Ok(()),
         Err(e) => {
             tracing::debug!(
@@ -162,8 +175,7 @@ async fn obey(ipc: &mut Ipc, command: Command, paused: bool) {
 
 async fn session(
     server: Server,
-    settings: crate::mpv::Settings,
-    skip: Skip,
+    how: How,
     request: Request,
     tx: &mpsc::Sender<Msg>,
     mut stop: oneshot::Receiver<()>,
@@ -171,9 +183,10 @@ async fn session(
 ) -> Result<(Report, Item)> {
     let Request { mut entry, follow } = request;
     with_tracks(&server, &mut entry).await;
-    permitted(&server, &entry).await?;
+    permitted(&server, &entry, how.quality).await?;
+    let profile = server.profile_header();
     let (mut mpv, mut ipc) = Mpv::spawn(
-        &settings,
+        &how.mpv,
         &server.auth_header(),
         Open {
             url: &entry.url,
@@ -181,14 +194,17 @@ async fn session(
             start_secs: entry.start_secs(),
             tracks: entry.tracks.as_ref(),
             kind: entry.kind,
+            // Only a converted stream needs it, and claiming it for a file being played
+            // as it is would be claiming limits mpv does not have.
+            profile: entry.profile(&profile),
         },
     )
     .await?;
 
     let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
-    let mut skipper = Skipper::new(entry.segments.clone(), skip);
-    let mut playlist = Playlist::new(entry, follow);
+    let mut skipper = Skipper::new(entry.segments.clone(), how.skip);
+    let mut playlist = Playlist::new(entry, follow, how.quality);
     let _ = tx.send(Msg::Playback(playlist.started())).await;
 
     let mut selection = Selection::new(playlist.current());
@@ -236,7 +252,7 @@ async fn session(
 
             let current = playlist.current();
             reporter = Reporter::new(current.start_ms, current.duration_ms);
-            skipper = Skipper::new(current.segments.clone(), skip);
+            skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
             let _ = tx.send(Msg::Playback(playlist.started())).await;
             continue;
@@ -292,6 +308,7 @@ async fn session(
     // Whatever ended the loop, mpv is not wanted any more. Waited on rather than left to
     // be dropped, so that by the time this call is over there is really no mpv left.
     mpv.quit().await;
+    end_conversions(&server, &playlist).await;
 
     // The whole point of the feature: tell Plex where the viewer got to. Queued like
     // the rest so it lands after them, then waited on so it actually goes out.
@@ -303,12 +320,73 @@ async fn session(
     Ok((report, item))
 }
 
+/// Tell the server to stop converting, for every entry that named a conversion.
+///
+/// All of them rather than only the one that played, because mpv is handed the whole
+/// queue at once and may have opened several. An entry mpv never reached never registered
+/// its session, so stopping it is a no-op - which is what makes the whole sweep safe.
+///
+/// A failure here is logged and no more: playback is over, the viewer is owed nothing
+/// further, and the server times a stray session out on its own.
+async fn end_conversions(server: &Server, playlist: &Playlist) {
+    for entry in playlist.entries() {
+        let Some(session) = &entry.session else {
+            continue;
+        };
+        if let Err(e) = server.stop_transcode(entry.kind.as_plex(), session).await {
+            tracing::warn!("could not stop converting {}: {e:#}", entry.title);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::playback::fixtures;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// A conversion left running holds an encoder open on the server until it times out
+    /// on its own, and mpv may have opened several: it is handed the whole queue at once.
+    #[tokio::test]
+    async fn every_conversion_handed_to_mpv_is_stopped_when_playback_ends() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/stop"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(2)
+            .mount(&plex)
+            .await;
+
+        let server = fixtures::stub_server(&plex);
+        let mut converted = fixtures::playing(None);
+        converted.session = Some("first".into());
+        let mut also = fixtures::playing(None);
+        also.session = Some("second".into());
+        // An entry played as the file itself started nothing, so there is nothing to stop.
+        let direct = fixtures::playing(None);
+
+        let mut playlist = Playlist::new(converted, None, Quality::Original);
+        playlist.push_for_test(also);
+        playlist.push_for_test(direct);
+
+        end_conversions(&server, &playlist).await;
+
+        let stopped: Vec<String> = plex
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|request| {
+                request
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "session")
+                    .map(|(_, value)| value.to_string())
+            })
+            .collect();
+        assert_eq!(stopped, ["first", "second"]);
+    }
 
     /// The whole point of asking first: something that cannot be played says so, instead of
     /// being found out by an mpv that appears and dies a second later.
@@ -326,9 +404,13 @@ mod tests {
             .mount(&plex)
             .await;
 
-        let error = permitted(&fixtures::stub_server(&plex), &fixtures::playing(None))
-            .await
-            .expect_err("a stated refusal should stop playback");
+        let error = permitted(
+            &fixtures::stub_server(&plex),
+            &fixtures::playing(None),
+            Quality::Original,
+        )
+        .await
+        .expect_err("a stated refusal should stop playback");
         assert_eq!(error.to_string(), "App cannot direct play this item.");
     }
 
@@ -343,8 +425,12 @@ mod tests {
             .mount(&plex)
             .await;
 
-        permitted(&fixtures::stub_server(&plex), &fixtures::playing(None))
-            .await
-            .expect("a server that cannot answer must not block playback");
+        permitted(
+            &fixtures::stub_server(&plex),
+            &fixtures::playing(None),
+            Quality::Original,
+        )
+        .await
+        .expect("a server that cannot answer must not block playback");
     }
 }

@@ -289,6 +289,7 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
+                profile: None,
             },
         ),
     )
@@ -315,6 +316,7 @@ async fn a_missing_player_says_so() {
             start_secs: 0.0,
             tracks: None,
             kind: Kind::Video,
+            profile: None,
         },
     )
     .await;

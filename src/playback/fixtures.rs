@@ -8,6 +8,7 @@ use crate::plex::models::{Media, Metadata, Part, Stream};
 use super::{Entry, Kind, Selection, StreamIds, Subtitle, Tracks};
 use crate::plex::timeline::Item;
 use crate::plex::{Http, Server};
+use crate::quality::Quality;
 
 use wiremock::MockServer;
 
@@ -45,6 +46,7 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
         part_index: 0,
         segments: Vec::new(),
         queue_item_id: None,
+        session: None,
     }
 }
 
@@ -99,7 +101,8 @@ pub(crate) fn episode(rating_key: &str, index: i64) -> Metadata {
 }
 
 pub(crate) fn entry(rating_key: &str) -> Entry {
-    Entry::from_metadata(&test_server(), &episode(rating_key, 1)).expect("playable")
+    Entry::from_metadata(&test_server(), &episode(rating_key, 1), Quality::Original)
+        .expect("playable")
 }
 
 pub(crate) fn keys(entries: &[Entry]) -> Vec<&str> {

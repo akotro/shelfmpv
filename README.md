@@ -31,8 +31,10 @@ back to Plex.
   finishing an episode lands without a keypress.
 - Acts as a cast target for phones, other Plex apps and the web UI.
 - Headless mode with no terminal UI at all.
+- Picture quality is yours to pick: the file itself, or a ceiling the server converts down
+  to. Changing it while something is playing picks up where you were.
 
-Direct play only, one server at a time.
+One server at a time.
 
 ## Requirements
 
@@ -103,6 +105,7 @@ it.
 | `w`               | toggle watched                  |
 | `r`               | refresh this screen             |
 | `tab`             | switch server                   |
+| `Q`               | picture quality                 |
 | `<` / `>`         | previous / next episode (in mpv)|
 | `space`           | play / pause (in mpv)           |
 | `?`               | show keys                       |
@@ -144,6 +147,7 @@ value that cannot be used is refused at startup rather than ignored.
 | skip intros unasked | `--skip-intro-always`/`--no-skip-intro-always` | `PLEXMPV_SKIP_INTRO_ALWAYS` | off |
 | offer to skip credits | `--skip-credits`/`--no-skip-credits` | `PLEXMPV_SKIP_CREDITS` | on |
 | hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | on deck         |
+| picture quality     | `--quality`                | `PLEXMPV_QUALITY`  | `original`          |
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 
 Extra arguments are handed to mpv after plexmpv's own, so yours win:
@@ -206,6 +210,36 @@ explicit list is also how On Deck is asked back:
 
 That is the difference between absent and empty: absent takes the default, `[]` asks for
 every shelf the server offers.
+
+### Picture quality
+
+`original` plays the file as it is, which is what plexmpv has always done and what it does
+unless told otherwise. Anything else is a ceiling, and the server converts on the way out
+to fit under it:
+
+```
+original   20 Mbps   12 Mbps   8 Mbps   4 Mbps   3 Mbps   2 Mbps   1.5 Mbps   720 kbps
+```
+
+Written as it reads, give or take spacing and case: `4 Mbps`, `4mbps` and `4000` are the
+same rung. A rate that is not on the ladder is refused at startup rather than rounded to
+one nobody asked for.
+
+`Q` opens the ladder from anywhere and marks what is in force. Picking a different rung
+while something is playing starts it again from the point you had reached - a conversion is
+settled when it is asked for, so changing one means asking for another.
+
+Two things are worth knowing before turning it on:
+
+- A subtitle inside the file is painted into the picture by the server, because a
+  conversion throws the original track numbering away. Changing subtitle track is then a
+  restart rather than a keypress in mpv. Sidecar subtitles are unaffected: mpv fetches
+  those itself and lays them over whatever it is playing.
+- Converting is work your server does, for as long as you watch. `original` asks nothing
+  of it.
+
+Music ignores the setting: the rungs are video bitrates and resolutions, so an album always
+plays as the file it is.
 
 ### Seeing what is in force
 

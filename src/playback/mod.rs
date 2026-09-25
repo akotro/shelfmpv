@@ -19,6 +19,7 @@ mod fixtures;
 
 pub use entry::{Follow, Kind, Request};
 pub use markers::Skip;
+pub use session::How;
 pub use session::{play, Command, Handle};
 pub use tracks::{StreamIds, Subtitle, Tracks};
 

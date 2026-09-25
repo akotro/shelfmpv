@@ -9,6 +9,8 @@
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::quality::Quality;
+
 /// Shelves left off home unless the shelves are named explicitly.
 ///
 /// On Deck is the next unwatched episode of a show being watched; Continue Watching is
@@ -46,6 +48,10 @@ pub struct Options {
     /// list is someone asking for every shelf the server offers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide_shelves: Option<Vec<String>>,
+    /// How much of a file to ask the server for: `original`, or a ceiling such as
+    /// `4 Mbps`. Anything but `original` has the server convert on the way out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
     /// Tracing filter, e.g. `plexmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -66,6 +72,7 @@ impl Options {
             // Comma separated rather than whitespace separated: a shelf is named by one
             // unbroken word, so commas read as the list they are.
             hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
+            quality: parsed("PLEXMPV_QUALITY")?,
             log: text("PLEXMPV_LOG"),
         })
     }
@@ -81,6 +88,7 @@ impl Options {
             skip_intro_always: top.skip_intro_always.or(self.skip_intro_always),
             skip_credits: top.skip_credits.or(self.skip_credits),
             hide_shelves: top.hide_shelves.or(self.hide_shelves),
+            quality: top.quality.or(self.quality),
             log: top.log.or(self.log),
         }
     }
@@ -101,6 +109,9 @@ impl Options {
             // Naming any shelf at all replaces this rather than adding to it, so an
             // explicit list is also how On Deck is asked back and `[]` shows everything.
             hide_shelves: Some(HIDDEN_BY_DEFAULT.iter().map(|s| (*s).to_string()).collect()),
+            // The file as it is, which is what this has always played and the only
+            // setting that asks nothing of the server's processor.
+            quality: Some(Quality::Original),
             log: Some("warn".into()),
         }
     }
@@ -123,6 +134,7 @@ impl Options {
                 .expect("skip_intro_always has no default"),
             skip_credits: all.skip_credits.expect("skip_credits has no default"),
             hide_shelves: all.hide_shelves.expect("hide_shelves has no default"),
+            quality: all.quality.expect("quality has no default"),
             log: all.log.expect("log has no default"),
         }
     }
@@ -192,6 +204,7 @@ pub struct Settings {
     pub skip_intro_always: bool,
     pub skip_credits: bool,
     pub hide_shelves: Vec<String>,
+    pub quality: Quality,
     pub log: String,
 }
 
@@ -330,7 +343,7 @@ mod tests {
     #[test]
     fn settings_are_configured_in_the_config_file_by_name() {
         let options: Options = serde_json::from_str(
-            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"log":"plexmpv=debug"}"#,
+            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","log":"plexmpv=debug"}"#,
         )
         .expect("a settings section parses");
 
@@ -344,6 +357,7 @@ mod tests {
                 skip_intro_always: None,
                 skip_credits: None,
                 hide_shelves: Some(vec!["home.ondeck".into()]),
+                quality: Some("4 Mbps".parse().expect("a rung")),
                 log: Some("plexmpv=debug".into()),
             }
         );
@@ -366,6 +380,7 @@ mod tests {
             skip_intro_always: Some(true),
             skip_credits: Some(true),
             hide_shelves: Some(vec!["x".into()]),
+            quality: Some(Quality::Original),
             log: Some("x".into()),
         })
         .expect("a full layer serialises");
@@ -499,6 +514,7 @@ mod tests {
             // Spaces around the commas, and a trailing one, because a list typed by hand
             // has both and neither should become a shelf named "".
             ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
+            ("PLEXMPV_QUALITY", "4 Mbps"),
             ("PLEXMPV_LOG", "plexmpv=debug"),
         ] {
             std::env::set_var(name, value);
@@ -513,6 +529,7 @@ mod tests {
                 skip_intro_always: None,
                 skip_credits: None,
                 hide_shelves: Some(vec!["home.ondeck".into(), "home.playlists".into()]),
+                quality: Some("4 Mbps".parse().expect("a rung")),
                 log: Some("plexmpv=debug".into()),
             }
         );
@@ -528,6 +545,7 @@ mod tests {
             "PLEXMPV_MPV_ARGS",
             "PLEXMPV_POSTERS",
             "PLEXMPV_HIDE_SHELVES",
+            "PLEXMPV_QUALITY",
             "PLEXMPV_LOG",
         ];
         for name in names {

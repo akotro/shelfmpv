@@ -15,7 +15,7 @@ the walkthroughs after them follow real requests through the code.
 
 **Everything that can change what is on screen arrives as a `Msg` on one channel.**
 
-`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:153`) is the only place
+`Msg` is defined in `src/event.rs`. `App::handle` (`src/app.rs:152`) is the only place
 application state is mutated, and it is not `async`. Nothing else holds `&mut App`.
 
 ```
@@ -47,39 +47,40 @@ declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 671 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 1418 | **The state machine.** Nav stack, keys, and all `Msg` handling |
-| `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
-| `src/details.rs` | 77 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 702 | Rendering. Reads `App`, never writes it |
-| `src/ui/mod.rs` | 77 | TUI startup and teardown |
-| `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
-| `src/ui/theme.rs` | 17 | Colours |
-| `src/playback/mod.rs` | 44 | Re-exports, and telling a quit player from a broken one |
-| `src/playback/tracks.rs` | 115 | What Plex says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 198 | One playable thing, and how to ask mpv for it |
-| `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back |
-| `src/playback/playlist.rs` | 218 | The server's play queue, mirrored into mpv's |
-| `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace |
-| `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for |
-| `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
-| `src/playback/session.rs` | 305 | The live session tying all of the above together |
-| `src/mpv.rs` | 363 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 702 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 567 | Wire format structs |
-| `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
-| `src/plex/auth.rs` | 90 | PIN login flow |
-| `src/plex/timeline.rs` | 104 | The progress-reporting request |
-| `src/plex/events.rs` | 174 | The server's change feed, and what is worth waking up for |
-| `src/cast/mod.rs` | 579 | Cast options, identity, shared state, lifecycle |
-| `src/cast/http.rs` | 335 | The control API a remote talks to (axum) |
-| `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
-| `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them |
-| `src/config.rs` | 115 | The on-disk config file |
-| `src/settings.rs` | 247 | Player and display settings, and their layering |
-| `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 301 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
-| `src/serve.rs` | 50 | Headless startup and teardown |
+| `src/main.rs` | 676 | CLI, subcommands, settings layering, connecting | | | | |
+| `src/app.rs` | 1513 | **The state machine.** Nav stack, keys, and all `Msg` handling | | | | |
+| `src/screen.rs` | 295 | One list: its rows, its filter, its cursor | | | | |
+| `src/details.rs` | 77 | The whole of items whose listing gave only part | | | | |
+| `src/ui/draw.rs` | 705 | Rendering. Reads `App`, never writes it | | | | |
+| `src/ui/mod.rs` | 80 | TUI startup and teardown | | | | |
+| `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection | | | | |
+| `src/ui/theme.rs` | 17 | Colours | | | | |
+| `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one | | | | |
+| `src/playback/tracks.rs` | 132 | What Plex says a file contains, and what to start it on | | | | |
+| `src/playback/entry.rs` | 280 | One playable thing, and how to ask mpv for it | | | | |
+| `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back | | | | |
+| `src/playback/playlist.rs` | 236 | The server's play queue, mirrored into mpv's | | | | |
+| `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace | | | | |
+| `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for | | | | |
+| `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through | | | | |
+| `src/playback/session.rs` | 341 | The live session tying all of the above together | | | | |
+| `src/mpv.rs` | 372 | Spawning mpv and its JSON IPC socket | | | | |
+| `src/plex/client.rs` | 824 | HTTP to plex.tv and to the server | | | | |
+| `src/plex/models.rs` | 567 | Wire format structs | | | | |
+| `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing | | | | |
+| `src/plex/auth.rs` | 90 | PIN login flow | | | | |
+| `src/plex/timeline.rs` | 106 | The progress-reporting request | | | | |
+| `src/plex/events.rs` | 174 | The server's change feed, and what is worth waking up for | | | | |
+| `src/cast/mod.rs` | 579 | Cast options, identity, shared state, lifecycle | | | | |
+| `src/cast/http.rs` | 335 | The control API a remote talks to (axum) | | | | |
+| `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us | | | | |
+| `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them | | | | |
+| `src/config.rs` | 115 | The on-disk config file | | | | |
+| `src/quality.rs` | 203 | The quality ladder, and how a rung is written and read | | | |
+| `src/settings.rs` | 260 | Player and display settings, and their layering | | | | |
+| `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked | | | | |
+| `src/event.rs` | 319 | `Msg`, `Playback`, `Load`, `Source`, and the input thread | | | | |
+| `src/serve.rs` | 53 | Headless startup and teardown | | | | |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
 and `mpv`; `ui` and `serve` are front ends over `app` and nothing depends on them. The one
@@ -90,10 +91,10 @@ detecting the terminal's graphics protocol is genuinely a terminal concern.
 
 ### Starting up
 
-`main()` (`src/main.rs:184`) parses the CLI, settles settings, initialises logging, then
+`main()` (`src/main.rs:189`) parses the CLI, settles settings, initialises logging, then
 dispatches. With no subcommand you get the TUI.
 
-`connect()` (`src/main.rs:539`) is the interesting part, in `src/connect.rs`:
+`connect()` (`src/main.rs:544`) is the interesting part, in `src/connect.rs`:
 
 1. If the config remembers an address and token, **probe it** (1.5s budget). If it
    answers, use it and kick off a rediscovery in the background so the cache heals
@@ -107,7 +108,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:1058`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:1147`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -331,7 +332,7 @@ process pointed at a server the app has forgotten.
                                         └──► Msg::Playback ──► App
 ```
 
-Before mpv is started at all, `permitted` (`src/playback/session.rs:112`) asks the server
+Before mpv is started at all, `permitted` (`src/playback/session.rs:132`) asks the server
 whether the file can be opened as it stands. A stated refusal becomes the status line
 instead of an mpv that appears and dies a second later; everything else plays, including a
 server that cannot answer, because asking is here to explain a failure rather than to add
@@ -340,7 +341,42 @@ given at all for a client profile Plex already knows, so the request names `Gene
 than ourselves, and it is only the *right* answer with `hasMDE=1`, which sets that profile's
 judgement aside - without it a 4K HEVC mkv that mpv plays perfectly comes back refused.
 
-`session` (`src/playback/session.rs:163`) launches mpv, then loads what follows into **mpv's
+What is asked for is a `Wanted` (`src/plex/client.rs`): which file, by version and part,
+and how much of it. The same value builds the question and the url that is then fetched, so
+the server cannot approve one stream and be sent for another.
+
+`original` is the file itself and is what that paragraph describes. Anything else is a
+ceiling, and the server converts on the way out to fit under it. The two are different
+questions and are asked as different profiles. `Generic` claims no limits, which is right
+for "can mpv have this as it is" and useless for a conversion - it has nothing to convert
+*to*, and says so. `Plex Home Theater` converts and keeps six channels where `Chrome` and
+`Roku` downmix to stereo mp3. Asking the converting profile the direct-play question would
+have it refuse files mpv plays perfectly well, so neither profile is used for the other's
+question, and a verdict of "I will convert this" counts as a yes only when a conversion is
+what was asked for.
+
+A conversion is named by us before it is asked for, which is what makes it ours to end.
+Building the url starts nothing: the server hears about the session when mpv fetches it and
+only begins converting when mpv asks for the playlist behind that, so an entry per queue
+slot costs nothing until it is reached. mpv fetches the playlist and every segment itself,
+so the profile claim travels with mpv as a second appended header - a segment fetched
+without it is not the stream that was agreed. `offset=0` is always sent and mpv's own
+seeking decides where playback begins, because seeking works inside a live session; one
+mechanism rather than two. When playback ends, every entry that named a session is stopped,
+not just the one that played: mpv was handed the whole queue and may have opened several,
+and an entry it never reached never registered anything, so stopping that one is a no-op.
+
+Changing quality is therefore a restart rather than a switch - the stream carries exactly
+one variant, so there is nothing for mpv to choose between - and `App::choose_quality`
+(`src/app.rs`) fetches what was playing again and starts it at the point reached. A
+subtitle inside the file is burned in by the server, named by its Plex stream id, because a
+conversion throws the track numbering `--sid` counts in away. Sidecars are untouched.
+
+The ladder is a picture-quality ladder, so music is exempt from it and always plays as the
+file it is. That is decided per entry rather than at the menu, so a queue holding both
+converts its video and leaves its music alone.
+
+`session` (`src/playback/session.rs:176`) launches mpv, then loads what follows into **mpv's
 own playlist** so there is no restart between episodes. `Playlist` mirrors mpv's playlist
 so a `playlist-pos` can be mapped back to an item worth reporting.
 
@@ -365,6 +401,16 @@ queue's id and version together with the item's slot in it, and the cast timelin
 all three alongside a `containerKey` of `/playQueues/{id}`. That is what lets a phone step
 through the same list the player is working through, rather than a list of one.
 
+Replacing a playback does not stop the task behind the old one. It finishes in its own
+time and reports as it goes, so its ending arrives *after* its successor has started. Taken
+at face value it clears the playback that replaced it, and clearing `player` drops the new
+`Handle`, whose dropped stop-signal is exactly what tells that session to shut mpv down -
+so the symptom is a new playback dying a moment after it starts. Every playback therefore
+carries an `Epoch` (`src/event.rs`), handed out when it is started and echoed back in its
+ending, and only the current one's ending clears anything. Naming the item cannot do this
+job: restarting the same item at a different quality is the case that most needs telling
+apart.
+
 `Handle` is what `App` keeps. It carries a command channel, a stop signal, and the task's
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
 watch.
@@ -374,7 +420,9 @@ Options are handed to mpv at launch: `--start`, `--aid`, `--sid`,
 `src/mpv.rs:310`). The Plex token travels as `--http-header-fields-append` so it stays
 out of mpv's playlist menu, window title and log; it is *appended*
 after the user's own arguments so a user-set `--http-header-fields` cannot silently break
-authentication.
+authentication. A converted stream appends a second header naming the profile it was agreed
+as, because mpv fetches the playlist and every segment itself; a file played as it is
+appends nothing, since claiming a profile would be claiming limits mpv does not have.
 
 ### Skipping intros and credits
 
@@ -449,7 +497,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1395`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1456`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

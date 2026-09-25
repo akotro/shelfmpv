@@ -259,10 +259,12 @@ async fn the_status_bar_shows_hints_when_idle() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
-    let screen = render(&mut app, 100, 8);
+    // Wide enough for the whole bar, so the assertion covers all of it rather than
+    // whatever happens to survive truncation.
+    let screen = render(&mut app, 120, 8);
     assert_eq!(
         screen[7],
-        " j/k move  enter play  esc back  / filter  f search  s/F/i refine  tab server  ? keys  q quit"
+        " j/k move  enter play  esc back  / filter  f search  s/F/i refine  tab server  Q quality  ? keys  q quit"
     );
 }
 

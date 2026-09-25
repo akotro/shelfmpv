@@ -6,6 +6,7 @@ use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 
 use super::models::{Envelope, MediaContainer};
+use crate::quality::Quality;
 
 pub const PLEX_TV: &str = "https://plex.tv";
 pub const PRODUCT: &str = "plexmpv";
@@ -43,8 +44,21 @@ const QUEUE_WINDOW: i64 = 500;
 /// cannot be used here, however honest it would be. `Generic` is the profile that claims
 /// the least, which suits a player whose real abilities are mpv's rather than a profile's.
 const PROFILE: &str = "Generic";
+/// Which profile a conversion is asked for.
+///
+/// `Generic` cannot be used: claiming nothing means the server has nothing to convert to,
+/// and it answers `2000 neither direct play nor direct stream`. Every real profile name
+/// converts, but they do not agree on what to: `Chrome` and `Roku` both downmix 7.1 to
+/// stereo mp3, while this one keeps six channels and asks for aac. mpv plays either, so
+/// the one that throws less away wins.
+const CONVERTING_PROFILE: &str = "Plex Home Theater";
 /// Plex's verdict for "this file can be opened exactly as it is".
 const DIRECT_PLAY_OK: i64 = 1000;
+/// And for "not as it is, but I will convert it".
+const CONVERSION_OK: i64 = 1001;
+/// How long a segment of the converted stream is asked to be. The server decides in the
+/// end; this only has to be a duration mpv is happy to buffer.
+const SEGMENT_SECS: i64 = 3;
 
 /// Shared HTTP client carrying the Plex identity headers on every request.
 #[derive(Debug, Clone)]
@@ -309,6 +323,70 @@ impl Queue {
 
 /// What the server made of opening a file as it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Which file is wanted and how much of it, as both questions about a file need told.
+///
+/// An item can hold more than one version of the same thing and a version more than one
+/// file, and Plex names them by position, so a question about "this item" is not specific
+/// enough to answer. The quality rides along because whether a file can be played and how
+/// it should be sent are the same question asked of the same file.
+pub struct Wanted<'a> {
+    /// `video` or `music`, in Plex's narrower vocabulary.
+    pub kind: &'a str,
+    pub rating_key: &'a str,
+    pub media_index: usize,
+    pub part_index: usize,
+    pub quality: Quality,
+    /// A subtitle to burn into the picture, where one is wanted and mpv cannot lay it over
+    /// the top itself. Only ever a stream of the file being converted.
+    pub subtitle: Option<String>,
+}
+
+impl Wanted<'_> {
+    /// What both calls name the item by.
+    fn path(&self) -> String {
+        encode(&format!("/library/metadata/{}", self.rating_key))
+    }
+
+    /// The part of the query the two calls agree on: which file, at what ceiling, with
+    /// what burned into it.
+    fn query(&self) -> String {
+        let mut query = format!(
+            "path={}&mediaIndex={}&partIndex={}",
+            self.path(),
+            self.media_index,
+            self.part_index
+        );
+        match self.quality.rung() {
+            // Asking for the file itself is asking for no conversion at all, which is a
+            // different question from asking for a very high ceiling.
+            None => query.push_str("&directPlay=1"),
+            Some(rung) => {
+                query.push_str(&format!(
+                    "&directPlay=0&directStream=1&protocol=hls&fastSeek=1&maxVideoBitrate={}&videoResolution={}",
+                    rung.kbps, rung.resolution
+                ));
+                // Only a conversion has anywhere to put a subtitle. Left off the
+                // direct-play question, which is not this feature's to change.
+                match &self.subtitle {
+                    Some(id) => query.push_str(&format!("&subtitles=burn&subtitleStreamID={id}")),
+                    None => query.push_str("&subtitles=none"),
+                }
+            }
+        }
+        query
+    }
+
+    /// Which profile to ask as. The two are not interchangeable: the one that claims
+    /// nothing cannot convert, and the ones that can convert claim limits mpv does not
+    /// have, so each is only right for its own question.
+    fn profile(&self) -> &'static str {
+        match self.quality.converts() {
+            true => CONVERTING_PROFILE,
+            false => PROFILE,
+        }
+    }
+}
+
 pub struct Decision {
     code: Option<i64>,
     text: Option<String>,
@@ -334,8 +412,15 @@ impl Decision {
     /// A server that gave no verdict is taken to be raising no objection. Asking exists to
     /// explain a refusal that would otherwise arrive as mpv dying a moment later; it must
     /// not become a new way for playback to fail, so silence means yes.
-    pub fn allows_direct_play(&self) -> bool {
-        self.code.is_none_or(|code| code == DIRECT_PLAY_OK)
+    ///
+    /// What counts as yes depends on what was asked. Where the file is wanted untouched,
+    /// only "it plays as it is" will do. Where a ceiling was named, a conversion is the
+    /// point - and so is being told none is needed, which is what a file already under the
+    /// ceiling gets.
+    pub fn allows(&self, quality: &Quality) -> bool {
+        self.code.is_none_or(|code| {
+            code == DIRECT_PLAY_OK || (quality.converts() && code == CONVERSION_OK)
+        })
     }
 
     /// Why not, in the server's own words wherever it gave any.
@@ -523,23 +608,60 @@ impl Server {
     /// to: a 4K HEVC mkv comes back as "no direct play video profile exists" even though
     /// it plays perfectly. With it, and with the version named exactly, the question
     /// becomes the one actually being asked - can this file be served as it is.
-    pub async fn decide(
-        &self,
-        kind: &str,
-        rating_key: &str,
-        media_index: usize,
-        part_index: usize,
-    ) -> Result<Decision> {
-        let item = encode(&format!("/library/metadata/{rating_key}"));
+    pub async fn decide(&self, wanted: &Wanted<'_>) -> Result<Decision> {
         let path = format!(
-            "/{kind}/:/transcode/universal/decision?hasMDE=1&directPlay=1&path={item}&mediaIndex={media_index}&partIndex={part_index}"
+            "/{}/:/transcode/universal/decision?hasMDE=1&{}",
+            wanted.kind,
+            wanted.query()
         );
 
         let request = self
             .get(&path)
-            .header("X-Plex-Client-Profile-Name", PROFILE);
+            .header("X-Plex-Client-Profile-Name", wanted.profile());
         let container = read(request, "GET", &path).await?;
         Ok(Decision::of(&container))
+    }
+
+    /// Where to point mpv for a converted stream, and the name the session will go by.
+    ///
+    /// Naming the session ourselves is what makes it ours to end: the server takes the
+    /// name from the request rather than inventing one, so it can be stopped later without
+    /// having to find it again.
+    ///
+    /// Building this does not start anything. The server registers the session when mpv
+    /// fetches this url and only begins converting when mpv asks for the playlist behind
+    /// it, so a queue of these costs nothing until mpv reaches each one.
+    pub fn transcode_url(&self, wanted: &Wanted<'_>, session: &str) -> String {
+        format!(
+            "{}/{}/:/transcode/universal/start.m3u8?session={}&offset=0&\
+             segmentDuration={SEGMENT_SECS}&{}",
+            self.base,
+            wanted.kind,
+            encode(session),
+            wanted.query(),
+        )
+    }
+
+    /// End a conversion. Nothing else tidies up after us: a session left alone holds an
+    /// encoder open on the server until it times out on its own.
+    ///
+    /// A session mpv never reached was never registered, so stopping one is a no-op rather
+    /// than an error, which is what makes stopping all of them at the end safe.
+    pub async fn stop_transcode(&self, kind: &str, session: &str) -> Result<()> {
+        let path = format!(
+            "/{kind}/:/transcode/universal/stop?session={}",
+            encode(session)
+        );
+        let response = self.get(&path).send().await?;
+        response.error_for_status()?;
+        Ok(())
+    }
+
+    /// The header mpv has to send for itself. It fetches the playlist and every segment,
+    /// and the server answers those as whatever profile the request claims to be, so the
+    /// claim has to travel with mpv rather than only with our own decision call.
+    pub fn profile_header(&self) -> String {
+        format!("X-Plex-Client-Profile-Name: {CONVERTING_PROFILE}")
     }
 
     /// Read a queue back in full. Creating one only answers with a window onto it - 21 of
@@ -704,8 +826,37 @@ impl Server {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// A question about one file, which is what both halves of a decision need told.
+    fn asking<'a>(
+        kind: &'a str,
+        rating_key: &'a str,
+        media_index: usize,
+        part_index: usize,
+        quality: Quality,
+    ) -> Wanted<'a> {
+        Wanted {
+            kind,
+            rating_key,
+            media_index,
+            part_index,
+            quality,
+            subtitle: None,
+        }
+    }
+
+    /// A server with a base that is known without anything being started, for the calls
+    /// that build a url rather than send one.
+    fn somewhere() -> Server {
+        Server::new(
+            Http::new("plexmpv-test").expect("client"),
+            "http://server:32400".into(),
+            "token".into(),
+            Some("test-machine".into()),
+        )
+    }
 
     fn against(plex: &MockServer) -> Server {
         Server::new(
@@ -744,10 +895,165 @@ mod tests {
             .await;
 
         let decision = against(&plex)
-            .decide("video", "10137", 1, 0)
+            .decide(&asking("video", "10137", 1, 0, Quality::Original))
             .await
             .expect("a verdict");
-        assert!(decision.allows_direct_play());
+        assert!(decision.allows(&Quality::Original));
+    }
+
+    /// Asking for the file itself and asking for a converted one are different questions,
+    /// and the profile is the larger half of the difference: the profile that claims
+    /// nothing cannot convert, so asking it to would be answered with a refusal rather
+    /// than a stream.
+    #[tokio::test]
+    async fn a_conversion_is_asked_for_as_a_profile_that_can_convert() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .and(header("X-Plex-Client-Profile-Name", "Plex Home Theater"))
+            .and(query_param("directPlay", "0"))
+            .and(query_param("directStream", "1"))
+            .and(query_param("protocol", "hls"))
+            .and(query_param("maxVideoBitrate", "4000"))
+            .and(query_param("videoResolution", "1280x720"))
+            .respond_with(verdict(json!({
+                "MediaContainer": {
+                    "mdeDecisionCode": 1001,
+                    "mdeDecisionText": "Direct play not available, transcoding."
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let four = "4 Mbps".parse().expect("a rung");
+        let decision = against(&plex)
+            .decide(&asking("video", "10137", 0, 0, four))
+            .await
+            .expect("a verdict");
+
+        assert!(
+            decision.allows(&four),
+            "being told it will be converted is the answer that was wanted"
+        );
+    }
+
+    /// The same verdict means opposite things depending on what was asked. "I will convert
+    /// this" is a yes to a request for a conversion and a no to a request for the file.
+    #[test]
+    fn being_offered_a_conversion_only_counts_as_yes_when_one_was_asked_for() {
+        let converting = Decision {
+            code: Some(CONVERSION_OK),
+            text: Some("Direct play not available, transcoding.".into()),
+        };
+
+        assert!(converting.allows(&"4 Mbps".parse().unwrap()));
+        assert!(
+            !converting.allows(&Quality::Original),
+            "the file itself was asked for, and this is an offer of something else"
+        );
+
+        // A file already under the ceiling needs no conversion, and saying so is still a
+        // yes to a request that named one.
+        let untouched = Decision {
+            code: Some(DIRECT_PLAY_OK),
+            text: None,
+        };
+        assert!(untouched.allows(&"4 Mbps".parse().unwrap()));
+        assert!(untouched.allows(&Quality::Original));
+    }
+
+    /// Where mpv is pointed for a converted stream, and what the server needs told to send
+    /// one. Built rather than fetched: nothing has started at this point, which is what
+    /// lets a whole queue of these be handed over at once.
+    #[test]
+    fn a_conversion_url_names_the_session_the_ceiling_and_the_burned_in_subtitle() {
+        let mut wanted = asking("video", "10137", 1, 0, "4 Mbps".parse().unwrap());
+        wanted.subtitle = Some("14403".into());
+        let url = somewhere().transcode_url(&wanted, "abc-123");
+
+        assert!(
+            url.starts_with("http://server:32400/video/:/transcode/universal/start.m3u8?"),
+            "{url}"
+        );
+        for expected in [
+            "session=abc-123",
+            // mpv seeks within the stream itself, so there is no need to name a starting
+            // point and one mechanism rather than two decides where playback begins.
+            "offset=0",
+            "path=%2Flibrary%2Fmetadata%2F10137",
+            "mediaIndex=1",
+            "partIndex=0",
+            "protocol=hls",
+            "maxVideoBitrate=4000",
+            "videoResolution=1280x720",
+            // A conversion has thrown the original track numbering away, so the only way
+            // to keep a subtitle inside the file is to have it painted on.
+            "subtitles=burn",
+            "subtitleStreamID=14403",
+        ] {
+            assert!(url.contains(expected), "{expected} missing from {url}");
+        }
+    }
+
+    /// The file itself is a different question and this feature must not have changed it.
+    /// A stray `protocol` or ceiling would turn every direct play into a conversion.
+    #[tokio::test]
+    async fn asking_for_the_file_itself_is_unchanged_by_the_ability_to_ask_for_less() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .and(header("X-Plex-Client-Profile-Name", "Generic"))
+            .and(query_param("directPlay", "1"))
+            .and(query_param_is_missing("protocol"))
+            .and(query_param_is_missing("directStream"))
+            .and(query_param_is_missing("maxVideoBitrate"))
+            .and(query_param_is_missing("videoResolution"))
+            .and(query_param_is_missing("subtitles"))
+            .respond_with(verdict(json!({
+                "MediaContainer": { "mdeDecisionCode": 1000 }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let decision = against(&plex)
+            .decide(&asking("video", "10137", 0, 0, Quality::Original))
+            .await
+            .expect("a verdict");
+        assert!(decision.allows(&Quality::Original));
+
+        // And a url built for the file itself carries no ceiling either, so nothing here
+        // can quietly turn a direct play into a conversion.
+        let url =
+            somewhere().transcode_url(&asking("video", "10137", 0, 0, Quality::Original), "s");
+        assert!(url.contains("directPlay=1"), "{url}");
+        for absent in [
+            "protocol=",
+            "maxVideoBitrate=",
+            "videoResolution=",
+            "subtitles=",
+        ] {
+            assert!(!url.contains(absent), "{absent} should not be in {url}");
+        }
+    }
+
+    /// Nothing else tidies up after us: a session left alone holds an encoder open.
+    #[tokio::test]
+    async fn a_conversion_is_told_to_stop_by_name() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/stop"))
+            .and(query_param("session", "abc-123"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        against(&plex)
+            .stop_transcode("video", "abc-123")
+            .await
+            .expect("the server took it");
     }
 
     /// Which shelves home has is the server's to say. How much of each one to put on
@@ -786,10 +1092,10 @@ mod tests {
             .await;
 
         let decision = against(&plex)
-            .decide("video", "1", 0, 0)
+            .decide(&asking("video", "1", 0, 0, Quality::Original))
             .await
             .expect("a verdict");
-        assert!(!decision.allows_direct_play());
+        assert!(!decision.allows(&Quality::Original));
         assert_eq!(decision.refusal(), "App cannot direct play this item.");
     }
 
@@ -806,10 +1112,10 @@ mod tests {
             .await;
 
         let decision = against(&plex)
-            .decide("video", "1", 0, 0)
+            .decide(&asking("video", "1", 0, 0, Quality::Original))
             .await
             .expect("a verdict");
-        assert!(decision.allows_direct_play());
+        assert!(decision.allows(&Quality::Original));
     }
 
     /// A server answering the profile's question rather than ours puts the verdict in the
@@ -830,10 +1136,10 @@ mod tests {
             .await;
 
         let decision = against(&plex)
-            .decide("music", "230", 0, 0)
+            .decide(&asking("music", "230", 0, 0, Quality::Original))
             .await
             .expect("a verdict");
-        assert!(!decision.allows_direct_play());
+        assert!(!decision.allows(&Quality::Original));
         assert_eq!(
             decision.refusal(),
             "Neither direct play nor conversion is available."

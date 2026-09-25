@@ -6,6 +6,7 @@ use plexmpv::config::Config;
 use plexmpv::connect;
 use plexmpv::plex::models::{MediaContainer, Metadata};
 use plexmpv::plex::{auth, Http, Page, Server};
+use plexmpv::quality;
 use plexmpv::serve;
 use plexmpv::settings;
 use plexmpv::ui;
@@ -70,6 +71,9 @@ struct SettingsArgs {
     /// Say nothing about credits
     #[arg(long, overrides_with = "skip_credits", global = true)]
     no_skip_credits: bool,
+    /// How much of a file to ask for: original, or a ceiling such as "4 Mbps"
+    #[arg(long, value_name = "QUALITY", global = true)]
+    quality: Option<quality::Quality>,
     /// Tracing filter, e.g. plexmpv=debug
     #[arg(long, value_name = "FILTER", global = true)]
     log: Option<String>,
@@ -90,6 +94,7 @@ impl From<SettingsArgs> for settings::Options {
             skip_intro_always: either(args.skip_intro_always, args.no_skip_intro_always),
             skip_credits: either(args.skip_credits, args.no_skip_credits),
             hide_shelves: (!args.hide_shelves.is_empty()).then_some(args.hide_shelves),
+            quality: args.quality,
             log: args.log,
         }
     }

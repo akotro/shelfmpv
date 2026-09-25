@@ -42,8 +42,10 @@ pub struct Queued {
     pub item_id: i64,
 }
 
-/// What is being watched. `session_id` is fresh per playback so the server can tell
-/// two plays of the same item apart.
+/// What is being watched. `session_id` is fresh per *item*, not per playback: it is made
+/// with the `Entry`, so a season loaded into mpv's playlist has one each. That is what the
+/// server wants - it tells two plays of the same episode apart - but it makes this the
+/// wrong thing to identify a playback by, which is what `Epoch` is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub rating_key: String,

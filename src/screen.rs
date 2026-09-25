@@ -9,6 +9,7 @@ use ratatui::widgets::ListState;
 
 use crate::event::Source;
 use crate::plex::models::Metadata;
+use crate::quality::Quality;
 
 // Most rows are items, so boxing the big variant would not buy anything.
 #[allow(clippy::large_enum_variant)]
@@ -65,6 +66,10 @@ pub enum Pick {
     ClearFilter,
     /// Leave the letter index and take the section from the top.
     ClearLetter,
+    /// Ask the server for this much of a file from here on. Unlike every other pick this
+    /// is about playback rather than about a list, which is why it never reaches the
+    /// refinement machinery.
+    Quality(Quality),
 }
 
 /// A one-line text prompt. `Filter` narrows the rows already on screen as you type;
