@@ -7,4 +7,4 @@ pub mod events;
 pub mod models;
 pub mod timeline;
 
-pub use client::{Decision, Http, Page, Queue, Server, PLAYLISTS};
+pub use client::{Decision, Http, Page, Queue, Server, PLAYLISTS, SESSIONS};

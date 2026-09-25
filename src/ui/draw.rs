@@ -319,6 +319,11 @@ fn draw_facts(frame: &mut Frame, item: &Metadata, contents: &[Metadata], area: R
     if !facts.is_empty() {
         heading.push(Line::styled(facts, Style::new().fg(theme::MUTED)));
     }
+    // Set apart from the facts above it because it is the live part: the facts describe the
+    // thing, this describes what is happening to it.
+    if let Some(watching) = watching(item) {
+        heading.push(Line::styled(watching, Style::new().fg(theme::ACCENT)));
+    }
 
     let progress = item.progress().filter(|p| *p > 0.0);
     let [top, bar, body] = Layout::vertical([
@@ -377,6 +382,11 @@ fn draw_facts(frame: &mut Frame, item: &Metadata, contents: &[Metadata], area: R
 /// range with them. The whole of it, once fetched, says everything the listing did and
 /// more - so it is preferred whenever it has arrived, and waited for never.
 fn described<'a>(listed: &'a Metadata, details: &'a Details) -> (&'a Metadata, &'a [Metadata]) {
+    // A session is the one row a fuller description would make worse: the cached item may
+    // be the same film, but it is not the same playback of it.
+    if listed.is_session() {
+        return (listed, &[]);
+    }
     match listed
         .rating_key
         .as_deref()
@@ -563,6 +573,36 @@ fn facts(item: &Metadata) -> String {
     parts.join(" · ")
 }
 
+/// Who is watching this, on what, and where they have got to - `kotro · plexmpv on keiko
+/// · playing · 3:00 / 4:55`. Nothing for anything that is not a session.
+///
+/// The elapsed time repeats the duration already on the facts line, which is worth it: the
+/// pair is one thing a reader takes in at a glance, where a bare position is a number they
+/// have to go looking for the other half of.
+fn watching(item: &Metadata) -> Option<String> {
+    let player = item.player.as_ref()?;
+    let mut parts = Vec::new();
+    if let Some(who) = item.user.as_ref().and_then(|user| user.title.as_deref()) {
+        parts.push(who.to_string());
+    }
+    // Some clients name the application and the machine the same thing, and saying it
+    // twice would look like a mistake.
+    match (player.product.as_deref(), player.title.as_deref()) {
+        (Some(product), Some(device)) if product != device => {
+            parts.push(format!("{product} on {device}"));
+        }
+        (Some(one), _) | (None, Some(one)) => parts.push(one.to_string()),
+        (None, None) => {}
+    }
+    if let Some(state) = player.state.as_deref() {
+        parts.push(state.to_string());
+    }
+    if let (Some(at), Some(total)) = (item.view_offset, item.duration) {
+        parts.push(format!("{} / {}", clock(at), clock(total)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// What a playlist holds, in the plural so it can be counted. Plex offers only the two
 /// kinds, and anything it has not named is left as the vaguer word.
 fn holds(item: &Metadata) -> &'static str {
@@ -664,6 +704,7 @@ fn format_ms(ms: Option<i64>) -> String {
 mod tests {
     use super::*;
     use crate::details::Detail;
+    use crate::plex::models::{Player, User};
 
     /// What the panel would draw for a row: the fetched item where one has arrived, and
     /// what it is made of where the server said.
@@ -678,6 +719,86 @@ mod tests {
             item,
             contents,
         }
+    }
+
+    /// A session is described by who is watching it and where they have got to, which is
+    /// the whole reason it is on screen.
+    #[test]
+    fn a_session_says_who_is_watching_and_how_far_in_they_are() {
+        let mut playing = Metadata {
+            title: Some("Change".into()),
+            kind: Some("track".into()),
+            duration: Some(295_454),
+            view_offset: Some(179_434),
+            user: Some(User {
+                title: Some("kotro".into()),
+            }),
+            player: Some(Player {
+                title: Some("keiko".into()),
+                product: Some("plexmpv".into()),
+                state: Some("playing".into()),
+            }),
+            ..Metadata::default()
+        };
+        assert_eq!(
+            watching(&playing).as_deref(),
+            Some("kotro · plexmpv on keiko · playing · 2:59 / 4:55")
+        );
+
+        // A client that names itself and the machine it runs on the same thing says it once.
+        playing.player.as_mut().expect("a player").title = Some("plexmpv".into());
+        assert_eq!(
+            watching(&playing).as_deref(),
+            Some("kotro · plexmpv · playing · 2:59 / 4:55")
+        );
+    }
+
+    /// Nothing in a library is being watched by anybody, so there is nothing to say - not
+    /// even for a film somebody left half way through, which carries the same offset and
+    /// duration a session does and would otherwise get a line claiming it was playing.
+    #[test]
+    fn a_library_row_has_nobody_watching_it() {
+        let half_watched = Metadata {
+            title: Some("Kassa".into()),
+            duration: Some(295_454),
+            view_offset: Some(179_434),
+            ..Metadata::default()
+        };
+        assert!(watching(&half_watched).is_none());
+    }
+
+    /// The library's copy of what is playing looks the fuller of the two - it has the
+    /// streams the session leaves out - and it is still the wrong answer. Its offset is the
+    /// asking account's own, and it has never heard of whoever is watching.
+    #[test]
+    fn what_is_playing_is_not_described_by_the_librarys_copy_of_it() {
+        let session = Metadata {
+            rating_key: Some("9499".into()),
+            view_offset: Some(179_434),
+            player: Some(Player {
+                state: Some("playing".into()),
+                ..Player::default()
+            }),
+            ..Metadata::default()
+        };
+        let mut details = Details::default();
+        details.insert(held(
+            "9499",
+            Metadata {
+                view_offset: Some(0),
+                studio: Some("4AD".into()),
+                ..Metadata::default()
+            },
+            Vec::new(),
+        ));
+
+        let (item, _) = described(&session, &details);
+        assert_eq!(
+            item.view_offset,
+            Some(179_434),
+            "the session's own position"
+        );
+        assert!(watching(item).is_some(), "still a session");
     }
 
     /// A playlist is the one container that counts what is on it without ever saying how

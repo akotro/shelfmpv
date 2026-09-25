@@ -17,6 +17,9 @@ back to Plex.
 - Playlists, listed from the home screen and paged through like anything else. Playing
   something out of one follows the playlist, not the album or season it came from.
 - Mark watched and unwatched from the list.
+- What is playing on the server, from the first row of the home screen. The list updates
+  itself while you are looking at it, and selecting a session says who is watching, on what,
+  and how far in they are: `kotro · plexmpv on keiko · playing · 2:59 / 4:55`.
 - Details say what the file actually is, not just how big:
   `3840x2160  1.78:1  24p  DoVi/HDR10+  hevc 10-bit  truehd 7.1 Atmos  mkv  18.3 GiB  66.8 Mbps`,
   and for music what a listener would ask: `flac 24-bit 96 kHz stereo  85.4 MiB  3037 kbps`.

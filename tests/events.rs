@@ -55,8 +55,19 @@ async fn streaming(body: String) -> (MockServer, mpsc::Receiver<Msg>) {
 
 /// Whether a refresh turns up before `within`. Nothing else is ever sent down this
 /// channel, so the variant does not need checking.
+/// The next message, where one arrives inside the window.
+async fn message(rx: &mut mpsc::Receiver<Msg>, within: Duration) -> Option<Msg> {
+    tokio::time::timeout(within, rx.recv()).await.ok().flatten()
+}
+
+/// News every screen acts on, because a view offset has settled somewhere.
 async fn refreshed(rx: &mut mpsc::Receiver<Msg>, within: Duration) -> bool {
-    matches!(tokio::time::timeout(within, rx.recv()).await, Ok(Some(_)))
+    matches!(message(rx, within).await, Some(Msg::Refresh))
+}
+
+/// News only the sessions screen acts on.
+async fn sessions_moved_on(rx: &mut mpsc::Receiver<Msg>, within: Duration) -> bool {
+    matches!(message(rx, within).await, Some(Msg::Sessions))
 }
 
 #[tokio::test]
@@ -97,19 +108,40 @@ async fn a_burst_costs_one_refresh_rather_than_one_each() {
     assert!(!refreshed(&mut rx, Duration::from_millis(500)).await);
 }
 
+/// A session part way through changes the list of what is playing and nothing else, so it
+/// travels as its own message and every other screen ignores it.
 #[tokio::test]
-async fn sessions_still_running_and_keepalives_are_left_alone() {
+async fn a_session_still_running_is_news_only_for_the_sessions_screen() {
+    let (_stub, mut rx) = streaming(playing("a-phone", "playing")).await;
+    assert!(sessions_moved_on(&mut rx, Duration::from_secs(5)).await);
+}
+
+/// Keepalives, progress chatter and a scan that has only started say nothing worth acting
+/// on at all, of either kind.
+#[tokio::test]
+async fn keepalives_and_chatter_are_left_alone() {
     let mut body = String::new();
     for _ in 0..5 {
         body.push_str("event: ping\ndata: {}\n\n");
-        body.push_str(&playing("a-phone", "playing"));
-        body.push_str(&playing(US, "paused"));
     }
     body.push_str(&scan("started"));
     body.push_str("event: progress\ndata: {\"ProgressNotification\":{\"message\":\"x\"}}\n\n");
 
     let (_stub, mut rx) = streaming(body).await;
-    assert!(!refreshed(&mut rx, Duration::from_secs(2)).await);
+    assert!(message(&mut rx, Duration::from_secs(2)).await.is_none());
+}
+
+/// The two quiet windows are separate, so a heartbeat arriving just before a stop cannot
+/// swallow it - and the stop is the one every other screen is waiting for.
+#[tokio::test]
+async fn a_heartbeat_does_not_swallow_the_stop_behind_it() {
+    let mut body = String::new();
+    body.push_str(&playing("a-phone", "playing"));
+    body.push_str(&playing("a-phone", "stopped"));
+
+    let (_stub, mut rx) = streaming(body).await;
+    assert!(sessions_moved_on(&mut rx, Duration::from_secs(5)).await);
+    assert!(refreshed(&mut rx, Duration::from_secs(5)).await);
 }
 
 #[tokio::test]

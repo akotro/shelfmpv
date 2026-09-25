@@ -40,20 +40,22 @@ only by `App`, read by the cast server.
 
 ## Module map
 
-Lines are everything above the file's `#[cfg(test)]` block, so the column measures the
-program rather than its tests.
+Lines are everything above the file's `#[cfg(test)] mod tests` block, so the column measures
+the program rather than its tests. It has to be that block and not merely the first
+`#[cfg(test)]`, because a file may gate something else on it first - `src/playback/mod.rs`
+declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 671 | CLI, subcommands, settings layering, connecting |
-| `src/app.rs` | 1385 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/app.rs` | 1418 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/screen.rs` | 290 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 77 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 662 | Rendering. Reads `App`, never writes it |
+| `src/ui/draw.rs` | 702 | Rendering. Reads `App`, never writes it |
 | `src/ui/mod.rs` | 77 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
-| `src/playback/mod.rs` | 16 | Re-exports, and telling a quit player from a broken one |
+| `src/playback/mod.rs` | 44 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 115 | What Plex says a file contains, and what to start it on |
 | `src/playback/entry.rs` | 198 | One playable thing, and how to ask mpv for it |
 | `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back |
@@ -63,12 +65,12 @@ program rather than its tests.
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
 | `src/playback/session.rs` | 305 | The live session tying all of the above together |
 | `src/mpv.rs` | 356 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 691 | HTTP to plex.tv and to the server |
-| `src/plex/models.rs` | 520 | Wire format structs |
+| `src/plex/client.rs` | 702 | HTTP to plex.tv and to the server |
+| `src/plex/models.rs` | 567 | Wire format structs |
 | `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/timeline.rs` | 104 | The progress-reporting request |
-| `src/plex/events.rs` | 130 | The server's change feed, and what is worth waking up for |
+| `src/plex/events.rs` | 174 | The server's change feed, and what is worth waking up for |
 | `src/cast/mod.rs` | 579 | Cast options, identity, shared state, lifecycle |
 | `src/cast/http.rs` | 335 | The control API a remote talks to (axum) |
 | `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
@@ -76,7 +78,7 @@ program rather than its tests.
 | `src/config.rs` | 115 | The on-disk config file |
 | `src/settings.rs` | 247 | Player and display settings, and their layering |
 | `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked |
-| `src/event.rs` | 293 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 301 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
@@ -105,7 +107,7 @@ A remembered address is always probed, never trusted.
 
 ### Browsing
 
-Anything that fills a screen goes through `App::spawn` (`src/app.rs:1026`). It takes a
+Anything that fills a screen goes through `App::spawn` (`src/app.rs:1058`). It takes a
 closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
 into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
 `self.stack`.
@@ -157,6 +159,16 @@ opening one is `Source::Playlist`, which fetches `/playlists/{id}/items`. That v
 carries the playlist's id rather than a path because playback needs it too: what is picked
 out of a playlist has to be followed by the playlist.
 
+The way in to what is playing is the other, and it is the first row rather than the last. It
+is there whether or not anything is playing, which is the point: a row that came and went
+with the server's sessions would shift the whole of home downwards the moment anybody pressed
+play, and a row that never moves can sit where it is worth looking. It is also why sessions
+are a screen rather than a shelf — a list that reports itself every few seconds can be
+rebuilt as often as it likes when it is the only thing being rebuilt, and home never fetches
+it at all. `SESSIONS` is the heading's key as well as the request path, and `activate` is the
+one place that tells it apart from an ordinary hub, because every other heading's key is a
+list to be paged through while this one is handed over whole.
+
 ### Describing what is selected
 
 The detail panel draws whatever row the cursor is on, so what it can say is limited by what
@@ -178,6 +190,17 @@ because the listing's own description is already on screen and this only adds to
 comes back lands in `details` (`src/details.rs`), a bounded cache holding the last
 sixty-four items, evicted oldest-fetched first. `draw::described` prefers the fetched item
 when it has arrived and the listed one otherwise, so the panel never waits.
+
+A session is the one row where preferring the fuller answer would be wrong. Its `viewOffset`
+is the watcher's, not the asking account's, and the library's copy of the same item has never
+heard of `User` or `Player`, so substituting it would replace a description of a playback with
+a description of a file. `described` therefore leaves a session alone.
+
+That also makes the fetch pointless rather than merely unhelpful: whatever came back would be
+discarded, so `fetch_details` does not ask either. One named rule, `Metadata::is_session()`,
+does the work at both sites rather than the same condition being restated twice. In practice a
+session arrives fully described - streams included - and so would not be asked about anyway;
+the guard is what makes that true of any session rather than of the ones observed.
 
 Being preferred is what decides when the cache has to go. It is cleared on a server change,
 because rating keys mean nothing on a server they did not come from; and it is cleared in
@@ -241,11 +264,23 @@ sends the same `Msg::Refresh` that finishing a write does, so the feed needs no 
 of its own at the far end - it presses `r` for you.
 
 Almost everything on that stream is noise: one library scan produced nearly four thousand
-frames in two minutes. Two kinds get through. A `library.update.` activity that has
-`ended` means a scan finished and the library behind some screen has moved. A `playing`
-session that has `stopped` means someone's view offset has settled. Sessions still in
-progress are ignored, because they report every few seconds and refreshing along with them
-would rebuild the screen under the viewer for the length of a film.
+frames in two minutes. What gets through is sorted into two kinds, because the two are worth
+different treatment.
+
+A `library.update.` activity that has `ended`, or a `playing` session that has `stopped`, is
+news for every screen: a scan has moved the library behind one, or a view offset has settled
+on an item any of them may be showing. Both travel as `Msg::Refresh`.
+
+A session merely playing, paused or buffering is news for one screen only. It changes the
+list of what is playing and nothing else, so it travels as `Msg::Sessions`, which
+`App::handle` acts on only when the sessions screen is the one on top. That is what makes a
+few-second heartbeat useful rather than ruinous: on the sessions screen it is a live list
+keeping itself up to date, and anywhere else it is discarded before it can rebuild anything.
+
+The quiet window that coalesces a burst is kept per kind rather than shared (`Debounce`).
+With one window a heartbeat arriving a second before a stop would swallow the stop, and the
+stop is the one every other screen is waiting for. `Debounce::admit` takes the current
+instant as an argument so the rule is testable without waiting for it.
 
 Nothing about that stop is attributed to a user: the notification carries a client, a
 rating key and an offset, and no account at all. So a stop by anyone on the server reaches
@@ -414,7 +449,7 @@ stops hearing from after about two and a half minutes.
 thread, no home screen. Because the state machine is shared, a remote command does exactly
 what it would with a terminal attached.
 
-Both front ends drive the same loop, `app::pump` (`src/app.rs:1362`). They differ only in
+Both front ends drive the same loop, `app::pump` (`src/app.rs:1395`). They differ only in
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 

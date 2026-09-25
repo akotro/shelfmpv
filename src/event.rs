@@ -29,6 +29,11 @@ pub enum Msg {
     Details(Box<Detail>),
     /// A write landed on the server, so what home is showing is now out of date.
     Refresh,
+    /// A session somewhere on the server moved on without settling - someone is part way
+    /// through something. Distinct from `Refresh` because it is worth acting on only where
+    /// sessions are what is being looked at: it arrives every few seconds for as long as
+    /// anybody is watching anything.
+    Sessions,
     Tick,
 }
 
@@ -205,6 +210,9 @@ pub enum Source {
     Search(String),
     /// The server list. Not fetched from a server at all, so it never paginates.
     Servers,
+    /// What is playing on the server right now. A handful of rows at most, handed over
+    /// whole, and the one screen worth rebuilding as the server reports it.
+    Sessions,
     /// A section narrowed or reordered. Carries the whole refinement rather than just the
     /// path it resolves to, so the menus stay reachable from the result.
     Refined(Refine),

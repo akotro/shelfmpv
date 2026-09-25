@@ -21,6 +21,10 @@ const MARKERS: &str = "?includeMarkers=1";
 pub const PLAYLISTS: &str =
     "/playlists/all?type=15&sort=lastViewedAt:desc&playlistType=video,audio";
 
+/// Everything playing on the server. Doubles as the key on home's way in to it, the way
+/// `PLAYLISTS` does, so that one path names the list wherever it is reached from.
+pub const SESSIONS: &str = "/status/sessions";
+
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// A LAN address either answers at once or is not there at all, so waiting the full probe
 /// timeout on one only delays reaching the remote address that does work.
@@ -595,6 +599,13 @@ impl Server {
             None,
         )
         .await
+    }
+
+    /// Everything playing on the server right now, ours included. The whole list arrives
+    /// at once - there is no paged form and nothing to page, since a server runs a handful
+    /// of sessions at most.
+    pub async fn sessions(&self) -> Result<MediaContainer> {
+        self.container(SESSIONS, None).await
     }
 
     /// The documented path answers with the hub rather than its contents. The hub's own

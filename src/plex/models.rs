@@ -227,6 +227,41 @@ pub struct Metadata {
     /// Only present when the request asked for `includeMarkers`.
     #[serde(default, rename = "Marker")]
     pub marker: Vec<Marker>,
+
+    /// Who is watching. Only sent by `/status/sessions`.
+    #[serde(default, rename = "User")]
+    pub user: Option<User>,
+    /// What they are watching it on. Only sent by `/status/sessions`, and the thing that
+    /// makes an item a session rather than a library row.
+    #[serde(default, rename = "Player")]
+    pub player: Option<Player>,
+}
+
+/// Whose session it is.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title: Option<String>,
+}
+
+/// The client a session is running on, as the server sees it.
+///
+/// The sibling `Session` element is deliberately not modelled: the only fields on it are
+/// bandwidth and a wan/lan label, and its `id` is a token. Nothing here is worth reading a
+/// credential next to.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Player {
+    /// The name of the machine, as its owner set it - `keiko`, `Pixel 7`.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub title: Option<String>,
+    /// The application - `plexmpv`, `Plex for Android`.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub product: Option<String>,
+    /// `playing`, `paused` or `buffering`.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub state: Option<String>,
 }
 
 /// A stretch of an episode the server has recognised as skippable.
@@ -313,6 +348,18 @@ impl Metadata {
     /// The playable `Part` of the best `Media`.
     pub fn best_part(&self) -> Option<&Part> {
         self.best_media()?.part.first()
+    }
+
+    /// Whether this is something playing right now rather than something sitting in a
+    /// library.
+    ///
+    /// The distinction matters because the two describe different things. A session says
+    /// who is watching, on what, and how far in they are; the library's copy of the same
+    /// item knows none of that, and the offset it carries belongs to whoever is asking
+    /// rather than to the person watching. So the library's copy must never stand in for a
+    /// session, however much fuller it looks.
+    pub fn is_session(&self) -> bool {
+        self.player.is_some()
     }
 
     /// The picture to show for this item, in the order of how well it suits a poster
@@ -521,6 +568,42 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sessions are the one listing that carries `User` and `Player`, and they are what
+    /// tells a session apart from a library row. The JSON is a cut-down copy of a real
+    /// `/status/sessions` answer.
+    #[test]
+    fn a_session_carries_who_is_watching_and_what_they_are_watching_on() {
+        let container: MediaContainer = serde_json::from_str(
+            r#"{"MediaContainer":{"size":1,"Metadata":[
+                {"type":"track","title":"Change","ratingKey":"9499","duration":295454,
+                 "viewOffset":179434,"sessionKey":"4",
+                 "User":{"id":"1","title":"kotro"},
+                 "Player":{"address":"192.168.68.81","device":"linux","product":"plexmpv",
+                           "platform":"linux","state":"playing","title":"keiko"},
+                 "Session":{"id":"token=secret","bandwidth":3086,"location":"wan"}}
+            ]}}"#,
+        )
+        .map(|envelope: Envelope| envelope.media_container)
+        .expect("a session list");
+
+        let session = container.metadata.first().expect("one session");
+        assert!(session.is_session());
+        assert_eq!(
+            session.user.as_ref().and_then(|u| u.title.as_deref()),
+            Some("kotro")
+        );
+        let player = session.player.as_ref().expect("a player");
+        assert_eq!(player.title.as_deref(), Some("keiko"));
+        assert_eq!(player.product.as_deref(), Some("plexmpv"));
+        assert_eq!(player.state.as_deref(), Some("playing"));
+    }
+
+    /// Anything out of a library is not a session, however fully it is described.
+    #[test]
+    fn a_library_row_is_not_a_session() {
+        assert!(!Metadata::default().is_session());
+    }
 
     /// The codec does not say whether the object formats are there: a TrueHD track may or
     /// may not carry Atmos, and DTS-HD MA may or may not carry DTS:X. Every profile string

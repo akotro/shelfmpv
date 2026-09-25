@@ -139,20 +139,22 @@ async fn the_home_screen_leads_with_continue_watching() {
     let screen = render(&mut app, 100, 12);
 
     assert!(screen[0].contains("plexmpv"), "{:?}", screen[0]);
-    assert!(screen[1].contains("CONTINUE WATCHING"), "{:?}", screen[1]);
+    // The way in to what is playing, always the first row and never a surprise.
+    assert!(screen[1].contains("NOW PLAYING"), "{:?}", screen[1]);
+    assert!(screen[2].contains("CONTINUE WATCHING"), "{:?}", screen[2]);
     assert!(
-        screen[2].contains("80% Ghost in the Shell - S01E03 - Junk Jungle"),
+        screen[3].contains("80% Ghost in the Shell - S01E03 - Junk Jungle"),
         "{:?}",
-        screen[2]
+        screen[3]
     );
-    assert!(screen[3].contains("RECENTLY ADDED"), "{:?}", screen[3]);
+    assert!(screen[4].contains("RECENTLY ADDED"), "{:?}", screen[4]);
     assert!(
-        screen[4].contains("The Last Duel (2021)"),
+        screen[5].contains("The Last Duel (2021)"),
         "{:?}",
-        screen[4]
+        screen[5]
     );
-    assert!(screen[5].contains("LIBRARIES"), "{:?}", screen[5]);
-    assert!(screen[6].contains("Movies  (movie)"), "{:?}", screen[6]);
+    assert!(screen[6].contains("LIBRARIES"), "{:?}", screen[6]);
+    assert!(screen[7].contains("Movies  (movie)"), "{:?}", screen[7]);
 }
 
 #[tokio::test]

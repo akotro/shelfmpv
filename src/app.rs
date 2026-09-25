@@ -13,7 +13,7 @@ use crate::playback::{self, Kind};
 use crate::plex::events;
 use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline::{self, Queued};
-use crate::plex::{Http, Page, Server, PLAYLISTS};
+use crate::plex::{Http, Page, Server, PLAYLISTS, SESSIONS};
 use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
 
@@ -154,6 +154,18 @@ impl App {
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
             Msg::Refresh => self.catch_up(),
+            // A session reports itself every few seconds for as long as it runs. That is
+            // worth acting on only where sessions are what is on screen: anywhere else it
+            // would rebuild the screen under the viewer for the length of a film. The
+            // cursor survives because a refresh takes the place of the screen it refreshes.
+            Msg::Sessions => {
+                if matches!(
+                    self.screen().map(|screen| &screen.source),
+                    Some(Source::Sessions)
+                ) {
+                    self.refresh();
+                }
+            }
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
             Msg::Input(_) => {}
             Msg::Loaded(load) => {
@@ -190,6 +202,10 @@ impl App {
         let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
             return;
         };
+        // A session already describes itself, and the library's answer would be discarded.
+        if item.is_session() {
+            return;
+        }
         // Worth asking only where the listing is known to have left something out. A file
         // whose streams are missing cannot say what kind of picture or sound it is; an
         // item with no file is described by what is inside it instead, and albums are
@@ -542,7 +558,15 @@ impl App {
                 key: Some(key),
             }) => {
                 let (title, key) = (title.clone(), key.clone());
-                self.open(title, Source::Hub(key));
+                // Every other heading's key is a hub to be paged through. This one names a
+                // list the server hands over whole and reports changes to, so it is worth
+                // telling apart here rather than everywhere downstream.
+                let source = if key == SESSIONS {
+                    Source::Sessions
+                } else {
+                    Source::Hub(key)
+                };
+                self.open(title, source);
             }
             Some(Row::Section { key, title, .. }) => {
                 let (key, title) = (key.clone(), title.clone());
@@ -801,7 +825,14 @@ impl App {
     /// stack and this also runs as a refresh, so replace only that: rebuilding the whole
     /// stack would throw the viewer out of the season they were browsing.
     fn rebuild_home(&mut self) {
-        let mut rows: Vec<Row> = Vec::new();
+        // First, and always, whether or not anything is playing. A row that came and went
+        // with the server's sessions would shift the whole of home downwards the moment
+        // anybody anywhere pressed play; a fixed one never moves, which is also what makes
+        // it safe to rebuild the list behind it as often as the server reports it.
+        let mut rows: Vec<Row> = vec![Row::Header {
+            title: "Now Playing".into(),
+            key: Some(SESSIONS.into()),
+        }];
         if self.home.shelves.is_empty() {
             // No shelf list yet, or a server that would not give one. Whatever else has
             // arrived is still worth showing rather than leaving home blank.
@@ -868,7 +899,8 @@ impl App {
             | Source::Sorts(_)
             | Source::Filters(_)
             | Source::Letters(_)
-            | Source::Values { .. }) => self.open(title, source),
+            | Source::Values { .. }
+            | Source::Sessions) => self.open(title, source),
         }
     }
 
@@ -1213,6 +1245,7 @@ async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
         Source::Filters(refine) => server.filters(&refine.section).await,
         Source::Letters(refine) => server.letters(&refine.section).await,
         Source::Values { key, .. } => server.container(key, None).await,
+        Source::Sessions => server.sessions().await,
         Source::Home => bail!("home is not fetched through this path"),
         Source::Servers => bail!("the server list does not come from a server"),
     }
@@ -1422,8 +1455,8 @@ mod tests {
         }
     }
 
-    /// Home's three rows arrive separately now, so a test that wants a full home
-    /// screen has to hand over all three.
+    /// Home's parts arrive separately now, so a test that wants a full home screen has to
+    /// hand over all of them. Nothing is playing, which is home's ordinary state.
     fn home_loads() -> [Load; 3] {
         [
             Load::ContinueWatching(container(
@@ -1440,6 +1473,29 @@ mod tests {
                 ]}}"#,
             )),
         ]
+    }
+
+    /// The sessions screen holding one session, shaped the way `/status/sessions` really
+    /// reports one - streams and all. A session is described as fully as a library row is,
+    /// which is why nothing about its shape is what keeps it from being looked up again.
+    fn sessions_load() -> Load {
+        Load::Screen {
+            title: "Now Playing".into(),
+            source: Source::Sessions,
+            container: container(
+                r#"{"MediaContainer":{"size":1,"Metadata":[
+                    {"type":"track","title":"Change","ratingKey":"9499",
+                     "grandparentTitle":"Big Thief","duration":295454,"viewOffset":179434,
+                     "User":{"id":"1","title":"kotro"},
+                     "Player":{"title":"keiko","product":"plexmpv","state":"playing"},
+                     "Media":[{"audioCodec":"flac","container":"flac","Part":[
+                         {"container":"flac","size":9200000,"Stream":[
+                             {"streamType":2,"codec":"flac","audioChannelLayout":"stereo"}
+                         ]}
+                     ]}]}
+                ]}}"#,
+            ),
+        }
     }
 
     fn started(title: &str) -> Msg {
@@ -1477,6 +1533,7 @@ mod tests {
         assert_eq!(
             labels(&app),
             [
+                "# Now Playing",
                 "# Continue Watching",
                 "Half Watched (2001)",
                 "# Libraries",
@@ -1491,7 +1548,7 @@ mod tests {
     async fn the_cursor_starts_on_the_first_real_row_not_a_header() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
-        assert_eq!(app.screen().unwrap().state.selected(), Some(1));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(2));
     }
 
     #[tokio::test]
@@ -1500,7 +1557,7 @@ mod tests {
         fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(3));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(4));
     }
 
     #[tokio::test]
@@ -1508,13 +1565,20 @@ mod tests {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
-        // Row 0 is a header, so moving up from row 1 has nowhere to land.
+        // Row 0 is the way in to what is playing, which can be landed on, so moving up
+        // from the first item stops there - and then stops again rather than wrapping.
         press(&mut app, KeyCode::Char('k'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(1));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(0));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(
+            app.screen().unwrap().state.selected(),
+            Some(0),
+            "stopped, not wrapped"
+        );
 
         press(&mut app, KeyCode::Char('G'));
         press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(5));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(6));
     }
 
     #[tokio::test]
@@ -1523,10 +1587,10 @@ mod tests {
         fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('G'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(5));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(6));
 
         press(&mut app, KeyCode::Char('g'));
-        assert_eq!(app.screen().unwrap().state.selected(), Some(1));
+        assert_eq!(app.screen().unwrap().state.selected(), Some(2));
     }
 
     #[test]
@@ -1922,6 +1986,7 @@ mod tests {
         assert_eq!(
             labels(&app),
             vec![
+                "# Now Playing".to_string(),
                 "# Continue Watching".to_string(),
                 "Half Watched (2001)".to_string(),
                 "# Playlists".to_string(),
@@ -1952,6 +2017,7 @@ mod tests {
         assert_eq!(
             labels(&app),
             vec![
+                "# Now Playing".to_string(),
                 "# Continue Watching".to_string(),
                 "Half Watched (2001)".to_string(),
                 "# Recently Added".to_string(),
@@ -2062,6 +2128,7 @@ mod tests {
         assert_eq!(
             labels(&app),
             vec![
+                "# Now Playing".to_string(),
                 "# Continue Watching".to_string(),
                 "Half Watched (2001)".to_string(),
                 "# On Deck".to_string(),
@@ -2071,6 +2138,128 @@ mod tests {
                 "# Playlists".to_string(),
             ],
             "filled into the server's slot, not stuck on the front"
+        );
+    }
+
+    /// The way in to what is playing is the first thing on home and is always there,
+    /// whether or not anything is playing. A row that came and went with the server's
+    /// sessions would shift the whole of home downwards the moment anybody pressed play.
+    #[tokio::test]
+    async fn the_way_in_to_what_is_playing_is_always_the_first_row_on_home() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+
+        assert_eq!(labels(&app)[0], "# Now Playing");
+
+        // And on a home screen with nothing else on it at all, in the same place.
+        let (mut bare, _rx) = test_app();
+        bare.handle(Msg::Loaded(Box::new(Load::Promoted(container(
+            r#"{"MediaContainer":{}}"#,
+        )))));
+        assert_eq!(
+            labels(&bare),
+            ["# Now Playing", "# Playlists"],
+            "the row does not depend on anything else having arrived"
+        );
+    }
+
+    /// It is a heading with a key like any other, so it opens onto a screen of its own -
+    /// which is what makes it safe to rebuild as often as the server reports a change.
+    #[tokio::test]
+    async fn opening_it_asks_the_server_what_is_playing() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/status/sessions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"size":1,"Metadata":[
+                    {"type":"track","title":"Change","ratingKey":"9499",
+                     "grandparentTitle":"Big Thief",
+                     "User":{"title":"kotro"},
+                     "Player":{"title":"keiko","product":"plexmpv","state":"playing"}}
+                ]}}"#,
+            ))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let (mut app, mut rx) = app_against(&mock);
+        fill_home(&mut app);
+        // The cursor starts on content, and the only landable row above it is the way in.
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Enter);
+
+        settle(&mut app, &mut rx, "the sessions screen", |app| {
+            matches!(app.screen().map(|s| &s.source), Some(Source::Sessions))
+        })
+        .await;
+
+        assert_eq!(labels(&app), ["Big Thief - Change"]);
+    }
+
+    /// A session reports itself every few seconds. Acting on that is right where sessions
+    /// are what is on screen - it is a live list, and the cursor survives the rebuild.
+    #[tokio::test]
+    async fn a_session_reporting_itself_refreshes_the_sessions_screen() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(Msg::Loaded(Box::new(sessions_load())));
+        app.pending = 0;
+
+        app.handle(Msg::Sessions);
+
+        assert_eq!(app.pending, 1, "the list was asked for again");
+    }
+
+    /// Anywhere else the same notification would rebuild the screen under the viewer every
+    /// few seconds for the length of a film.
+    #[tokio::test]
+    async fn a_session_reporting_itself_leaves_every_other_screen_alone() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        app.pending = 0;
+
+        app.handle(Msg::Sessions);
+
+        assert_eq!(app.pending, 0, "the library was left as it was");
+    }
+
+    /// Whatever comes back for a session is unusable by construction: `described` will
+    /// discard it in favour of the session itself, because only the session knows who is
+    /// watching and where they have got to. So asking is waste whatever the answer.
+    ///
+    /// A session usually arrives fully described and so would not be asked about anyway.
+    /// This one is missing its streams, which is the shape that would otherwise ask.
+    #[tokio::test]
+    async fn what_is_playing_is_not_looked_up_again() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Now Playing".into(),
+            source: Source::Sessions,
+            container: container(
+                r#"{"MediaContainer":{"size":1,"Metadata":[
+                    {"type":"track","title":"Change","ratingKey":"9499",
+                     "grandparentTitle":"Big Thief","duration":295454,"viewOffset":179434,
+                     "User":{"id":"1","title":"kotro"},
+                     "Player":{"title":"keiko","product":"plexmpv","state":"playing"},
+                     "Media":[{"audioCodec":"flac","Part":[{"size":9200000}]}]}
+                ]}}"#,
+            ),
+        })));
+
+        let selected = app
+            .screen()
+            .and_then(|s| s.selected())
+            .expect("a selection");
+        assert!(
+            matches!(selected, Row::Item(item) if item.rating_key.as_deref() == Some("9499")),
+            "the cursor is not on the session"
+        );
+
+        // Claiming succeeds only for a key nothing has asked about yet.
+        assert!(
+            app.details.claim("9499"),
+            "the session row was looked up anyway"
         );
     }
 
@@ -2087,8 +2276,8 @@ mod tests {
 
         assert_eq!(
             labels(&app),
-            ["# Playlists"],
-            "the empty shelf left no heading, and the way in to playlists is always there"
+            ["# Now Playing", "# Playlists"],
+            "the empty shelf left no heading, and both ways in are always there"
         );
     }
 
@@ -2099,7 +2288,7 @@ mod tests {
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Char('j'));
         let before = app.screen().expect("home").state.selected();
-        assert_eq!(before, Some(4), "parked on a library row");
+        assert_eq!(before, Some(5), "parked on a library row");
 
         fill_home(&mut app);
 
@@ -2142,7 +2331,7 @@ mod tests {
         assert_eq!(
             app.pending,
             before + 3,
-            "all three of home's rows are refetched"
+            "every one of home's parts is refetched"
         );
     }
 
@@ -2158,7 +2347,7 @@ mod tests {
 
         assert_eq!(
             app.pending, 4,
-            "the library in front of the viewer, plus home's three rows"
+            "the library in front of the viewer, plus home's three parts"
         );
     }
 
@@ -2644,7 +2833,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refreshing_home_asks_for_all_three_of_its_shelves() {
+    async fn refreshing_home_asks_for_every_one_of_its_parts() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.pending = 0;
@@ -2654,7 +2843,7 @@ mod tests {
         assert_eq!(app.stack.len(), 1, "home is still the only screen");
         assert_eq!(
             app.pending, 3,
-            "continue watching, recently added, libraries"
+            "continue watching, the shelves, the libraries"
         );
     }
 
