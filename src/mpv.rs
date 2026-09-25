@@ -324,11 +324,18 @@ fn args(settings: &Settings, socket: &std::path::Path, auth: &str, open: Open<'_
     ];
 
     if open.kind == Kind::Music {
-        // An album is one performance, so the decoder carries across a track boundary
-        // rather than the player being torn down and rebuilt at it.
-        args.push("--gapless-audio=yes".into());
-        // and the next track is opened while the current one plays, so that boundary is
-        // not a network round trip.
+        // An album is one performance, so a track boundary should not be audible. This is
+        // mpv's own default, said out loud because the alternative is tempting and wrong:
+        // `yes` pins the output device to the first track's sample rate and resamples
+        // everything after it, so one 44.1 kHz track at the head of a playlist would
+        // quietly downsample every 96 kHz album behind it. `weak` reopens the device only
+        // when the rate actually changes, and rates are uniform within an album - 39 of 40
+        // measured - so it is already gapless where that matters. Where it does reopen, the
+        // boundary is between two different records and a gap there is no loss.
+        args.push("--gapless-audio=weak".into());
+        // The next track is opened while the current one plays, so that boundary is not a
+        // network round trip. Gapless relies on the device buffer lasting until the next
+        // file starts, and ours arrive over http.
         args.push("--prefetch-playlist=yes".into());
         // Audio alone would leave mpv with nothing to draw on and no way to be seen.
         args.push("--force-window=yes".into());
@@ -544,7 +551,9 @@ mod tests {
     #[test]
     fn music_is_launched_gapless_and_reading_ahead() {
         let args = launched(Kind::Music);
-        assert!(args.contains(&"--gapless-audio=yes".into()), "{args:?}");
+        assert!(args.contains(&"--gapless-audio=weak".into()), "{args:?}");
+        // Not `yes`, which would resample a whole playlist to whatever the first track was.
+        assert!(!args.contains(&"--gapless-audio=yes".into()), "{args:?}");
         assert!(args.contains(&"--prefetch-playlist=yes".into()), "{args:?}");
         assert!(args.contains(&"--force-window=yes".into()), "{args:?}");
     }
@@ -552,7 +561,10 @@ mod tests {
     #[test]
     fn video_is_left_on_mpvs_own_defaults() {
         let args = launched(Kind::Video);
-        assert!(!args.contains(&"--gapless-audio=yes".into()), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("--gapless-audio")),
+            "{args:?}"
+        );
         assert!(
             !args.contains(&"--prefetch-playlist=yes".into()),
             "{args:?}"

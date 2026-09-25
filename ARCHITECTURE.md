@@ -64,7 +64,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for |
 | `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through |
 | `src/playback/session.rs` | 305 | The live session tying all of the above together |
-| `src/mpv.rs` | 356 | Spawning mpv and its JSON IPC socket |
+| `src/mpv.rs` | 363 | Spawning mpv and its JSON IPC socket |
 | `src/plex/client.rs` | 702 | HTTP to plex.tv and to the server |
 | `src/plex/models.rs` | 567 | Wire format structs |
 | `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
