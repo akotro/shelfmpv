@@ -13,12 +13,29 @@ use crate::plex::models::{Media, Metadata, Stream};
 use crate::screen::{Pick, Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// The bar truncates from the right, so the three that refine a library are named
-/// together and `?` carries the full list. It is not kept inside eighty columns: that
-/// width is a convention rather than anything a window actually is, and the keys are
-/// worth more on screen than the rule is. At its longest this wants 104 columns.
-const HINTS: &str = "j/k move  enter play  esc back  / filter  f search  s/F/i refine  \
-                     tab server  Q quality  ? keys  q quit";
+/// The keys worth naming without being asked, in the order they are shown. The three
+/// that refine a library are named together, since they are one idea and `?` carries the
+/// full list anyway. At its longest this wants 104 columns, which is more than eighty on
+/// purpose: that width is a convention rather than anything a window actually is.
+const HINTS: [&str; 10] = [
+    "j/k move",
+    "enter play",
+    "esc back",
+    "/ filter",
+    "f search",
+    "s/F/i refine",
+    "tab server",
+    "Q quality",
+    "? keys",
+    "q quit",
+];
+
+/// The hint worth keeping when there is no room for all of them: it is the way to every
+/// other key, so losing it loses the rest as well.
+const CATALOGUE: &str = "? keys";
+
+/// What separates one hint from the next.
+const GAP: &str = "  ";
 
 /// Share of the detail pane the artwork may take, and a ceiling so a tall terminal does
 /// not turn the poster into a billboard.
@@ -672,12 +689,41 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             format!(" {status}"),
             Style::new().fg(theme::ERROR),
         )),
+        // A space is spent on the left margin, so that is not the bar's to fill.
         (None, None) => Line::from(Span::styled(
-            format!(" {HINTS}"),
+            format!(" {}", hints(usize::from(area.width).saturating_sub(1))),
             Style::new().fg(theme::FAINT),
         )),
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// As much of the hint bar as fits, always ending with the way to the full list.
+///
+/// Whatever draws this clips it from the right, which on a narrow window quietly takes
+/// away `? keys` - the one hint that leads to all the others, and so the worst one to
+/// lose. Rather than let it be cut, it is held back and put after however many of the
+/// rest still fit. Narrower than that one hint, there is nothing left to protect and the
+/// clipping does what it was always going to.
+fn hints(width: usize) -> String {
+    let all = HINTS.join(GAP);
+    if all.chars().count() <= width {
+        return all;
+    }
+
+    let mut room = width.saturating_sub(CATALOGUE.chars().count());
+    let mut kept: Vec<&str> = Vec::new();
+    for hint in HINTS.iter().filter(|hint| **hint != CATALOGUE) {
+        // Each one costs its own width and the gap before the hint after it.
+        let needed = hint.chars().count() + GAP.chars().count();
+        if needed > room {
+            break;
+        }
+        room -= needed;
+        kept.push(hint);
+    }
+    kept.push(CATALOGUE);
+    kept.join(GAP)
 }
 
 /// `h:mm:ss` or `m:ss`, for a position that changes every second.
@@ -705,6 +751,58 @@ fn format_ms(ms: Option<i64>) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The bar is clipped from the right, and `? keys` sits near the end, so a narrow
+    /// window used to lose the one hint that leads to every other key.
+    #[test]
+    fn a_bar_with_no_room_keeps_the_way_to_the_full_list() {
+        // Only while there is genuinely not room: given the whole bar it ends where it
+        // always did, with `q quit`.
+        let full = HINTS.join(GAP).chars().count();
+        for width in [20, 40, 60, 80, 100, full - 1] {
+            let bar = hints(width);
+            assert!(bar.ends_with(CATALOGUE), "at {width} columns: {bar:?}");
+            assert!(
+                bar.chars().count() <= width,
+                "at {width} columns it should fit, got {} in {bar:?}",
+                bar.chars().count()
+            );
+        }
+    }
+
+    /// With room for everything, nothing is held back or reordered.
+    #[test]
+    fn a_wide_bar_is_every_hint_in_order() {
+        let bar = hints(200);
+        assert_eq!(bar, HINTS.join(GAP));
+        assert_eq!(
+            hints(HINTS.join(GAP).chars().count()),
+            HINTS.join(GAP),
+            "exactly enough room is still enough"
+        );
+    }
+
+    /// The hints that do fit are the ones at the front, in their own order, with the
+    /// catalogue after them rather than in its usual place.
+    #[test]
+    fn what_fits_is_taken_from_the_front_and_the_catalogue_goes_last() {
+        let bar = hints(40);
+        assert!(bar.starts_with("j/k move  enter play"), "{bar:?}");
+        assert!(!bar.contains("q quit"), "the tail is what goes: {bar:?}");
+
+        // One hint short of everything: only the last is dropped.
+        let all = HINTS.join(GAP);
+        let bar = hints(all.chars().count() - 1);
+        assert_eq!(bar, "j/k move  enter play  esc back  / filter  f search  s/F/i refine  tab server  Q quality  ? keys");
+    }
+
+    /// Narrower than the one hint being protected there is nothing left to protect, and
+    /// it is handed over anyway rather than coming back empty.
+    #[test]
+    fn a_bar_too_narrow_for_even_that_still_says_something() {
+        assert_eq!(hints(0), CATALOGUE);
+        assert_eq!(hints(3), CATALOGUE);
+    }
+
     use super::*;
     use crate::details::Detail;
     use crate::plex::models::{Player, User};

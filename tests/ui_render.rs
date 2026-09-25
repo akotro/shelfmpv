@@ -268,6 +268,24 @@ async fn the_status_bar_shows_hints_when_idle() {
     );
 }
 
+/// The bar is clipped from the right by whatever draws it, so on a narrow window the way
+/// to the full list is exactly what used to disappear.
+#[tokio::test]
+async fn a_narrow_window_still_says_which_key_lists_the_rest() {
+    let (mut app, _rx) = test_app();
+    fill_home(&mut app);
+
+    for width in [40, 60, 80] {
+        let screen = render(&mut app, width, 8);
+        let bar = &screen[7];
+        assert!(bar.ends_with("? keys"), "at {width} columns: {bar:?}");
+        assert!(
+            bar.chars().count() <= usize::from(width),
+            "at {width} columns: {bar:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_status_bar_shows_the_position_while_mpv_plays() {
     let (mut app, _rx) = test_app();

@@ -47,40 +47,40 @@ declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 676 | CLI, subcommands, settings layering, connecting | | | | |
-| `src/app.rs` | 1513 | **The state machine.** Nav stack, keys, and all `Msg` handling | | | | |
-| `src/screen.rs` | 295 | One list: its rows, its filter, its cursor | | | | |
-| `src/details.rs` | 77 | The whole of items whose listing gave only part | | | | |
-| `src/ui/draw.rs` | 705 | Rendering. Reads `App`, never writes it | | | | |
-| `src/ui/mod.rs` | 80 | TUI startup and teardown | | | | |
-| `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection | | | | |
-| `src/ui/theme.rs` | 17 | Colours | | | | |
-| `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one | | | | |
-| `src/playback/tracks.rs` | 132 | What Plex says a file contains, and what to start it on | | | | |
-| `src/playback/entry.rs` | 280 | One playable thing, and how to ask mpv for it | | | | |
-| `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back | | | | |
-| `src/playback/playlist.rs` | 236 | The server's play queue, mirrored into mpv's | | | | |
-| `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace | | | | |
-| `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for | | | | |
-| `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through | | | | |
-| `src/playback/session.rs` | 341 | The live session tying all of the above together | | | | |
-| `src/mpv.rs` | 372 | Spawning mpv and its JSON IPC socket | | | | |
-| `src/plex/client.rs` | 824 | HTTP to plex.tv and to the server | | | | |
-| `src/plex/models.rs` | 567 | Wire format structs | | | | |
-| `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing | | | | |
-| `src/plex/auth.rs` | 90 | PIN login flow | | | | |
-| `src/plex/timeline.rs` | 106 | The progress-reporting request | | | | |
-| `src/plex/events.rs` | 174 | The server's change feed, and what is worth waking up for | | | | |
-| `src/cast/mod.rs` | 579 | Cast options, identity, shared state, lifecycle | | | | |
-| `src/cast/http.rs` | 335 | The control API a remote talks to (axum) | | | | |
-| `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us | | | | |
-| `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them | | | | |
-| `src/config.rs` | 115 | The on-disk config file | | | | |
-| `src/quality.rs` | 203 | The quality ladder, and how a rung is written and read | | | |
-| `src/settings.rs` | 260 | Player and display settings, and their layering | | | | |
-| `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked | | | | |
-| `src/event.rs` | 319 | `Msg`, `Playback`, `Load`, `Source`, and the input thread | | | | |
-| `src/serve.rs` | 53 | Headless startup and teardown | | | | |
+| `src/main.rs` | 676 | CLI, subcommands, settings layering, connecting | | | | | |
+| `src/app.rs` | 1513 | **The state machine.** Nav stack, keys, and all `Msg` handling | | | | | |
+| `src/screen.rs` | 295 | One list: its rows, its filter, its cursor | | | | | |
+| `src/details.rs` | 77 | The whole of items whose listing gave only part | | | | | |
+| `src/ui/draw.rs` | 751 | Rendering. Reads `App`, never writes it | | | | | |
+| `src/ui/mod.rs` | 80 | TUI startup and teardown | | | | | |
+| `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection | | | | | |
+| `src/ui/theme.rs` | 17 | Colours | | | | | |
+| `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one | | | | | |
+| `src/playback/tracks.rs` | 132 | What Plex says a file contains, and what to start it on | | | | | |
+| `src/playback/entry.rs` | 280 | One playable thing, and how to ask mpv for it | | | | | |
+| `src/playback/selection.rs` | 117 | What mpv settled on, and what to write back | | | | | |
+| `src/playback/playlist.rs` | 236 | The server's play queue, mirrored into mpv's | | | | | |
+| `src/playback/report.rs` | 108 | mpv events into Plex progress reports, at Plex's pace | | | | | |
+| `src/playback/markers.rs` | 194 | Markers, and what reaching one calls for | | | | | |
+| `src/playback/writes.rs` | 46 | The one ordered queue every Plex write goes through | | | | | |
+| `src/playback/session.rs` | 341 | The live session tying all of the above together | | | | | |
+| `src/mpv.rs` | 372 | Spawning mpv and its JSON IPC socket | | | | | |
+| `src/plex/client.rs` | 824 | HTTP to plex.tv and to the server | | | | | |
+| `src/plex/models.rs` | 567 | Wire format structs | | | | | |
+| `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing | | | | | |
+| `src/plex/auth.rs` | 90 | PIN login flow | | | | | |
+| `src/plex/timeline.rs` | 106 | The progress-reporting request | | | | | |
+| `src/plex/events.rs` | 174 | The server's change feed, and what is worth waking up for | | | | | |
+| `src/cast/mod.rs` | 579 | Cast options, identity, shared state, lifecycle | | | | | |
+| `src/cast/http.rs` | 335 | The control API a remote talks to (axum) | | | | | |
+| `src/cast/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us | | | | | |
+| `src/cast/xml.rs` | 190 | The documents Plex controllers read, and the writer for them | | | | | |
+| `src/config.rs` | 115 | The on-disk config file | | | | | |
+| `src/quality.rs` | 203 | The quality ladder, and how a rung is written and read | | | | |
+| `src/settings.rs` | 260 | Player and display settings, and their layering | | | | | |
+| `src/connect.rs` | 82 | Reaching the server, preferring the last address that worked | | | | | |
+| `src/event.rs` | 319 | `Msg`, `Playback`, `Load`, `Source`, and the input thread | | | | | |
+| `src/serve.rs` | 53 | Headless startup and teardown | | | | | |
 
 Dependencies point one way: `app` depends on `playback` and `cast`; those depend on `plex`
 and `mpv`; `ui` and `serve` are front ends over `app` and nothing depends on them. The one
