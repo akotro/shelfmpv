@@ -1,6 +1,3 @@
-/// Re-exported because `Msg::Poster` hands out one of its types.
-pub use image;
-
 pub mod app;
 pub mod cast;
 pub mod config;

@@ -6,9 +6,9 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
+use image::{DynamicImage, Rgb, RgbImage};
 use plexmpv::app::App;
 use plexmpv::event::{Load, Msg, Playback, Source};
-use plexmpv::image::{DynamicImage, Rgb, RgbImage};
 use plexmpv::playback::Kind;
 use plexmpv::plex::models::{Envelope, MediaContainer};
 use plexmpv::plex::{Http, Server};
