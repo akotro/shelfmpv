@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use plexmpv::cast;
 use plexmpv::config::Config;
 use plexmpv::connect;
+use plexmpv::logging;
 use plexmpv::plex::models::{MediaContainer, Metadata};
 use plexmpv::plex::{auth, Http, Page, Server};
 use plexmpv::quality;
@@ -77,6 +78,9 @@ struct SettingsArgs {
     /// Tracing filter, e.g. plexmpv=debug
     #[arg(long, value_name = "FILTER", global = true)]
     log: Option<String>,
+    /// Where the browsing session writes its logs: a path, "-" for stderr, or "off"
+    #[arg(long, value_name = "PATH", global = true)]
+    log_file: Option<String>,
 }
 
 impl From<SettingsArgs> for settings::Options {
@@ -96,6 +100,7 @@ impl From<SettingsArgs> for settings::Options {
             hide_shelves: (!args.hide_shelves.is_empty()).then_some(args.hide_shelves),
             quality: args.quality,
             log: args.log,
+            log_file: args.log_file,
         }
     }
 }
@@ -206,16 +211,28 @@ async fn main() -> Result<()> {
         _ => settings::Options::default(),
     };
     let settings = settle(cli.settings.clone(), floor)?;
-    tracing_subscriber::fmt()
-        // Parsed strictly: the lossy parse drops what it cannot read, which would mean
-        // a typo in the filter quietly producing no logs at all.
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .parse(&settings.log)
-                .with_context(|| format!("{:?} is not a usable log filter", settings.log))?,
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    // The browsing session owns the screen, so its logs go to a file and to the pane
+    // rather than over the top of the frame. Everything else is printing to the
+    // terminal anyway and keeps writing to stderr.
+    let records = match cli.command {
+        None => Some(logging::in_app(
+            &settings.log,
+            logging::sink(&settings.log_file),
+        )?),
+        _ => {
+            logging::to_stderr(&settings.log)?;
+            // Accepted everywhere because it is a global flag, and it does nothing here:
+            // stderr is where a service wants its logs, since that is what journald and
+            // anything like it reads. Said rather than ignored, so a `--log-file` in a
+            // unit file is not quietly doing nothing.
+            if cli.settings.log_file.is_some() {
+                tracing::warn!(
+                    "--log-file applies to the browsing session; this command logs to stderr"
+                );
+            }
+            None
+        }
+    };
 
     match cli.command {
         Some(Command::Login) => login().await,
@@ -303,7 +320,13 @@ async fn main() -> Result<()> {
         None => {
             let server = connect().await?;
             let castable = castable(&server, cli.cast.into())?;
-            ui::run(server, castable, settings).await
+            ui::run(
+                server,
+                castable,
+                settings,
+                records.expect("the browsing session records its logs"),
+            )
+            .await
         }
     }
 }

@@ -42,7 +42,12 @@ const GAP: &str = "  ";
 const POSTER_SHARE: u16 = 45;
 const POSTER_MAX: u16 = 20;
 
-const KEYS: [(&str, &str); 19] = [
+/// How much of the body the log pane takes. Logs are long lines, so it takes nearly all
+/// of it, with a margin left so it is plainly a pane over the screen rather than the
+/// screen itself.
+const LOGS_MARGIN: u16 = 2;
+
+const KEYS: [(&str, &str); 20] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
@@ -57,6 +62,7 @@ const KEYS: [(&str, &str); 19] = [
     ("r", "refresh this screen"),
     ("tab", "switch server"),
     ("Q", "picture quality"),
+    ("L", "logs"),
     ("< / >", "previous / next episode (in mpv)"),
     ("space", "play / pause (in mpv)"),
     ("q", "quit"),
@@ -82,8 +88,87 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_detail(frame, app, right);
     draw_status(frame, app, footer);
 
+    if app.logs_open {
+        draw_logs(frame, app, body);
+    }
     if app.help {
         draw_help(frame, body);
+    }
+}
+
+/// The logs, which have nowhere else to go: printing one to the terminal would leave it
+/// sitting on top of the frame until something drew over it.
+fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
+    let popup = Rect {
+        x: area.x + LOGS_MARGIN,
+        y: area.y + 1,
+        width: area.width.saturating_sub(LOGS_MARGIN * 2),
+        height: area.height.saturating_sub(2),
+    };
+    let title = match app.logs.file() {
+        Some(path) => format!(" logs  {} ", path.display()),
+        None => " logs ".to_string(),
+    };
+    let block = Block::bordered()
+        .border_style(Style::new().fg(theme::RULE))
+        .title(Span::styled(title, Style::new().fg(theme::ACCENT).bold()))
+        .padding(Padding::new(1, 1, 0, 0));
+
+    let records = app.logs.all();
+    let lines: Vec<Line> = match records.is_empty() {
+        true => vec![Line::styled(
+            "nothing logged yet",
+            Style::new().fg(theme::FAINT),
+        )],
+        false => records.iter().map(log_line).collect(),
+    };
+
+    // Scrolled in rows from the newest, so the pane follows what is being said now
+    // until someone scrolls back, and then keeps that distance behind the newest rather
+    // than that spot in the buffer.
+    let inside = block.inner(popup).height as usize;
+    let furthest = lines.len().saturating_sub(inside);
+    app.logs_scroll = app.logs_scroll.min(furthest);
+    let top = furthest - app.logs_scroll;
+
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((top as u16, 0)).block(block),
+        popup,
+    );
+}
+
+fn log_line(record: &crate::logging::Record) -> Line<'_> {
+    let level = match record.level {
+        tracing::Level::ERROR => ("error", theme::ERROR),
+        tracing::Level::WARN => ("warn ", theme::ACCENT),
+        tracing::Level::INFO => ("info ", theme::TEXT),
+        tracing::Level::DEBUG => ("debug", theme::MUTED),
+        tracing::Level::TRACE => ("trace", theme::FAINT),
+    };
+    // The file carries the wall clock. Next to a frame that is redrawn constantly, how
+    // long ago a thing was said is the question being asked.
+    Line::from(vec![
+        Span::styled(
+            format!("{:>5}  ", ago(record.age())),
+            Style::new().fg(theme::FAINT),
+        ),
+        Span::styled(format!("{}  ", level.0), Style::new().fg(level.1)),
+        Span::styled(
+            format!("{}  ", record.target.trim_start_matches("plexmpv::")),
+            Style::new().fg(theme::FAINT),
+        ),
+        Span::styled(record.message.as_str(), Style::new().fg(theme::TEXT)),
+    ])
+}
+
+/// How long ago, in the one unit that is worth reading at a glance.
+fn ago(since: std::time::Duration) -> String {
+    let seconds = since.as_secs();
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m", seconds / 60),
+        _ => format!("{}h", seconds / 3600),
     }
 }
 
@@ -128,6 +213,15 @@ fn tally(app: &App) -> Line<'static> {
         .map(|cast| cast.controllers())
         .unwrap_or_default();
     spans.extend(controlling(&controllers));
+    // A warning used to arrive by landing on top of the screen. Now it waits in the
+    // pane, so something has to say that it is there.
+    let unseen = app.logs.alarming().saturating_sub(app.logs_seen);
+    if unseen > 0 {
+        spans.push(Span::styled(
+            format!("⚠ {unseen} L  "),
+            Style::new().fg(theme::ERROR),
+        ));
+    }
     if app.pending > 0 {
         spans.push(Span::styled(
             format!("{} ", SPINNER[app.tick % SPINNER.len()]),

@@ -34,6 +34,17 @@ pub struct App {
     pub status: Option<String>,
     pub prompt: Option<Prompt>,
     pub help: bool,
+    /// The recent logs, and the pane that shows them. A log printed to the terminal
+    /// would sit on top of the frame until something drew over it, so this is where
+    /// they are read instead.
+    pub logs: crate::logging::Records,
+    pub logs_open: bool,
+    /// How far back through the logs the pane has been scrolled, in rows from the
+    /// newest. Nought follows whatever is being said now.
+    pub logs_scroll: usize,
+    /// Warnings counted as of the last look, so the header can say that something has
+    /// gone wrong since without saying it forever afterwards.
+    pub logs_seen: u64,
     pub playing: Option<Playing>,
     pub pending: usize,
     pub tick: usize,
@@ -74,6 +85,10 @@ impl App {
             status: None,
             prompt: None,
             help: false,
+            logs: crate::logging::Records::default(),
+            logs_open: false,
+            logs_scroll: 0,
+            logs_seen: 0,
             playing: None,
             pending: 0,
             tick: 0,

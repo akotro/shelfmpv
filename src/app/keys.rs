@@ -19,6 +19,13 @@ impl App {
             return;
         }
 
+        // The log pane is read rather than glanced at, so unlike help it is scrolled
+        // and closed deliberately instead of dismissed by the next keystroke.
+        if self.logs_open {
+            self.on_log_key(key);
+            return;
+        }
+
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             KeyCode::Char('q') => self.quit = true,
@@ -50,7 +57,42 @@ impl App {
             KeyCode::Char('F') => self.open_filters(),
             KeyCode::Char('i') => self.open_letters(),
             KeyCode::Char('Q') => self.open_quality(),
+            KeyCode::Char('L') => self.open_logs(),
             KeyCode::Char('?') => self.help = true,
+            _ => {}
+        }
+    }
+
+    fn open_logs(&mut self) {
+        self.logs_open = true;
+        // Opened on the newest, which is what a warning in the corner is about.
+        self.logs_scroll = 0;
+        self.logs_seen = self.logs.alarming();
+    }
+
+    fn on_log_key(&mut self, key: KeyEvent) {
+        // How far a page is cannot be known here, since the pane is sized when it is
+        // drawn. Ten rows is what the list uses for the same keys.
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.logs_scroll = self.logs_scroll.saturating_sub(1)
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.logs_scroll = self.logs_scroll.saturating_add(1)
+            }
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.logs_scroll = self.logs_scroll.saturating_sub(10)
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.logs_scroll = self.logs_scroll.saturating_add(10)
+            }
+            KeyCode::Char('G') | KeyCode::End => self.logs_scroll = 0,
+            KeyCode::Char('g') | KeyCode::Home => self.logs_scroll = usize::MAX,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
+            KeyCode::Esc | KeyCode::Char('q' | 'L') => {
+                self.logs_open = false;
+                self.logs_seen = self.logs.alarming();
+            }
             _ => {}
         }
     }
@@ -421,6 +463,53 @@ mod tests {
         press(&mut app, KeyCode::Char('q'));
         assert!(!app.help);
         assert!(!app.quit);
+    }
+
+    /// Unlike help, the pane is read rather than glanced at, so it takes the keyboard
+    /// until it is closed rather than going away on the next keystroke.
+    #[tokio::test]
+    async fn the_log_pane_opens_scrolls_and_closes_without_the_list_hearing_a_thing() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        let before = app.screen().unwrap().state.selected();
+
+        press(&mut app, KeyCode::Char('L'));
+        assert!(app.logs_open);
+
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.logs_scroll, 1, "scrolled back through the logs");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.logs_scroll, 0, "back on the newest");
+        press(&mut app, KeyCode::Char('q'));
+
+        assert!(!app.logs_open, "closed deliberately");
+        assert!(!app.quit, "the key that closed it did not also quit");
+        assert_eq!(app.screen().unwrap().state.selected(), before);
+    }
+
+    /// The marker in the corner is the only sign a warning happened at all, now that
+    /// nothing is printed over the screen, so looking has to be what clears it.
+    #[tokio::test]
+    async fn looking_at_the_logs_is_what_stops_the_warning_being_new() {
+        let (mut app, _rx) = test_app();
+        fill_home(&mut app);
+        app.logs.record(crate::logging::Record::said(
+            tracing::Level::WARN,
+            "plexmpv::cast",
+            "could not reach the server".into(),
+        ));
+
+        assert_eq!(app.logs.alarming() - app.logs_seen, 1, "something to say");
+
+        press(&mut app, KeyCode::Char('L'));
+        press(&mut app, KeyCode::Esc);
+
+        assert!(!app.logs_open);
+        assert_eq!(
+            app.logs.alarming() - app.logs_seen,
+            0,
+            "seen, so no longer new"
+        );
     }
 
     #[tokio::test]

@@ -47,6 +47,8 @@ impl Session {
         // Keep the run hermetic even if the developer has these set. `false` exits at
         // once, so a test can press play without a video window appearing.
         command.env("PLEXMPV_LOG", "off");
+        // No stray log file in whatever state directory this machine keeps.
+        command.env("PLEXMPV_LOG_FILE", "off");
         command.env("PLEXMPV_MPV", "false");
         // Nothing answers the graphics query on this pty, so the probe would sit there
         // swallowing the keystrokes the test is trying to send.
@@ -418,6 +420,51 @@ async fn a_player_that_will_not_start_is_reported_without_taking_the_ui_down() {
 
     // Still responsive afterwards.
     session.send("j");
+    session.send("q");
+    assert_eq!(session.wait_for_exit(), 0);
+}
+
+/// The bug this is here for: a log line printed to the terminal lands on top of the
+/// frame ratatui last drew, and ratatui only repaints cells it thinks have changed, so
+/// the line sits there over the list until something happens to redraw it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+    let logs = dir.path().join("plexmpv.log");
+
+    let mut session = Session::start_with(
+        &config,
+        &stub.uri(),
+        &[
+            "--log",
+            "plexmpv=debug",
+            "--log-file",
+            logs.to_str().expect("a printable path"),
+        ],
+    );
+    let screen = session.wait_for("Andor - S01E04 - Reckoning");
+
+    let written = wait_for_file(&logs);
+    assert!(
+        written.contains("plexmpv::"),
+        "the logs went somewhere, and it is this file: {written}"
+    );
+    assert!(
+        !screen.contains("DEBUG") && !screen.contains("plexmpv::"),
+        "and not onto the screen: {screen}"
+    );
+
+    // And they are readable without leaving the app or the file.
+    session.send("L");
+    let pane = session.wait_for("logs");
+    assert!(
+        pane.contains(&logs.display().to_string()),
+        "the pane says where the file is: {pane}"
+    );
+
+    session.send("L");
     session.send("q");
     assert_eq!(session.wait_for_exit(), 0);
 }

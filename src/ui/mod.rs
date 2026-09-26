@@ -16,6 +16,7 @@ pub async fn run(
     server: Server,
     castable: Option<cast::Setup>,
     settings: crate::settings::Settings,
+    records: crate::logging::Records,
 ) -> Result<()> {
     // Before anything else touches stdin: the terminal answers the graphics query on
     // stdin, and the input thread would swallow the reply.
@@ -42,6 +43,7 @@ pub async fn run(
         quality: settings.quality,
     };
     app.posters = posters;
+    app.logs = records;
 
     // Started before the first draw so a controller that is already looking for us
     // finds us, but a failure here only costs casting, never the UI.

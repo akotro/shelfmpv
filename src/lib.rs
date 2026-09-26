@@ -4,6 +4,7 @@ pub mod config;
 pub mod connect;
 pub(crate) mod details;
 pub mod event;
+pub mod logging;
 pub mod mpv;
 pub mod playback;
 pub mod plex;

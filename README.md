@@ -106,6 +106,7 @@ it.
 | `r`               | refresh this screen             |
 | `tab`             | switch server                   |
 | `Q`               | picture quality                 |
+| `L`               | logs                        |
 | `<` / `>`         | previous / next episode (in mpv)|
 | `space`           | play / pause (in mpv)           |
 | `?`               | show keys                       |
@@ -149,6 +150,7 @@ value that cannot be used is refused at startup rather than ignored.
 | hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | on deck         |
 | picture quality     | `--quality`                | `PLEXMPV_QUALITY`  | `original`          |
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
+| where logs go       | `--log-file`               | `PLEXMPV_LOG_FILE` | file in state dir   |
 
 Extra arguments are handed to mpv after plexmpv's own, so yours win:
 
@@ -166,7 +168,8 @@ plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
   "posters": false,
   "skip_intro_always": true,
   "hide_shelves": ["home.ondeck"],
-  "log": "plexmpv=debug"
+  "log": "plexmpv=debug",
+  "log_file": "/tmp/plexmpv.log"
 }
 ```
 
@@ -255,13 +258,14 @@ plexmpv config
 config file  /home/you/.config/plexmpv/config.json
 server       https://192-168-1-10.<hash>.plex.direct:32400
 
-hide_shelves       home.ondeck  default
-log                warn         default
-mpv                mpv          default
-posters            on           default
-cast.enabled       on           default
-cast.name          your-machine default
-cast.port          32500        default
+hide_shelves       home.ondeck                                 default
+log                warn                                        default
+log_file           /home/you/.local/state/plexmpv/plexmpv.log  default
+mpv                mpv                                         default
+posters            on                                          default
+cast.enabled       on                                          default
+cast.name          your-machine                                default
+cast.port          32500                                       default
 ```
 
 Everything is listed, casting included. Tokens are the one thing never printed, though they
@@ -282,10 +286,30 @@ is stepped over once, so seeking back into one to watch it works.
 credits: they run to the last millisecond of the file, so skipping them ends it, and mpv
 then does whatever it normally does at the end of a file.
 
-Logs go to stderr, which the TUI does not draw over:
+## Logs
+
+While the TUI owns the screen, a line printed to the terminal lands on top of the frame
+and stays there, so the browsing session writes its logs to a file and keeps the recent
+ones to hand. `L` shows them, newest at the bottom, scrolled with `j`/`k` and closed with
+`esc`, `q` or `L` again. A warning that arrives while you are elsewhere is announced in
+the top right (`⚠ 1 L`) until you have looked.
+
+The file is `plexmpv.log` in this machine's state directory, and `plexmpv config` says
+exactly where. `--log-file` points it somewhere else, `--log-file -` puts the logs back on
+stderr for redirecting yourself, and `--log-file off` keeps them in memory for the pane
+only. It is appended to, so the last run is still there to read, and started again once it
+has grown past 8 MiB.
+
+The other commands print to the terminal anyway and always use stderr, `serve` included, so
+the NixOS service's logs stay in the journal:
 
 ```
-plexmpv --log plexmpv=debug 2>/tmp/plexmpv.log
+journalctl --user -u plexmpv -f
+```
+
+```
+plexmpv --log plexmpv=debug                  # and press L
+plexmpv --log plexmpv=debug --log-file - 2>/tmp/plexmpv.log
 ```
 
 ## Casting

@@ -55,6 +55,11 @@ pub struct Options {
     /// Tracing filter, e.g. `plexmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// Where the browsing session writes its logs: a path, `-` for stderr, or `off` to
+    /// keep them in memory for the log pane only. The other commands always use stderr,
+    /// since they are printing to the terminal anyway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<String>,
 }
 
 impl Options {
@@ -74,6 +79,7 @@ impl Options {
             hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
             quality: parsed("PLEXMPV_QUALITY")?,
             log: text("PLEXMPV_LOG"),
+            log_file: text("PLEXMPV_LOG_FILE"),
         })
     }
 
@@ -90,6 +96,7 @@ impl Options {
             hide_shelves: top.hide_shelves.or(self.hide_shelves),
             quality: top.quality.or(self.quality),
             log: top.log.or(self.log),
+            log_file: top.log_file.or(self.log_file),
         }
     }
 
@@ -113,6 +120,10 @@ impl Options {
             // setting that asks nothing of the server's processor.
             quality: Some(Quality::Original),
             log: Some("warn".into()),
+            // Worked out rather than written down, since it is a different place on
+            // every machine. Reported as it stands by `plexmpv config`, which is how
+            // anyone finds out where the file is.
+            log_file: Some(crate::logging::default_file().display().to_string()),
         }
     }
 
@@ -136,6 +147,7 @@ impl Options {
             hide_shelves: all.hide_shelves.expect("hide_shelves has no default"),
             quality: all.quality.expect("quality has no default"),
             log: all.log.expect("log has no default"),
+            log_file: all.log_file.expect("log_file has no default"),
         }
     }
 }
@@ -206,6 +218,7 @@ pub struct Settings {
     pub hide_shelves: Vec<String>,
     pub quality: Quality,
     pub log: String,
+    pub log_file: String,
 }
 
 impl Default for Settings {
@@ -277,6 +290,11 @@ mod tests {
         assert!(settings.mpv.args.is_empty());
         assert!(settings.posters, "artwork is on unless turned off");
         assert_eq!(settings.log, "warn");
+        assert!(
+            settings.log_file.ends_with("plexmpv.log"),
+            "a file rather than the screen: {}",
+            settings.log_file
+        );
     }
 
     #[test]
@@ -343,7 +361,7 @@ mod tests {
     #[test]
     fn settings_are_configured_in_the_config_file_by_name() {
         let options: Options = serde_json::from_str(
-            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","log":"plexmpv=debug"}"#,
+            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","log":"plexmpv=debug","log_file":"/tmp/plexmpv.log"}"#,
         )
         .expect("a settings section parses");
 
@@ -359,6 +377,7 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
                 log: Some("plexmpv=debug".into()),
+                log_file: Some("/tmp/plexmpv.log".into()),
             }
         );
     }
@@ -382,6 +401,7 @@ mod tests {
             hide_shelves: Some(vec!["x".into()]),
             quality: Some(Quality::Original),
             log: Some("x".into()),
+            log_file: Some("x".into()),
         })
         .expect("a full layer serialises");
 
@@ -516,6 +536,7 @@ mod tests {
             ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
             ("PLEXMPV_QUALITY", "4 Mbps"),
             ("PLEXMPV_LOG", "plexmpv=debug"),
+            ("PLEXMPV_LOG_FILE", "/tmp/plexmpv.log"),
         ] {
             std::env::set_var(name, value);
         }
@@ -531,6 +552,7 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into(), "home.playlists".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
                 log: Some("plexmpv=debug".into()),
+                log_file: Some("/tmp/plexmpv.log".into()),
             }
         );
 
@@ -547,6 +569,7 @@ mod tests {
             "PLEXMPV_HIDE_SHELVES",
             "PLEXMPV_QUALITY",
             "PLEXMPV_LOG",
+            "PLEXMPV_LOG_FILE",
         ];
         for name in names {
             std::env::set_var(name, "");

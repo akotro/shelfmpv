@@ -61,6 +61,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/ui/mod.rs` | 80 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
+| `src/logging.rs` | 471 | Where logs go, and the recent ones the log pane reads |
 | `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 132 | What Plex says a file contains, and what to start it on |
 | `src/playback/entry.rs` | 280 | One playable thing, and how to ask mpv for it |
@@ -99,6 +100,16 @@ detecting the terminal's graphics protocol is genuinely a terminal concern.
 
 `main()` (`src/main.rs:189`) parses the CLI, settles settings, initialises logging, then
 dispatches. With no subcommand you get the TUI.
+
+Logging splits on which front end is running, because the TUI owns the screen: a line
+printed to the terminal lands on top of the frame ratatui last drew and stays there until
+something redraws over it. So the TUI calls `logging::in_app`, which sends events to a
+file (lazily opened, appended to, restarted past 8 MiB) *and* to a ring buffer of the last
+500 records that `L` shows; everything else calls `logging::to_stderr`, since it is
+printing to the terminal anyway. The `EnvFilter` is parsed strictly before anything is
+opened, so an unreadable filter fails while the terminal is still ours to say so on. A log
+file that cannot be opened is complained about *into the ring buffer* rather than onto the
+screen.
 
 `connect()` (`src/main.rs:544`) is the interesting part, in `src/connect.rs`:
 
@@ -522,6 +533,11 @@ error** rather than a surprise later.
 
 `serve` injects a "floor" layer beneath the config file (`log: plexmpv=info`) so headless
 mode is chatty by default but every real layer still overrides it.
+
+`log_file` is the one default worked out rather than written down, since it is a different
+path on every machine; `Options::defaults()` asks `logging::default_file()`, which falls
+back to the temp directory rather than failing, because `defaults()` cannot return an
+error. `plexmpv config` therefore reports where the logs are going.
 
 Defaults are a layer too. `Options::defaults()` fills every field and `settle` is
 `defaults().overridden_by(self)` with unwraps that cannot fail, rather than `unwrap_or` at

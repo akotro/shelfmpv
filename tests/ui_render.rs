@@ -9,12 +9,14 @@ use tokio::sync::mpsc;
 use image::{DynamicImage, Rgb, RgbImage};
 use plexmpv::app::App;
 use plexmpv::event::{Load, Msg, Playback, Source};
+use plexmpv::logging::Record;
 use plexmpv::playback::Kind;
 use plexmpv::plex::models::{Envelope, MediaContainer};
 use plexmpv::plex::{Http, Server};
 use plexmpv::screen::{Prompt, PromptKind};
 use plexmpv::ui::draw;
 use plexmpv::ui::poster::Posters;
+use tracing::Level;
 
 fn started(title: &str) -> Msg {
     Msg::Playback(Playback::Started {
@@ -400,6 +402,72 @@ async fn the_help_popup_covers_the_list_and_lists_the_keys() {
     assert!(
         !screen.contains("Kusanagi and Togusa"),
         "the popup should paint over what is under it, not blend with it: {screen}"
+    );
+}
+
+/// A log printed to the terminal sits on top of the frame until something draws over
+/// it, so the logs are read here instead.
+#[tokio::test]
+async fn the_log_pane_shows_what_was_logged_over_the_top_of_the_list() {
+    let (mut app, _rx) = test_app();
+    fill_home(&mut app);
+    for (level, message) in [
+        (Level::WARN, "casting is unavailable: address in use"),
+        (Level::INFO, "listening for cast commands on 0.0.0.0:32500"),
+    ] {
+        app.logs
+            .record(Record::said(level, "plexmpv::cast", message.into()));
+    }
+
+    press(&mut app, KeyCode::Char('L'));
+    let screen = render(&mut app, 100, 24).join("\n");
+
+    assert!(screen.contains(" logs "), "{screen}");
+    assert!(
+        screen.contains("casting is unavailable: address in use"),
+        "{screen}"
+    );
+    assert!(screen.contains("listening for cast commands"), "{screen}");
+    assert!(
+        screen.contains("warn") && screen.contains("cast"),
+        "each line says how loud it was and where it came from: {screen}"
+    );
+    assert!(
+        !screen.contains("Kusanagi and Togusa"),
+        "the pane paints over the list rather than blending with it: {screen}"
+    );
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        render(&mut app, 100, 24)
+            .iter()
+            .any(|l| l.contains("Kusanagi and Togusa")),
+        "and leaves nothing behind when it closes"
+    );
+}
+
+/// The corner marker is the only sign that anything went wrong, now that nothing is
+/// printed over the screen.
+#[tokio::test]
+async fn a_warning_is_announced_in_the_corner_until_it_has_been_looked_at() {
+    let (mut app, _rx) = test_app();
+    fill_home(&mut app);
+    app.logs.record(Record::said(
+        Level::WARN,
+        "plexmpv::app",
+        "details: the server returned no item".into(),
+    ));
+
+    let header = render(&mut app, 100, 24)[0].clone();
+    assert!(header.contains("1 L"), "{header}");
+
+    press(&mut app, KeyCode::Char('L'));
+    press(&mut app, KeyCode::Char('L'));
+    let header = render(&mut app, 100, 24)[0].clone();
+
+    assert!(
+        !header.contains("1 L"),
+        "looked at, so no longer new: {header}"
     );
 }
 
