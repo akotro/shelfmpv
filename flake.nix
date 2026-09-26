@@ -55,6 +55,7 @@
             # The end-to-end tests drive the binary through a pty and want a writable
             # home for the config they are given.
             preCheck = "export HOME=$TMPDIR";
+            useNextest = true;
 
             meta = {
               description = "A TUI for browsing Plex and playing in mpv";
