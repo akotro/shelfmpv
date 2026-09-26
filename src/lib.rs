@@ -2,7 +2,7 @@ pub mod app;
 pub mod cast;
 pub mod config;
 pub mod connect;
-pub mod details;
+pub(crate) mod details;
 pub mod event;
 pub mod mpv;
 pub mod playback;
