@@ -70,29 +70,38 @@ impl App {
         self.logs_seen = self.logs.alarming();
     }
 
+    /// Put the pane down, and take what it was showing as read.
+    pub(super) fn close_logs(&mut self) {
+        self.logs_open = false;
+        self.logs_seen = self.logs.alarming();
+    }
+
+    /// Back through the logs by `rows`, or forward again on a negative one. Clamped at
+    /// the newest here and at the oldest when the pane is drawn, which is the only place
+    /// that knows how many rows there were to scroll through.
+    pub(super) fn scroll_logs(&mut self, rows: isize) {
+        self.logs_scroll = match rows < 0 {
+            true => self.logs_scroll.saturating_sub(rows.unsigned_abs()),
+            false => self.logs_scroll.saturating_add(rows as usize),
+        };
+    }
+
     fn on_log_key(&mut self, key: KeyEvent) {
         // How far a page is cannot be known here, since the pane is sized when it is
         // drawn. Ten rows is what the list uses for the same keys.
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.logs_scroll = self.logs_scroll.saturating_sub(1)
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.logs_scroll = self.logs_scroll.saturating_add(1)
-            }
+            KeyCode::Char('j') | KeyCode::Down => self.scroll_logs(-1),
+            KeyCode::Char('k') | KeyCode::Up => self.scroll_logs(1),
             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.logs_scroll = self.logs_scroll.saturating_sub(10)
+                self.scroll_logs(-10)
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.logs_scroll = self.logs_scroll.saturating_add(10)
+                self.scroll_logs(10)
             }
             KeyCode::Char('G') | KeyCode::End => self.logs_scroll = 0,
             KeyCode::Char('g') | KeyCode::Home => self.logs_scroll = usize::MAX,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
-            KeyCode::Esc | KeyCode::Char('q' | 'L') => {
-                self.logs_open = false;
-                self.logs_seen = self.logs.alarming();
-            }
+            KeyCode::Esc | KeyCode::Char('q' | 'L') => self.close_logs(),
             _ => {}
         }
     }

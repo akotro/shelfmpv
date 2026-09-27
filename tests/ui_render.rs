@@ -2,7 +2,9 @@
 //! what the user would actually see.
 
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
@@ -582,4 +584,164 @@ async fn long_titles_are_clipped_rather_than_wrapping_the_list() {
     let screen = render(&mut app, 40, 6);
     // The second row must still be the second movie, not a wrapped remainder.
     assert!(screen[2].contains("Second (2002)"), "{:?}", screen[2]);
+}
+
+/// A screen of numbered films, long enough that a small window has to scroll.
+fn many(count: usize) -> MediaContainer {
+    let items: Vec<String> = (0..count)
+        .map(|n| format!(r#"{{"type":"movie","title":"Film {n:02}","ratingKey":"{n}"}}"#))
+        .collect();
+    container(&format!(
+        r#"{{"MediaContainer":{{"Metadata":[{}]}}}}"#,
+        items.join(",")
+    ))
+}
+
+fn films(app: &mut App, count: usize) {
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "Films".into(),
+        source: Source::Section("1".into()),
+        container: many(count),
+    })));
+}
+
+fn click(app: &mut App, column: u16, row: u16) {
+    app.handle(Msg::Input(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })));
+}
+
+fn wheel(app: &mut App, column: u16, row: u16, kind: MouseEventKind) {
+    app.handle(Msg::Input(Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })));
+}
+
+/// Which line the cursor bar is on, which is the only thing on screen that says what is
+/// selected.
+fn cursor(screen: &[String]) -> usize {
+    // From the second line down: the title wears the same bar as a flourish, and it is
+    // never what is selected.
+    screen
+        .iter()
+        .skip(1)
+        .position(|line| line.contains('▌'))
+        .map(|found| found + 1)
+        .unwrap_or_else(|| panic!("nothing is selected: {screen:#?}"))
+}
+
+/// The unit tests hand `on_mouse` a made-up frame, which proves what a click means but
+/// not that the drawing agrees about where anything is. This draws for real and clicks at
+/// what came back.
+#[tokio::test]
+async fn a_click_selects_the_row_it_was_drawn_over_once_the_list_has_scrolled() {
+    let (mut app, _rx) = test_app();
+    films(&mut app, 40);
+
+    // To the end, so the list is scrolled and a row on screen is not its own position.
+    press(&mut app, KeyCode::Char('G'));
+    let before = render(&mut app, 40, 12);
+    let y = cursor(&before) - 2;
+    let aimed = before[y].trim().to_string();
+    assert!(aimed.contains("Film"), "{aimed:?}");
+
+    click(&mut app, 6, y as u16);
+    let after = render(&mut app, 40, 12);
+    assert_eq!(
+        cursor(&after),
+        y,
+        "the cursor should be where the click was"
+    );
+    assert!(
+        after[y].contains(aimed.trim_start_matches(['•', ' '])),
+        "and on the same film: {:?} was {aimed:?}",
+        after[y]
+    );
+}
+
+#[tokio::test]
+async fn the_wheel_scrolls_the_list_that_was_drawn() {
+    let (mut app, _rx) = test_app();
+    films(&mut app, 40);
+
+    let before = cursor(&render(&mut app, 40, 12));
+    wheel(&mut app, 6, 4, MouseEventKind::ScrollDown);
+    let after = cursor(&render(&mut app, 40, 12));
+    assert_eq!(after, before + 3, "a notch is three rows");
+
+    wheel(&mut app, 6, 4, MouseEventKind::ScrollUp);
+    assert_eq!(cursor(&render(&mut app, 40, 12)), before);
+}
+
+/// The hint bar is the only place the app says what its keys are, so it is the one part
+/// worth aiming at with a pointer.
+#[tokio::test]
+async fn clicking_a_hint_presses_the_key_it_names() {
+    let (mut app, _rx) = test_app();
+    fill_home(&mut app);
+
+    let screen = render(&mut app, 120, 16);
+    let y = screen.len() - 1;
+    let x = screen[y]
+        .find("? keys")
+        .unwrap_or_else(|| panic!("the bar should offer the keys: {:?}", screen[y]));
+
+    click(&mut app, x as u16 + 1, y as u16);
+    let opened = render(&mut app, 120, 16);
+    assert!(
+        opened.iter().any(|line| line.contains("move down / up")),
+        "the full list of keys should be open: {opened:#?}"
+    );
+}
+
+#[tokio::test]
+async fn clicking_beside_the_log_pane_puts_it_down() {
+    let (mut app, _rx) = test_app();
+    films(&mut app, 40);
+    app.logs
+        .record(Record::said(Level::WARN, "plexmpv", "careful".into()));
+
+    press(&mut app, KeyCode::Char('L'));
+    let open = render(&mut app, 80, 20);
+    assert!(open.iter().any(|line| line.contains("careful")));
+
+    // The pane is inset, so the very corner of the frame is outside it.
+    click(&mut app, 0, 0);
+    let shut = render(&mut app, 80, 20);
+    assert!(
+        !shut.iter().any(|line| line.contains("careful")),
+        "{shut:#?}"
+    );
+}
+
+/// The header is the one thing on screen that says where you have been, so a click has to
+/// land on the name the drawing actually put there - not where a byte count says it is.
+#[tokio::test]
+async fn clicking_a_name_in_the_header_walks_back_to_it() {
+    let (mut app, _rx) = test_app();
+    fill_home(&mut app);
+    films(&mut app, 8);
+
+    let screen = render(&mut app, 80, 12);
+    assert!(
+        screen[0].contains("plexmpv › Films"),
+        "the trail should name both screens: {:?}",
+        screen[0]
+    );
+    let x = screen[0].find("plexmpv").expect("home is named first");
+
+    click(&mut app, x as u16 + 1, 0);
+    let home = render(&mut app, 80, 12);
+    assert!(
+        !home[0].contains("Films"),
+        "clicking home should have left the library behind: {:?}",
+        home[0]
+    );
+    assert!(home.iter().any(|line| line.contains("CONTINUE WATCHING")));
 }

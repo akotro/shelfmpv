@@ -34,6 +34,9 @@ pub struct App {
     pub status: Option<String>,
     pub prompt: Option<Prompt>,
     pub help: bool,
+    /// Where the last frame put the things a click can land on. Filled in by the drawing
+    /// code, since nothing else knows how wide the window turned out to be.
+    pub hits: Hits,
     /// The recent logs, and the pane that shows them. A log printed to the terminal
     /// would sit on top of the frame until something drew over it, so this is where
     /// they are read instead.
@@ -85,6 +88,7 @@ impl App {
             status: None,
             prompt: None,
             help: false,
+            hits: Hits::default(),
             logs: crate::logging::Records::default(),
             logs_open: false,
             logs_scroll: 0,
@@ -145,6 +149,7 @@ impl App {
                 }
             }
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
+            Msg::Input(Event::Mouse(mouse)) => self.on_mouse(mouse),
             Msg::Input(_) => {}
             Msg::Loaded(load) => {
                 self.pending = self.pending.saturating_sub(1);
@@ -700,6 +705,8 @@ pub async fn pump(
 
 mod home;
 mod keys;
+mod mouse;
+pub use mouse::Hits;
 mod playing;
 mod remote;
 use home::HomeRows;

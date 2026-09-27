@@ -54,6 +54,12 @@ struct SettingsArgs {
     /// Draw no artwork, and do not query the terminal
     #[arg(long, overrides_with = "posters", global = true)]
     no_posters: bool,
+    /// Report the mouse: wheel scrolls, clicking selects
+    #[arg(long, overrides_with = "no_mouse", global = true)]
+    mouse: bool,
+    /// Leave the mouse to the terminal, so dragging selects text as usual
+    #[arg(long, overrides_with = "mouse", global = true)]
+    no_mouse: bool,
     /// Say on mpv's OSD when seeking forward would skip an intro
     #[arg(long, overrides_with = "no_skip_intro", global = true)]
     skip_intro: bool,
@@ -99,6 +105,7 @@ impl From<SettingsArgs> for settings::Options {
             skip_credits: either(args.skip_credits, args.no_skip_credits),
             hide_shelves: (!args.hide_shelves.is_empty()).then_some(args.hide_shelves),
             quality: args.quality,
+            mouse: either(args.mouse, args.no_mouse),
             log: args.log,
             log_file: args.log_file,
         }
@@ -812,6 +819,15 @@ mod tests {
         assert_eq!(asked(&["--no-posters"]).posters, Some(false));
         assert_eq!(asked(&["--no-posters", "--posters"]).posters, Some(true));
         assert_eq!(asked(&["--posters", "--no-posters"]).posters, Some(false));
+    }
+
+    #[test]
+    fn the_mouse_can_be_taken_or_left_and_the_last_word_wins() {
+        assert_eq!(asked(&["--mouse"]).mouse, Some(true));
+        assert_eq!(asked(&["--no-mouse"]).mouse, Some(false));
+        assert_eq!(asked(&["--mouse", "--no-mouse"]).mouse, Some(false));
+        assert_eq!(asked(&["--no-mouse", "--mouse"]).mouse, Some(true));
+        assert_eq!(asked(&[]).mouse, None, "and saying nothing asks nothing");
     }
 
     #[test]

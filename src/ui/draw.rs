@@ -1,3 +1,4 @@
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
@@ -7,7 +8,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use super::theme;
-use crate::app::App;
+use crate::app::{App, Hits};
 use crate::details::Details;
 use crate::plex::models::{Media, Metadata, Stream};
 use crate::screen::{Pick, Row, Screen};
@@ -17,17 +18,21 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// that refine a library are named together, since they are one idea and `?` carries the
 /// full list anyway. At its longest this wants 104 columns, which is more than eighty on
 /// purpose: that width is a convention rather than anything a window actually is.
-const HINTS: [&str; 10] = [
-    "j/k move",
-    "enter play",
-    "esc back",
-    "/ filter",
-    "f search",
-    "s/F/i refine",
-    "tab server",
-    "Q quality",
-    "? keys",
-    "q quit",
+///
+/// Each one carries the key it is about, because clicking a hint presses it. Where a hint
+/// names more than one key it is the first of them: the bar has room to say `j/k` but a
+/// click has to mean one thing.
+const HINTS: [(&str, KeyCode); 10] = [
+    ("j/k move", KeyCode::Char('j')),
+    ("enter play", KeyCode::Enter),
+    ("esc back", KeyCode::Esc),
+    ("/ filter", KeyCode::Char('/')),
+    ("f search", KeyCode::Char('f')),
+    ("s/F/i refine", KeyCode::Char('s')),
+    ("tab server", KeyCode::Tab),
+    ("Q quality", KeyCode::Char('Q')),
+    ("? keys", KeyCode::Char('?')),
+    ("q quit", KeyCode::Char('q')),
 ];
 
 /// The hint worth keeping when there is no room for all of them: it is the way to every
@@ -71,6 +76,11 @@ const KEYS: [(&str, &str); 20] = [
 ];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // Nothing but the drawing knows how wide the window turned out to be or what ended
+    // up where, and a click arriving later has to be told. Started again every frame,
+    // because everything below is free to move.
+    app.hits = Hits::default();
+
     // The transport only gets its second row when nothing more urgent wants the footer.
     let transport = app.prompt.is_none() && app.status.is_none() && app.playing.is_some();
     let [header, body, footer] = Layout::vertical([
@@ -105,6 +115,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         width: area.width.saturating_sub(LOGS_MARGIN * 2),
         height: area.height.saturating_sub(2),
     };
+    app.hits.logs = Some(popup);
     let title = match app.logs.file() {
         Some(path) => format!(" logs  {} ", path.display()),
         None => " logs ".to_string(),
@@ -172,18 +183,27 @@ fn ago(since: std::time::Duration) -> String {
     }
 }
 
-fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut spans = vec![Span::styled("▌ ", Style::new().fg(theme::ACCENT))];
     let last = app.stack.len().saturating_sub(1);
+    // Where each name starts and how wide it is, measured as the line is built rather
+    // than guessed at afterwards, since a title is not its byte count.
+    let mut trail = Vec::with_capacity(app.stack.len());
+    let mut column = spans[0].width() as u16;
     for (depth, screen) in app.stack.iter().enumerate() {
         if depth > 0 {
-            spans.push(Span::styled(" › ", Style::new().fg(theme::FAINT)));
+            let separator = Span::styled(" › ", Style::new().fg(theme::FAINT));
+            column += separator.width() as u16;
+            spans.push(separator);
         }
         let style = match depth == last {
             true => Style::new().fg(theme::TEXT).bold(),
             false => Style::new().fg(theme::MUTED),
         };
-        spans.push(Span::styled(screen.title.as_str(), style));
+        let name = Span::styled(screen.title.as_str(), style);
+        trail.push((column, name.width() as u16, depth));
+        column += name.width() as u16;
+        spans.push(name);
     }
     if let Some(filter) = app.screen().and_then(|s| s.filter.as_deref()) {
         spans.push(Span::styled(
@@ -201,6 +221,18 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 
     frame.render_widget(Paragraph::new(Line::from(spans)), crumbs);
     frame.render_widget(Paragraph::new(tally.right_aligned()), count);
+
+    app.hits.crumbs = trail
+        .into_iter()
+        .filter_map(|(column, width, depth)| {
+            // A deep trail runs out of header before it runs out of names, and what was
+            // not drawn cannot be clicked. One that only half fitted is clickable as far
+            // as it got, which is where the pointer sees it.
+            let x = crumbs.x + column;
+            let width = width.min(crumbs.right().saturating_sub(x));
+            (width > 0).then_some((Rect::new(x, crumbs.y, width, 1), depth))
+        })
+        .collect();
 }
 
 /// Who is driving from elsewhere, how much of the current screen is on show, and the
@@ -325,6 +357,13 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         .highlight_symbol("▌ ");
 
     frame.render_stateful_widget(list, area, state);
+
+    // Read back after rendering rather than before: the list scrolls itself as far as it
+    // must to show the cursor, so this is the only moment the offset is the one that was
+    // actually drawn.
+    let first = state.offset();
+    app.hits.list = area;
+    app.hits.first = first;
 }
 
 fn row_line(row: &Row) -> Line<'_> {
@@ -726,7 +765,7 @@ fn holds(item: &Metadata) -> &'static str {
     }
 }
 
-fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_status(frame: &mut Frame, app: &mut App, area: Rect) {
     if let (None, None, Some(playing)) = (&app.prompt, &app.status, &app.playing) {
         let [top, bar] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
@@ -770,6 +809,14 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    // Laid out before the match below, while nothing else is borrowing the app: the bar
+    // is drawn as one line, so where each hint landed has to be worked out here or not at
+    // all, and a click on one is what presses its key.
+    let bar = match (app.prompt.is_none(), app.status.is_none()) {
+        (true, true) => Some(bar_line(app, area)),
+        _ => None,
+    };
+
     let line = match (&app.prompt, &app.status) {
         (Some(prompt), _) => Line::from(vec![
             Span::styled(
@@ -783,13 +830,27 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             format!(" {status}"),
             Style::new().fg(theme::ERROR),
         )),
-        // A space is spent on the left margin, so that is not the bar's to fill.
         (None, None) => Line::from(Span::styled(
-            format!(" {}", hints(usize::from(area.width).saturating_sub(1))),
+            bar.unwrap_or_default(),
             Style::new().fg(theme::FAINT),
         )),
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// The hint bar, and a note of where every hint in it ended up.
+///
+/// A space is spent on the left margin, so that is not the bar's to fill, and every hint
+/// after the first is a gap further along.
+fn bar_line(app: &mut App, area: Rect) -> String {
+    let kept = fitted(usize::from(area.width).saturating_sub(1));
+    let mut x = area.x + 1;
+    for (text, key) in &kept {
+        let width = text.chars().count() as u16;
+        app.hits.hints.push((Rect::new(x, area.y, width, 1), *key));
+        x = x.saturating_add(width + GAP.len() as u16);
+    }
+    format!(" {}", spelled(&kept))
 }
 
 /// As much of the hint bar as fits, always ending with the way to the full list.
@@ -799,25 +860,46 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
 /// lose. Rather than let it be cut, it is held back and put after however many of the
 /// rest still fit. Narrower than that one hint, there is nothing left to protect and the
 /// clipping does what it was always going to.
-fn hints(width: usize) -> String {
-    let all = HINTS.join(GAP);
-    if all.chars().count() <= width {
-        return all;
+fn fitted(width: usize) -> Vec<(&'static str, KeyCode)> {
+    if everything().chars().count() <= width {
+        return HINTS.to_vec();
     }
 
     let mut room = width.saturating_sub(CATALOGUE.chars().count());
-    let mut kept: Vec<&str> = Vec::new();
-    for hint in HINTS.iter().filter(|hint| **hint != CATALOGUE) {
+    let mut kept: Vec<(&'static str, KeyCode)> = Vec::new();
+    for hint in HINTS.iter().filter(|(text, _)| *text != CATALOGUE) {
         // Each one costs its own width and the gap before the hint after it.
-        let needed = hint.chars().count() + GAP.chars().count();
+        let needed = hint.0.chars().count() + GAP.chars().count();
         if needed > room {
             break;
         }
         room -= needed;
-        kept.push(hint);
+        kept.push(*hint);
     }
-    kept.push(CATALOGUE);
-    kept.join(GAP)
+    kept.push(
+        *HINTS
+            .iter()
+            .find(|(text, _)| *text == CATALOGUE)
+            .expect("the catalogue is a hint"),
+    );
+    kept
+}
+
+fn spelled(kept: &[(&str, KeyCode)]) -> String {
+    kept.iter()
+        .map(|(text, _)| *text)
+        .collect::<Vec<_>>()
+        .join(GAP)
+}
+
+/// The whole bar, which is what fits when there is room for all of it.
+fn everything() -> String {
+    spelled(&HINTS)
+}
+
+#[cfg(test)]
+fn hints(width: usize) -> String {
+    spelled(&fitted(width))
 }
 
 /// `h:mm:ss` or `m:ss`, for a position that changes every second.
@@ -851,7 +933,7 @@ mod tests {
     fn a_bar_with_no_room_keeps_the_way_to_the_full_list() {
         // Only while there is genuinely not room: given the whole bar it ends where it
         // always did, with `q quit`.
-        let full = HINTS.join(GAP).chars().count();
+        let full = everything().chars().count();
         for width in [20, 40, 60, 80, 100, full - 1] {
             let bar = hints(width);
             assert!(bar.ends_with(CATALOGUE), "at {width} columns: {bar:?}");
@@ -867,10 +949,10 @@ mod tests {
     #[test]
     fn a_wide_bar_is_every_hint_in_order() {
         let bar = hints(200);
-        assert_eq!(bar, HINTS.join(GAP));
+        assert_eq!(bar, everything());
         assert_eq!(
-            hints(HINTS.join(GAP).chars().count()),
-            HINTS.join(GAP),
+            hints(everything().chars().count()),
+            everything(),
             "exactly enough room is still enough"
         );
     }
@@ -884,7 +966,7 @@ mod tests {
         assert!(!bar.contains("q quit"), "the tail is what goes: {bar:?}");
 
         // One hint short of everything: only the last is dropped.
-        let all = HINTS.join(GAP);
+        let all = everything();
         let bar = hints(all.chars().count() - 1);
         assert_eq!(bar, "j/k move  enter play  esc back  / filter  f search  s/F/i refine  tab server  Q quality  ? keys");
     }

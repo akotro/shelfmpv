@@ -34,6 +34,11 @@ that owns what it needs and reports back by sending a `Msg`. So:
   no network, no mpv.
 - A slow server cannot block a keypress.
 
+Drawing is handed `&mut App`, which is the one exception, and a narrow one: it writes down
+where it put the things a pointer can land on (`App::hits`) and nothing else. Nothing is
+decided there - the next click reads it, arrives as a `Msg` like everything else, and
+`handle` does the deciding.
+
 The one piece of shared mutable state is `cast::Shared`, because the cast HTTP handlers
 answer on their own tasks and need the current playback state. It is a mirror, written
 only by `App`, read by the cast server.
@@ -47,21 +52,22 @@ declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 676 | CLI, subcommands, settings layering, connecting |
-| `src/app/mod.rs` | 697 | **The state machine.** Nav stack, keys, and all `Msg` handling |
+| `src/main.rs` | 706 | CLI, subcommands, settings layering, connecting |
+| `src/app/mod.rs` | 719 | **The state machine.** Nav stack, keys, and all `Msg` handling |
 | `src/app/home.rs` | 114 | Assembling the home screen from its three fetches |
-| `src/app/keys.rs` | 196 | What a keypress does, and the two prompts that swallow keys |
+| `src/app/keys.rs` | 247 | What a keypress does, and the two prompts that swallow keys |
+| `src/app/mouse.rs` | 191 | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | 290 | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | 57 | Doing as a controller asks, by the route a keypress takes |
 | `src/app/refine.rs` | 225 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 283 | Test helpers shared by the `app` modules |
 | `src/screen.rs` | 295 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 77 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 751 | Rendering. Reads `App`, never writes it |
+| `src/ui/draw.rs` | 927 | Rendering, and noting down where a click would land |
 | `src/ui/mod.rs` | 80 | TUI startup and teardown |
 | `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
-| `src/logging.rs` | 471 | Where logs go, and the recent ones the log pane reads |
+| `src/logging.rs` | 345 | Where logs go, and the recent ones the log pane reads |
 | `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one |
 | `src/playback/tracks.rs` | 132 | What Plex says a file contains, and what to start it on |
 | `src/playback/entry.rs` | 280 | One playable thing, and how to ask mpv for it |
@@ -186,6 +192,42 @@ rebuilt as often as it likes when it is the only thing being rebuilt, and home n
 it at all. `SESSIONS` is the heading's key as well as the request path, and `activate` is the
 one place that tells it apart from an ordinary hub, because every other heading's key is a
 list to be paged through while this one is handed over whole.
+
+### Clicking
+
+A mouse report carries a column and a row and nothing else. Which widget that is depends
+entirely on how the last frame came out, and by the time the event arrives the frame is
+gone, so `src/ui/draw.rs` leaves a note behind: the list's area and the view position of
+whichever row ended up at its top, the log pane while it is open, and each hint on the
+bottom bar with the key it names, and each name in the header trail with the depth it
+stands for. `src/app/mouse.rs` reads that note back. Rows are one
+line each, so a row on screen becomes a row in the `Screen` by adding the two together,
+and the offset is read back *after* the list renders, because the widget scrolls itself as
+far as it must to show the cursor.
+
+The header trail is hit-tested the same way, each name against the depth it stands for,
+measured as the line is built rather than counted off afterwards - a title is not its byte
+count, and the trail is clipped where it runs out of header, so what was not drawn is not
+clickable. Clicking one unwinds the stack to it rather than escaping repeatedly, since the
+point of clicking three screens back is to not press escape three times; clicking the name
+of the screen already in front lifts its filter, which is written beside it, and that is
+the order escape uses too.
+
+A click that lands on a row takes it, and a click on the row already taken opens it.
+Telling a double click from two single clicks would mean holding the first one back for as
+long as a double click might take, which would make every single click late; this way the
+first click always does something and the second is the `enter`. Clicking a hint presses
+the key it names, which is the only part of the app that advertises its own keys and so the
+only part worth aiming at. The right button is `esc`.
+
+The panes come first, and each of them in the way it already behaves for keys: a prompt
+takes the mouse entirely, help goes away on any click but ignores the wheel, and the log
+pane keeps the wheel to itself while a click beside it puts it down.
+
+Reporting is asked for by `ui::Grabbed`, which is a guard rather than a pair of calls so
+that unwinding out of a panic still ends the mode. It is off under `--no-mouse`, because a
+terminal that reports the mouse no longer lets a drag select text, and copying a title out
+of a list is worth more to some people than clicking one.
 
 ### Describing what is selected
 

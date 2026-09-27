@@ -111,6 +111,14 @@ impl Session {
         self.writer.flush().expect("flush keys");
     }
 
+    /// A press and its release, in the form a terminal reports them once the program has
+    /// asked: `button;column;row`, counted from one, `M` down and `m` up.
+    fn click(&mut self, button: u8, column: u16, row: u16) {
+        self.send(&format!(
+            "\x1b[<{button};{column};{row}M\x1b[<{button};{column};{row}m"
+        ));
+    }
+
     /// Home's rows are fetched independently and land in any order, so waiting on one of
     /// them says nothing about the others.
     fn wait_for_all(&mut self, needles: &[&str]) -> String {
@@ -397,6 +405,65 @@ async fn browse_drill_down_search_and_quit() {
         session.wait_for("Stalker (1979)")
     };
     assert!(results.contains("MOVIES"), "{results}");
+
+    session.send("q");
+    assert_eq!(session.wait_for_exit(), 0);
+}
+
+/// The pty is a real terminal, so this is the whole path: the binary asks for mouse
+/// reporting, the sequences a terminal would send arrive on stdin, and crossterm turns
+/// them back into clicks at the place the frame was drawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = signed_in_config(dir.path());
+
+    let mut session = Session::start(&config, &stub.uri());
+    let home = session.wait_for_all(&["CONTINUE WATCHING", "RECENTLY ADDED", "LIBRARIES"]);
+
+    // Rows are counted from one in a mouse report, and the screen from zero.
+    let row = home
+        .lines()
+        .position(|line| line.contains("TV Shows"))
+        .expect("home lists the libraries") as u16
+        + 1;
+
+    // The first click takes the row, the second opens it, the way a pointer says which
+    // one and then says go.
+    session.click(0, 10, row);
+    session.click(0, 10, row);
+    let library = session.wait_for("plexmpv › TV Shows");
+    assert!(library.contains("ALL TV SHOWS"), "{library}");
+
+    session.click(2, 10, row);
+    let back = session.wait_for_all(&["CONTINUE WATCHING", "LIBRARIES"]);
+    assert!(
+        !back.contains("plexmpv › TV Shows"),
+        "the right button should have backed out: {back}"
+    );
+
+    // The header trail is the way back from deeper than one screen: into the library, into
+    // a show, then home in one click on the name that says home.
+    session.click(0, 10, row);
+    session.click(0, 10, row);
+    session.wait_for("ALL TV SHOWS");
+    session.send("\r");
+    let show = session.wait_for("plexmpv › TV Shows › Andor");
+    let crumb = show
+        .lines()
+        .next()
+        .expect("the header is the first line")
+        .find("plexmpv")
+        .expect("home is named first") as u16
+        + 1;
+
+    session.click(0, crumb, 1);
+    let unwound = session.wait_for_all(&["CONTINUE WATCHING", "LIBRARIES"]);
+    assert!(
+        !unwound.contains("› Andor") && !unwound.contains("› TV Shows"),
+        "one click on home should have unwound both screens: {unwound}"
+    );
 
     session.send("q");
     assert_eq!(session.wait_for_exit(), 0);

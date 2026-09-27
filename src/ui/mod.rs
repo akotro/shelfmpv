@@ -65,6 +65,10 @@ pub async fn run(
     app.watch_server();
     app.load_home();
     let mut terminal = ratatui::init();
+    // Reported only if asked for, because taking the mouse takes it away from the
+    // terminal: dragging over the screen no longer selects text, which is how most
+    // people copy a title out of a list.
+    let mouse = settings.mouse.then(Grabbed::new).transpose()?;
 
     let result = app::pump(&mut app, &mut rx, &mut terminate, |app| {
         terminal.draw(|frame| draw::draw(frame, app))?;
@@ -77,6 +81,35 @@ pub async fn run(
     if let Some(cast) = cast {
         cast.shutdown().await;
     }
+    drop(mouse);
     ratatui::restore();
     result
+}
+
+/// Mouse reporting, and giving it back afterwards.
+///
+/// A terminal left reporting is a terminal that answers every click with an escape
+/// sequence, which the shell prompt after us would print as rubbish. Tied to a value
+/// rather than a pair of calls so that a panic on the way out still ends the mode while
+/// unwinding, the same way ratatui's own hook puts the screen back.
+struct Grabbed;
+
+impl Grabbed {
+    fn new() -> Result<Self> {
+        ratatui::crossterm::execute!(
+            std::io::stdout(),
+            ratatui::crossterm::event::EnableMouseCapture
+        )
+        .context("could not ask the terminal to report the mouse")?;
+        Ok(Self)
+    }
+}
+
+impl Drop for Grabbed {
+    fn drop(&mut self) {
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            ratatui::crossterm::event::DisableMouseCapture
+        );
+    }
 }

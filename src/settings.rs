@@ -52,6 +52,10 @@ pub struct Options {
     /// `4 Mbps`. Anything but `original` has the server convert on the way out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<Quality>,
+    /// Report the mouse. Off hands scrolling and selection back to the terminal, which
+    /// is what someone who selects text with the mouse wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<bool>,
     /// Tracing filter, e.g. `plexmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -78,6 +82,7 @@ impl Options {
             // unbroken word, so commas read as the list they are.
             hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
             quality: parsed("PLEXMPV_QUALITY")?,
+            mouse: flag("PLEXMPV_MOUSE")?,
             log: text("PLEXMPV_LOG"),
             log_file: text("PLEXMPV_LOG_FILE"),
         })
@@ -95,6 +100,7 @@ impl Options {
             skip_credits: top.skip_credits.or(self.skip_credits),
             hide_shelves: top.hide_shelves.or(self.hide_shelves),
             quality: top.quality.or(self.quality),
+            mouse: top.mouse.or(self.mouse),
             log: top.log.or(self.log),
             log_file: top.log_file.or(self.log_file),
         }
@@ -119,6 +125,7 @@ impl Options {
             // The file as it is, which is what this has always played and the only
             // setting that asks nothing of the server's processor.
             quality: Some(Quality::Original),
+            mouse: Some(true),
             log: Some("warn".into()),
             // Worked out rather than written down, since it is a different place on
             // every machine. Reported as it stands by `plexmpv config`, which is how
@@ -146,6 +153,7 @@ impl Options {
             skip_credits: all.skip_credits.expect("skip_credits has no default"),
             hide_shelves: all.hide_shelves.expect("hide_shelves has no default"),
             quality: all.quality.expect("quality has no default"),
+            mouse: all.mouse.expect("mouse has no default"),
             log: all.log.expect("log has no default"),
             log_file: all.log_file.expect("log_file has no default"),
         }
@@ -217,6 +225,7 @@ pub struct Settings {
     pub skip_credits: bool,
     pub hide_shelves: Vec<String>,
     pub quality: Quality,
+    pub mouse: bool,
     pub log: String,
     pub log_file: String,
 }
@@ -361,7 +370,7 @@ mod tests {
     #[test]
     fn settings_are_configured_in_the_config_file_by_name() {
         let options: Options = serde_json::from_str(
-            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","log":"plexmpv=debug","log_file":"/tmp/plexmpv.log"}"#,
+            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","mouse":false,"log":"plexmpv=debug","log_file":"/tmp/plexmpv.log"}"#,
         )
         .expect("a settings section parses");
 
@@ -376,6 +385,7 @@ mod tests {
                 skip_credits: None,
                 hide_shelves: Some(vec!["home.ondeck".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
+                mouse: Some(false),
                 log: Some("plexmpv=debug".into()),
                 log_file: Some("/tmp/plexmpv.log".into()),
             }
@@ -400,6 +410,7 @@ mod tests {
             skip_credits: Some(true),
             hide_shelves: Some(vec!["x".into()]),
             quality: Some(Quality::Original),
+            mouse: Some(true),
             log: Some("x".into()),
             log_file: Some("x".into()),
         })
@@ -535,6 +546,7 @@ mod tests {
             // has both and neither should become a shelf named "".
             ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
             ("PLEXMPV_QUALITY", "4 Mbps"),
+            ("PLEXMPV_MOUSE", "no"),
             ("PLEXMPV_LOG", "plexmpv=debug"),
             ("PLEXMPV_LOG_FILE", "/tmp/plexmpv.log"),
         ] {
@@ -551,6 +563,7 @@ mod tests {
                 skip_credits: None,
                 hide_shelves: Some(vec!["home.ondeck".into(), "home.playlists".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
+                mouse: Some(false),
                 log: Some("plexmpv=debug".into()),
                 log_file: Some("/tmp/plexmpv.log".into()),
             }
@@ -568,6 +581,7 @@ mod tests {
             "PLEXMPV_POSTERS",
             "PLEXMPV_HIDE_SHELVES",
             "PLEXMPV_QUALITY",
+            "PLEXMPV_MOUSE",
             "PLEXMPV_LOG",
             "PLEXMPV_LOG_FILE",
         ];
