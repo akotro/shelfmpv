@@ -10,7 +10,7 @@ use super::*;
 /// What the status bar shows while mpv runs.
 pub struct Playing {
     pub title: String,
-    pub rating_key: String,
+    pub id: String,
     pub key: String,
     pub kind: Kind,
     pub position_ms: i64,
@@ -25,7 +25,7 @@ impl App {
         match playback {
             Playback::Started {
                 title,
-                rating_key,
+                id,
                 key,
                 kind,
                 duration_ms,
@@ -35,7 +35,7 @@ impl App {
                 if let Some(cast) = self.cast.as_ref() {
                     cast.started(cast::Snapshot {
                         kind,
-                        rating_key: rating_key.clone(),
+                        id: id.clone(),
                         key: key.clone(),
                         time_ms: 0,
                         duration_ms,
@@ -45,7 +45,7 @@ impl App {
                 }
                 self.playing = Some(Playing {
                     title,
-                    rating_key,
+                    id,
                     key,
                     kind,
                     position_ms: 0,
@@ -77,19 +77,19 @@ impl App {
                 }
             }
             Playback::Advanced {
-                rating_key,
+                id,
                 position_ms,
                 duration_ms,
-            } => self.mark_progress(&rating_key, position_ms, duration_ms),
+            } => self.mark_progress(&id, position_ms, duration_ms),
             Playback::Ended {
-                rating_key,
+                id,
                 position_ms,
                 duration_ms,
                 epoch,
             } => {
                 // Where it reached is worth folding in whichever playback this was; what
                 // is playing *now* is only this one's to clear.
-                self.mark_progress(&rating_key, position_ms, duration_ms);
+                self.mark_progress(&id, position_ms, duration_ms);
                 if self.is_current(epoch) {
                     self.player = None;
                     self.clear_playing();
@@ -108,14 +108,14 @@ impl App {
 
     /// Fold the watched position back into the loaded rows, so markers update without
     /// refetching every screen.
-    pub(super) fn mark_progress(&mut self, rating_key: &str, position_ms: i64, duration_ms: i64) {
+    pub(super) fn mark_progress(&mut self, id: &str, position_ms: i64, duration_ms: i64) {
         let finished = duration_ms > 0 && position_ms * 100 >= duration_ms * 90;
-        self.update_item(rating_key, |item| {
+        self.update_item(id, |item| {
             if finished {
-                item.view_offset = None;
-                item.view_count = Some(item.view_count.unwrap_or(0) + 1);
+                item.offset_ms = None;
+                item.play_count = Some(item.play_count.unwrap_or(0) + 1);
             } else {
-                item.view_offset = Some(position_ms);
+                item.offset_ms = Some(position_ms);
             }
         });
     }
@@ -124,17 +124,17 @@ impl App {
         let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
             return;
         };
-        let Some(rating_key) = item.rating_key.clone() else {
+        let Some(id) = item.id.clone() else {
             self.status = Some("item has no ratingKey".into());
             return;
         };
         let watched = !item.is_watched();
         let title = item.display_title();
 
-        self.update_item(&rating_key, |item| {
-            item.view_offset = None;
-            item.view_count = Some(watched as i64);
-            item.viewed_leaf_count = item.leaf_count.map(|total| if watched { total } else { 0 });
+        self.update_item(&id, |item| {
+            item.offset_ms = None;
+            item.play_count = Some(watched as i64);
+            item.played_leaves = item.leaves.map(|total| if watched { total } else { 0 });
         });
 
         let server = self.server.clone();
@@ -146,7 +146,7 @@ impl App {
         self.writes.spawn(async move {
             // Refresh only once the server has it, or the refetch would hand back the
             // very rows we just corrected.
-            let msg = match timeline::scrobble(&server, &rating_key, watched).await {
+            let msg = match timeline::scrobble(&server, &id, watched).await {
                 Ok(()) => Msg::Refresh,
                 Err(e) => Msg::Playback(Playback::Failed {
                     error: format!("{title}: {e:#}"),
@@ -159,11 +159,11 @@ impl App {
 
     /// Apply an edit to every loaded copy of an item; the same item can be on several
     /// screens at once (home, a library, search results).
-    pub(super) fn update_item(&mut self, rating_key: &str, edit: impl Fn(&mut Metadata)) {
+    pub(super) fn update_item(&mut self, id: &str, edit: impl Fn(&mut Item)) {
         for screen in &mut self.stack {
             for row in &mut screen.rows {
                 if let Row::Item(item) = row {
-                    if item.rating_key.as_deref() == Some(rating_key) {
+                    if item.id.as_deref() == Some(id) {
                         edit(item);
                     }
                 }
@@ -355,7 +355,7 @@ mod tests {
         app.handle(started("Andor - S01E01"));
 
         app.handle(Msg::Playback(Playback::Advanced {
-            rating_key: "55".into(),
+            id: "55".into(),
             position_ms: 950,
             duration_ms: 1000,
         }));
@@ -382,7 +382,7 @@ mod tests {
         let (mut app, _rx) = test_app();
 
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "55".into(),
+            id: "55".into(),
             position_ms: 1,
             duration_ms: 2,
             epoch: 0,
@@ -403,7 +403,7 @@ mod tests {
         fill_home(&mut app);
 
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "55".into(),
+            id: "55".into(),
             position_ms: 950,
             duration_ms: 1000,
             epoch: 0,
@@ -413,10 +413,7 @@ mod tests {
             panic!("the movie should still be selected");
         };
         assert!(item.is_watched());
-        assert_eq!(
-            item.view_offset, None,
-            "a finished item has no resume point"
-        );
+        assert_eq!(item.offset_ms, None, "a finished item has no resume point");
     }
 
     #[tokio::test]
@@ -447,7 +444,7 @@ mod tests {
         fill_home(&mut app);
 
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "55".into(),
+            id: "55".into(),
             position_ms: 300,
             duration_ms: 1000,
             epoch: 0,
@@ -457,7 +454,7 @@ mod tests {
             panic!("the movie should still be selected");
         };
         assert!(!item.is_watched());
-        assert_eq!(item.view_offset, Some(300));
+        assert_eq!(item.offset_ms, Some(300));
     }
 
     #[tokio::test]
@@ -484,7 +481,7 @@ mod tests {
             panic!("the movie should be selected");
         };
         assert!(item.is_watched(), "a half-watched movie toggles to watched");
-        assert_eq!(item.view_offset, None);
+        assert_eq!(item.offset_ms, None);
 
         press(&mut app, KeyCode::Char('w'));
         let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
@@ -510,7 +507,7 @@ mod tests {
         app.handle(started("Andor"));
 
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "1".into(),
+            id: "1".into(),
             position_ms: 61_000,
             duration_ms: 120_000,
             epoch: replaced,
@@ -523,7 +520,7 @@ mod tests {
 
         // And the current one's ending still clears, or nothing ever would.
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "1".into(),
+            id: "1".into(),
             position_ms: 61_000,
             duration_ms: 120_000,
             epoch: app.epoch,

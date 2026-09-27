@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ratatui::widgets::ListState;
 
 use crate::event::Source;
-use crate::plex::models::Metadata;
+use crate::media::Item;
 use crate::quality::Quality;
 
 // Most rows are items, so boxing the big variant would not buy anything.
@@ -26,7 +26,7 @@ pub enum Row {
         title: String,
         kind: String,
     },
-    Item(Metadata),
+    Item(Item),
     /// A server to switch to, from the Tab list.
     Server {
         id: String,
@@ -300,9 +300,9 @@ mod tests {
     /// Two shelves, each a header followed by two items.
     fn shelved() -> Screen {
         let item = |title: &str| {
-            Row::Item(Metadata {
+            Row::Item(Item {
                 title: Some(title.into()),
-                ..Metadata::default()
+                ..Item::default()
             })
         };
         let rows = vec![

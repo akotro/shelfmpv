@@ -47,25 +47,25 @@ pub struct Queued {
 /// server wants - it tells two plays of the same episode apart - but it makes this the
 /// wrong thing to identify a playback by, which is what `Epoch` is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Item {
-    pub rating_key: String,
+pub struct Playing {
+    pub id: String,
     pub key: String,
     pub session_id: String,
 }
 
-impl Item {
-    pub fn new(rating_key: String, key: String) -> Self {
+impl Playing {
+    pub fn new(id: String, key: String) -> Self {
         Self {
-            rating_key,
+            id,
             key,
             session_id: uuid::Uuid::new_v4().to_string(),
         }
     }
 }
 
-pub async fn post(server: &Server, item: &Item, report: Report) -> Result<()> {
+pub async fn post(server: &Server, item: &Playing, report: Report) -> Result<()> {
     tracing::debug!(
-        rating_key = %item.rating_key,
+        rating_key = %item.id,
         state = report.state.as_str(),
         time_ms = report.time_ms,
         "timeline"
@@ -74,7 +74,7 @@ pub async fn post(server: &Server, item: &Item, report: Report) -> Result<()> {
         .get("/:/timeline")
         .header("X-Plex-Session-Identifier", &item.session_id)
         .query(&[
-            ("ratingKey", item.rating_key.as_str()),
+            ("ratingKey", item.id.as_str()),
             ("key", item.key.as_str()),
             ("identifier", LIBRARY_IDENTIFIER),
             ("state", report.state.as_str()),
@@ -88,16 +88,16 @@ pub async fn post(server: &Server, item: &Item, report: Report) -> Result<()> {
 }
 
 /// Mark watched (`watched = true`) or unwatched.
-pub async fn scrobble(server: &Server, rating_key: &str, watched: bool) -> Result<()> {
+pub async fn scrobble(server: &Server, id: &str, watched: bool) -> Result<()> {
     let path = if watched {
         "/:/scrobble"
     } else {
         "/:/unscrobble"
     };
-    tracing::debug!(rating_key = %rating_key, path, "scrobble");
+    tracing::debug!(rating_key = %id, path, "scrobble");
     server
         .get(path)
-        .query(&[("key", rating_key), ("identifier", LIBRARY_IDENTIFIER)])
+        .query(&[("key", id), ("identifier", LIBRARY_IDENTIFIER)])
         .send()
         .await?
         .error_for_status()?;
@@ -117,8 +117,8 @@ mod tests {
 
     #[test]
     fn every_playback_gets_its_own_session_id() {
-        let first = Item::new("1".into(), "/library/metadata/1".into());
-        let second = Item::new("1".into(), "/library/metadata/1".into());
+        let first = Playing::new("1".into(), "/library/metadata/1".into());
+        let second = Playing::new("1".into(), "/library/metadata/1".into());
 
         assert_ne!(first.session_id, second.session_id);
         uuid::Uuid::parse_str(&first.session_id).expect("session id should be a uuid");

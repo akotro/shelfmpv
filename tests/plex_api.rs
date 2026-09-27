@@ -207,7 +207,7 @@ async fn paginated_requests_carry_the_container_headers() {
     let container = server.section_items("1", page).await.expect("parses");
 
     assert_eq!(container.total(), 168);
-    assert_eq!(container.metadata[0].title.as_deref(), Some("Fitzcarraldo"));
+    assert_eq!(container.items[0].title.as_deref(), Some("Fitzcarraldo"));
 
     let request = stub
         .received_requests()
@@ -425,9 +425,9 @@ async fn a_librarys_shelves_arrive_with_their_items_inline() {
 
     let container = server.section_hubs("2").await.expect("parses");
 
-    let hub = &container.hub[0];
+    let hub = &container.hubs[0];
     assert_eq!(hub.title.as_deref(), Some("Recently Added in TV Shows"));
-    assert_eq!(hub.metadata[0].title.as_deref(), Some("Andor"));
+    assert_eq!(hub.items[0].title.as_deref(), Some("Andor"));
 }
 
 #[tokio::test]
@@ -450,11 +450,11 @@ async fn a_whole_season_of_stream_details_costs_one_request() {
         .await
         .expect("batch fetch");
 
-    assert_eq!(container.metadata.len(), 2);
+    assert_eq!(container.items.len(), 2);
 }
 
 /// The documented path answers with the hub, not the items, so the client has to reach
-/// inside it. Reading the outer `Metadata` would quietly show an empty shelf.
+/// inside it. Reading the outer `Item` would quietly show an empty shelf.
 #[tokio::test]
 async fn continue_watching_unwraps_the_hub_the_documented_path_returns() {
     let (mock, server) = connected().await;
@@ -477,7 +477,7 @@ async fn continue_watching_unwraps_the_hub_the_documented_path_returns() {
     let container = server.continue_watching().await.expect("fetch");
 
     let titles: Vec<_> = container
-        .metadata
+        .items
         .iter()
         .map(|item| item.title.as_deref().unwrap_or_default())
         .collect();
@@ -497,7 +497,7 @@ async fn continue_watching_with_nothing_in_it_is_empty_rather_than_a_failure() {
         .await;
 
     let container = server.continue_watching().await.expect("fetch");
-    assert!(container.metadata.is_empty());
+    assert!(container.items.is_empty());
 }
 
 /// Markers are left out of the response unless the request asks for them, and the ask
@@ -523,11 +523,11 @@ async fn a_metadata_fetch_asks_for_intro_markers_and_reads_them_back() {
         .await;
 
     let container = server.metadata("20472").await.expect("fetch");
-    let markers = &container.metadata[0].marker;
+    let markers = &container.items[0].markers;
     assert_eq!(markers.len(), 2);
     assert_eq!(markers[1].kind.as_deref(), Some("intro"));
-    assert_eq!(markers[1].start_time_offset, Some(5_000));
-    assert_eq!(markers[1].end_time_offset, Some(30_000));
+    assert_eq!(markers[1].start_ms, Some(5_000));
+    assert_eq!(markers[1].end_ms, Some(30_000));
 }
 
 /// An item with no markers must still deserialise, since most things have none.
@@ -543,7 +543,7 @@ async fn an_item_without_markers_is_not_a_failure() {
         .await;
 
     let container = server.metadata("1").await.expect("fetch");
-    assert!(container.metadata[0].marker.is_empty());
+    assert!(container.items[0].markers.is_empty());
 }
 
 #[tokio::test]

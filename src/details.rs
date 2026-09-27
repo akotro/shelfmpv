@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::plex::models::Metadata;
+use crate::media::Item;
 
 /// Items kept around. Walking a long library would otherwise accumulate every item ever
 /// selected.
@@ -26,10 +26,10 @@ const CAPACITY: usize = 64;
 #[derive(Default)]
 pub struct Detail {
     pub key: String,
-    pub item: Metadata,
+    pub item: Item,
     /// What the item is made of, for something that is made of files rather than being
     /// one. Empty for anything with a file of its own, which describes itself.
-    pub contents: Vec<Metadata>,
+    pub contents: Vec<Item>,
 }
 
 #[derive(Default)]
@@ -79,10 +79,10 @@ impl Details {
 mod tests {
     use super::*;
 
-    fn item(title: &str) -> Metadata {
-        Metadata {
+    fn item(title: &str) -> Item {
+        Item {
             title: Some(title.to_string()),
-            ..Metadata::default()
+            ..Item::default()
         }
     }
 

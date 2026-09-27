@@ -1,6 +1,6 @@
 //! Markers, and deciding what to do when playback reaches one.
 
-use crate::plex::models::Metadata;
+use crate::media::Item;
 
 /// Which stretch of an episode this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,8 +141,8 @@ impl Skipper {
     }
 
     /// The stretches of this episode the server found, in the order it listed them.
-    pub fn segments_of(item: &Metadata) -> Vec<Segment> {
-        item.marker
+    pub fn segments_of(item: &Item) -> Vec<Segment> {
+        item.markers
             .iter()
             .filter_map(|marker| {
                 let stretch = match marker.kind.as_deref()? {
@@ -152,8 +152,8 @@ impl Skipper {
                 };
                 Some(Segment {
                     stretch,
-                    start_ms: marker.start_time_offset?,
-                    end_ms: marker.end_time_offset?,
+                    start_ms: marker.start_ms?,
+                    end_ms: marker.end_ms?,
                 })
             })
             .collect()
@@ -402,24 +402,24 @@ mod tests {
 
     #[test]
     fn both_kinds_are_read_off_the_markers_and_anything_else_ignored() {
-        let mut item = Metadata::default();
+        let mut item = Item::default();
         assert_eq!(Skipper::segments_of(&item), vec![]);
 
-        item.marker = vec![
-            crate::plex::models::Marker {
+        item.markers = vec![
+            crate::media::Marker {
                 kind: Some("credits".into()),
-                start_time_offset: Some(2_145_000),
-                end_time_offset: Some(2_352_000),
+                start_ms: Some(2_145_000),
+                end_ms: Some(2_352_000),
             },
-            crate::plex::models::Marker {
+            crate::media::Marker {
                 kind: Some("commercial".into()),
-                start_time_offset: Some(1),
-                end_time_offset: Some(2),
+                start_ms: Some(1),
+                end_ms: Some(2),
             },
-            crate::plex::models::Marker {
+            crate::media::Marker {
                 kind: Some("intro".into()),
-                start_time_offset: Some(5_000),
-                end_time_offset: Some(30_000),
+                start_ms: Some(5_000),
+                end_ms: Some(30_000),
             },
         ];
         assert_eq!(Skipper::segments_of(&item), vec![CREDITS, INTRO]);
@@ -428,13 +428,13 @@ mod tests {
     /// A marker with no times at all must not become a stretch from 0 to 0.
     #[test]
     fn a_marker_missing_its_times_is_dropped() {
-        let item = Metadata {
-            marker: vec![crate::plex::models::Marker {
+        let item = Item {
+            markers: vec![crate::media::Marker {
                 kind: Some("intro".into()),
-                start_time_offset: None,
-                end_time_offset: None,
+                start_ms: None,
+                end_ms: None,
             }],
-            ..Metadata::default()
+            ..Item::default()
         };
         assert_eq!(Skipper::segments_of(&item), vec![]);
     }

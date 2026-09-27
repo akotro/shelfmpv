@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
+use crate::media::{Item, Media, Part, Stream, Track};
 use crate::mpv;
-use crate::plex::models::{Media, Metadata, Part, Stream};
 
 use super::{Entry, Kind, Selection, StreamIds, Subtitle, Tracks};
-use crate::plex::timeline::Item;
+use crate::plex::timeline::Playing;
 use crate::plex::{Http, Server};
 use crate::quality::Quality;
 
@@ -36,7 +36,7 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
     Entry {
         url: "http://server/part".into(),
         title: "Andor - S01E01".into(),
-        item: Item::new("1".into(), "/library/metadata/1".into()),
+        item: Playing::new("1".into(), "/library/metadata/1".into()),
         start_ms: 0,
         duration_ms: 1000,
         tracks,
@@ -62,7 +62,7 @@ pub(crate) fn settled(selection: &mut Selection) {
     );
 }
 
-pub(crate) fn identified(kind: i64, id: Option<&str>, key: Option<&str>) -> Stream {
+pub(crate) fn identified(kind: Track, id: Option<&str>, key: Option<&str>) -> Stream {
     Stream {
         id: id.map(Into::into),
         ..stream(kind, false, key)
@@ -82,16 +82,16 @@ pub(crate) fn test_server() -> Server {
     )
 }
 
-pub(crate) fn episode(rating_key: &str, index: i64) -> Metadata {
-    Metadata {
-        rating_key: Some(rating_key.into()),
-        key: Some(format!("/library/metadata/{rating_key}")),
+pub(crate) fn episode(id: &str, index: i64) -> Item {
+    Item {
+        id: Some(id.into()),
+        path: Some(format!("/library/metadata/{id}")),
         kind: Some("episode".into()),
         title: Some(format!("Episode {index}")),
         index: Some(index),
         media: vec![Media {
-            part: vec![Part {
-                key: Some(format!("/library/parts/{rating_key}/file.mkv")),
+            parts: vec![Part {
+                path: Some(format!("/library/parts/{id}/file.mkv")),
                 ..Default::default()
             }],
             ..Default::default()
@@ -100,43 +100,42 @@ pub(crate) fn episode(rating_key: &str, index: i64) -> Metadata {
     }
 }
 
-pub(crate) fn entry(rating_key: &str) -> Entry {
-    Entry::from_metadata(&test_server(), &episode(rating_key, 1), Quality::Original)
-        .expect("playable")
+pub(crate) fn entry(id: &str) -> Entry {
+    Entry::from_metadata(&test_server(), &episode(id, 1), Quality::Original).expect("playable")
 }
 
 pub(crate) fn keys(entries: &[Entry]) -> Vec<&str> {
-    entries.iter().map(|e| e.item.rating_key.as_str()).collect()
+    entries.iter().map(|e| e.item.id.as_str()).collect()
 }
 
-pub(crate) fn stream(kind: i64, selected: bool, key: Option<&str>) -> Stream {
+pub(crate) fn stream(kind: Track, selected: bool, external: Option<&str>) -> Stream {
     Stream {
-        stream_type: Some(kind),
+        kind: Some(kind),
         selected: selected.then_some(true),
-        key: key.map(Into::into),
+        external: external.map(Into::into),
         ..Default::default()
     }
 }
 
 pub(crate) fn part(streams: Vec<Stream>) -> Part {
     Part {
-        key: Some("/library/parts/1/file.mkv".into()),
-        stream: streams,
+        path: Some("/library/parts/1/file.mkv".into()),
+        streams,
         ..Default::default()
     }
 }
 
-pub(crate) fn track(rating_key: &str, index: i64) -> Metadata {
-    Metadata {
-        rating_key: Some(rating_key.into()),
-        key: Some(format!("/library/metadata/{rating_key}")),
+pub(crate) fn track(id: &str, index: i64) -> Item {
+    Item {
+        id: Some(id.into()),
+        path: Some(format!("/library/metadata/{id}")),
         kind: Some("track".into()),
         title: Some(format!("Track {index}")),
         index: Some(index),
-        parent_rating_key: Some("500".into()),
+        parent_id: Some("500".into()),
         media: vec![Media {
-            part: vec![Part {
-                key: Some(format!("/library/parts/{rating_key}/file.flac")),
+            parts: vec![Part {
+                path: Some(format!("/library/parts/{id}/file.flac")),
                 ..Default::default()
             }],
             ..Default::default()
@@ -146,28 +145,28 @@ pub(crate) fn track(rating_key: &str, index: i64) -> Metadata {
 }
 
 /// A film with two Media at different resolutions, already part-watched.
-pub(crate) fn playable() -> Metadata {
-    Metadata {
-        rating_key: Some("901".into()),
-        key: Some("/library/metadata/901".into()),
+pub(crate) fn playable() -> Item {
+    Item {
+        id: Some("901".into()),
+        path: Some("/library/metadata/901".into()),
         kind: Some("movie".into()),
         title: Some("Stalker".into()),
         year: Some(1979),
-        duration: Some(9_660_000),
-        view_offset: Some(120_000),
+        duration_ms: Some(9_660_000),
+        offset_ms: Some(120_000),
         media: vec![
             Media {
                 height: Some(480),
-                part: vec![Part {
-                    key: Some("/library/parts/1/file.mkv".into()),
+                parts: vec![Part {
+                    path: Some("/library/parts/1/file.mkv".into()),
                     ..Default::default()
                 }],
                 ..Default::default()
             },
             Media {
                 height: Some(1080),
-                part: vec![Part {
-                    key: Some("/library/parts/2/file.mkv".into()),
+                parts: vec![Part {
+                    path: Some("/library/parts/2/file.mkv".into()),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -178,11 +177,11 @@ pub(crate) fn playable() -> Metadata {
 }
 
 /// The same film relabelled, so one fixture covers every media type.
-pub(crate) fn of_kind(kind: &str) -> Metadata {
-    Metadata {
+pub(crate) fn of_kind(kind: &str) -> Item {
+    Item {
         kind: Some(kind.into()),
-        parent_rating_key: Some("500".into()),
-        grandparent_rating_key: Some("10135".into()),
+        parent_id: Some("500".into()),
+        grandparent_id: Some("10135".into()),
         parent_index: Some(2),
         ..playable()
     }

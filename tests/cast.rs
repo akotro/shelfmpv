@@ -86,7 +86,7 @@ async fn what_the_player_is_doing_can_be_read_from_outside() {
     let castable = Castable::start().await;
     castable.cast.shared.started(cast::Snapshot {
         kind: plexmpv::playback::Kind::Video,
-        rating_key: "20472".into(),
+        id: "20472".into(),
         key: "/library/metadata/20472".into(),
         time_ms: 61_000,
         duration_ms: 2_700_000,

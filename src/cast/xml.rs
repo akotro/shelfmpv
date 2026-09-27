@@ -141,7 +141,7 @@ fn line(target: &Target, kind: &'static str, now: Option<&Snapshot>, volume: i64
 
     line.attr("state", if now.paused { "paused" } else { "playing" })
         .attr("time", now.time_ms)
-        .attr("ratingKey", &now.rating_key)
+        .attr("ratingKey", &now.id)
         .attr("key", &now.key)
         // A controller stepping through a queue wants the queue to step through, not the
         // one item. Without a queue the item is the only container there is.
@@ -254,7 +254,7 @@ mod document {
     fn now(kind: Kind) -> Snapshot {
         Snapshot {
             kind,
-            rating_key: "20472".into(),
+            id: "20472".into(),
             key: "/library/metadata/20472".into(),
             time_ms: 61_000,
             duration_ms: 2_700_000,

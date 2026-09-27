@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use crate::event::{Epoch, Msg, Playback};
 use crate::mpv::{self, Ipc, Mpv, Open};
-use crate::plex::timeline::{Item, Report};
+use crate::plex::timeline::{Playing, Report};
 
 use super::{
     spawn_writes, Action, Entry, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought,
@@ -107,7 +107,7 @@ pub fn play(
         };
         let _ = tx
             .send(Msg::Playback(Playback::Ended {
-                rating_key: item.rating_key,
+                id: item.id,
                 position_ms: report.time_ms,
                 duration_ms: report.duration_ms,
                 epoch,
@@ -180,7 +180,7 @@ async fn session(
     tx: &mpsc::Sender<Msg>,
     mut stop: oneshot::Receiver<()>,
     mut commands: mpsc::UnboundedReceiver<Command>,
-) -> Result<(Report, Item)> {
+) -> Result<(Report, Playing)> {
     let Request { mut entry, follow } = request;
     with_tracks(&server, &mut entry).await;
     permitted(&server, &entry, how.quality).await?;
@@ -244,7 +244,7 @@ async fn session(
             let _ = writes.send(Write::Timeline(previous.item.clone(), report));
             let _ = tx
                 .send(Msg::Playback(Playback::Advanced {
-                    rating_key: previous.item.rating_key,
+                    id: previous.item.id,
                     position_ms: report.time_ms,
                     duration_ms: report.duration_ms,
                 }))

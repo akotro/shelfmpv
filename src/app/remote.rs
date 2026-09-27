@@ -182,7 +182,7 @@ mod tests {
         app.cast = Some(castable());
         app.handle(started("Stalker"));
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "1".into(),
+            id: "1".into(),
             position_ms: 9_660_000,
             duration_ms: 9_660_000,
             epoch: 0,

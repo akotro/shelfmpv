@@ -576,7 +576,7 @@ mod tests {
         let harness = Harness::start().await;
         harness.shared.started(Snapshot {
             kind: Kind::Video,
-            rating_key: "20472".into(),
+            id: "20472".into(),
             key: "/library/metadata/20472".into(),
             time_ms: 61_000,
             duration_ms: 2_700_000,
@@ -604,7 +604,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         harness.shared.started(Snapshot {
             kind: Kind::Music,
-            rating_key: "31000".into(),
+            id: "31000".into(),
             key: "/library/metadata/31000".into(),
             time_ms: 0,
             duration_ms: 240_000,

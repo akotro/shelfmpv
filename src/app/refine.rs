@@ -118,13 +118,13 @@ impl App {
 
 /// The sort menu. Each ordering names the direction it is normally wanted in, so "Date
 /// Added" means newest first while "Title" means A to Z, and that is what picking it does.
-pub(super) fn sort_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> {
+pub(super) fn sort_rows(container: Container, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearSort,
         title: "Server's own order".into(),
         current: refine.sort.is_none(),
     }];
-    rows.extend(container.directory.into_iter().filter_map(|dir| {
+    rows.extend(container.directories.into_iter().filter_map(|dir| {
         let title = dir.title?;
         let key = match dir.default_direction.as_deref() {
             Some("desc") => dir.desc_key.or(dir.key)?,
@@ -142,13 +142,13 @@ pub(super) fn sort_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> 
 
 /// The filter menu. A yes-or-no facet is the whole of its own choice, so picking it
 /// narrows straight away; the rest stand in front of a list of values.
-pub(super) fn filter_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> {
+pub(super) fn filter_rows(container: Container, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearFilter,
         title: "Everything".into(),
         current: refine.filter.is_none(),
     }];
-    rows.extend(container.directory.into_iter().filter_map(|dir| {
+    rows.extend(container.directories.into_iter().filter_map(|dir| {
         let title = dir.title?;
         let param = dir.filter?;
         let current = refine
@@ -177,13 +177,13 @@ pub(super) fn filter_rows(container: MediaContainer, refine: &Refine) -> Vec<Row
 
 /// The letter index. The server's key is already escaped for a path segment, so it is
 /// carried as given rather than rebuilt from the label.
-pub(super) fn letter_rows(container: MediaContainer, refine: &Refine) -> Vec<Row> {
+pub(super) fn letter_rows(container: Container, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearLetter,
         title: "From the top".into(),
         current: refine.letter.is_none(),
     }];
-    rows.extend(container.directory.into_iter().filter_map(|dir| {
+    rows.extend(container.directories.into_iter().filter_map(|dir| {
         let title = dir.title?;
         let key = dir.key?;
         let current = refine
@@ -200,9 +200,9 @@ pub(super) fn letter_rows(container: MediaContainer, refine: &Refine) -> Vec<Row
 }
 
 /// One facet's values. Long enough to be worth `/` over, which works on them for free.
-pub(super) fn value_rows(container: MediaContainer, refine: &Refine, param: &str) -> Vec<Row> {
+pub(super) fn value_rows(container: Container, refine: &Refine, param: &str) -> Vec<Row> {
     container
-        .directory
+        .directories
         .into_iter()
         .filter_map(|dir| {
             let title = dir.title?;

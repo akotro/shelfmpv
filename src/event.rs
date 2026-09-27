@@ -7,8 +7,8 @@ use crate::cast;
 use crate::details::Detail;
 use crate::playback::Kind;
 use crate::plex::client::Resource;
-use crate::plex::models::MediaContainer;
 use crate::plex::timeline::Queued;
+use crate::plex::Container;
 use crate::plex::Server;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -44,7 +44,7 @@ pub enum Playback {
     /// to everything downstream that is the start of a different item.
     Started {
         title: String,
-        rating_key: String,
+        id: String,
         key: String,
         kind: Kind,
         duration_ms: i64,
@@ -63,12 +63,12 @@ pub enum Playback {
     /// the playlist. Distinct from `Ended` because tearing the player down here would
     /// drop the handle that keeps mpv alive.
     Advanced {
-        rating_key: String,
+        id: String,
         position_ms: i64,
         duration_ms: i64,
     },
     Ended {
-        rating_key: String,
+        id: String,
         position_ms: i64,
         duration_ms: i64,
         /// Which playback this is the end of. A playback that has been replaced still has
@@ -253,32 +253,32 @@ pub enum Source {
 pub enum Load {
     // Home's three parts are fetched separately so the quick ones paint straight away
     // instead of waiting on the shelves, which are by far the slowest.
-    ContinueWatching(MediaContainer),
+    ContinueWatching(Container),
     /// The shelves the server wants on its home screen, in its order.
-    Promoted(MediaContainer),
-    Libraries(MediaContainer),
+    Promoted(Container),
+    Libraries(Container),
     Screen {
         title: String,
         source: Source,
-        container: MediaContainer,
+        container: Container,
     },
     Library {
         title: String,
         section: String,
-        hubs: MediaContainer,
-        container: MediaContainer,
+        hubs: Container,
+        container: Container,
     },
     /// The screen that asked, so a page that outlived it can be dropped instead of
     /// appended at an offset the screen on top no longer has.
     Page {
         screen: u64,
-        container: MediaContainer,
+        container: Container,
     },
     /// An item to start at a given point rather than wherever Plex left it: what a
     /// remote controller asked for, or what was already playing when the quality
     /// changed under it.
     StartAt {
-        container: MediaContainer,
+        container: Container,
         offset_ms: i64,
     },
     /// The account's servers, for the switcher.

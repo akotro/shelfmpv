@@ -9,10 +9,11 @@ use crate::config::Config;
 use crate::connect;
 use crate::details::{Detail, Details};
 use crate::event::{Epoch, Letter, Load, Msg, Narrowing, Playback, Refine, Sorting, Source};
+use crate::media::Item;
 use crate::playback::{self, Kind};
 use crate::plex::events;
-use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline::{self, Queued};
+use crate::plex::Container;
 use crate::plex::{Http, Page, Server, PLAYLISTS, SESSIONS};
 use crate::quality::{Quality, LADDER};
 use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
@@ -195,12 +196,12 @@ impl App {
         // the kind that arrive without that count while shows and seasons carry theirs.
         let missing = match item.best_media() {
             Some(_) => item.video_stream().is_none() && item.audio_stream().is_none(),
-            None => item.leaf_count.is_none(),
+            None => item.leaves.is_none(),
         };
         if !missing {
             return;
         }
-        let Some(key) = item.rating_key.clone() else {
+        let Some(key) = item.id.clone() else {
             return;
         };
         if !self.details.claim(&key) {
@@ -210,7 +211,7 @@ impl App {
         let (server, tx) = (self.server.clone(), self.tx.clone());
         tokio::spawn(async move {
             let item = match server.metadata(&key).await {
-                Ok(container) => container.metadata.into_iter().next(),
+                Ok(container) => container.items.into_iter().next(),
                 // What the listing gave is still on screen; a fuller description is an
                 // addition to it, not a precondition for it.
                 Err(e) => return tracing::warn!(key, "details: {e:#}"),
@@ -223,9 +224,9 @@ impl App {
             // it is made of - asked for with its streams, which children otherwise leave
             // out. Only where the item says it holds something: an album counts its
             // tracks, an artist does not count its songs.
-            let contents = match item.best_media().is_none() && item.leaf_count.is_some() {
+            let contents = match item.best_media().is_none() && item.leaves.is_some() {
                 true => match server.children_described(&key).await {
-                    Ok(container) => container.metadata,
+                    Ok(container) => container.items,
                     Err(e) => {
                         tracing::warn!(key, "details: contents: {e:#}");
                         Vec::new()
@@ -247,8 +248,7 @@ impl App {
         let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
             return;
         };
-        let (Some(key), Some(art)) = (item.rating_key.clone(), item.artwork().map(str::to_owned))
-        else {
+        let (Some(key), Some(art)) = (item.id.clone(), item.artwork().map(str::to_owned)) else {
             return;
         };
         if !self.posters.claim(&key) {
@@ -463,7 +463,7 @@ impl App {
     fn apply(&mut self, load: Load) {
         match load {
             Load::ContinueWatching(container) => {
-                self.home.continue_watching = group("Continue Watching", None, container.metadata);
+                self.home.continue_watching = group("Continue Watching", None, container.items);
                 self.rebuild_home();
             }
             Load::Promoted(container) => {
@@ -471,14 +471,14 @@ impl App {
                 self.rebuild_home();
             }
             Load::Libraries(container) => {
-                self.home.libraries = if container.directory.is_empty() {
+                self.home.libraries = if container.directories.is_empty() {
                     Vec::new()
                 } else {
                     let mut rows = vec![Row::Header {
                         title: "Libraries".into(),
                         key: None,
                     }];
-                    rows.extend(container.directory.into_iter().filter_map(|dir| {
+                    rows.extend(container.directories.into_iter().filter_map(|dir| {
                         Some(Row::Section {
                             key: dir.key?,
                             title: dir.title.unwrap_or_else(|| "Untitled".into()),
@@ -501,7 +501,7 @@ impl App {
                     Source::Filters(refine) => filter_rows(container, refine),
                     Source::Letters(refine) => letter_rows(container, refine),
                     Source::Values { refine, param, .. } => value_rows(container, refine, param),
-                    _ => container.metadata.into_iter().map(Row::Item).collect(),
+                    _ => container.items.into_iter().map(Row::Item).collect(),
                 };
                 self.place(Screen::new(title, source, rows, total));
             }
@@ -512,16 +512,16 @@ impl App {
                 container,
             } => {
                 let mut rows = Vec::new();
-                for hub in hubs.hub {
+                for hub in hubs.hubs {
                     let Some(hub_title) = hub.title else { continue };
                     // Only a shelf the server says it has more of is worth opening.
                     let key = hub.more.unwrap_or(false).then_some(hub.key).flatten();
-                    push_group(&mut rows, &hub_title, key, hub.metadata);
+                    push_group(&mut rows, &hub_title, key, hub.items);
                 }
 
                 let total = container.total();
-                let paged = container.metadata.len();
-                push_group(&mut rows, &format!("All {title}"), None, container.metadata);
+                let paged = container.items.len();
+                push_group(&mut rows, &format!("All {title}"), None, container.items);
 
                 let mut screen = Screen::new(title, Source::Section(section), rows, total);
                 screen.paged = paged;
@@ -531,7 +531,7 @@ impl App {
                 container,
                 offset_ms,
             } => {
-                let Some(item) = container.metadata.first() else {
+                let Some(item) = container.items.first() else {
                     self.status = Some("that item is not on this server".into());
                     return;
                 };
@@ -583,11 +583,11 @@ impl App {
                 // flight that would append rows from an offset this screen never had.
                 let mut filtering = false;
                 if let Some(screen) = self.stack.last_mut().filter(|screen| screen.id == id) {
-                    let arrived = container.metadata.len();
+                    let arrived = container.items.len();
                     screen.paged += arrived;
                     screen
                         .rows
-                        .extend(container.metadata.into_iter().map(Row::Item));
+                        .extend(container.items.into_iter().map(Row::Item));
                     screen.loading_more = false;
                     screen.refresh_view();
                     // A page that brings nothing back ends the chain whatever the total
@@ -606,7 +606,7 @@ impl App {
 
 /// One page of whatever a source lists. A library and a shelf opened out are both
 /// windows onto a longer list, and differ only in the address of that list.
-async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaContainer> {
+async fn page_of(server: &Server, source: &Source, page: Page) -> Result<Container> {
     match source {
         Source::Section(id) => server.section_items(id, page).await,
         Source::Hub(key) => server.container(key, Some(page)).await,
@@ -618,7 +618,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<MediaCo
 
 /// Everything mpv and the timeline endpoint need for one item, or why it cannot be
 /// played. Kept separate from spawning so the decision is testable on its own.
-async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
+async fn fetch(server: &Server, source: &Source) -> Result<Container> {
     match source {
         Source::Section(_) | Source::Hub(_) | Source::Playlist(_) | Source::Refined(_) => {
             page_of(
@@ -645,13 +645,13 @@ async fn fetch(server: &Server, source: &Source) -> Result<MediaContainer> {
     }
 }
 
-fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<String>, items: Vec<Metadata>) {
+fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<String>, items: Vec<Item>) {
     rows.extend(group(title, key, items));
 }
 
 /// A heading plus its items, or nothing at all: an empty group must not leave a heading
 /// stranded on screen.
-fn group(title: &str, key: Option<String>, items: Vec<Metadata>) -> Vec<Row> {
+fn group(title: &str, key: Option<String>, items: Vec<Item>) -> Vec<Row> {
     if items.is_empty() {
         return Vec::new();
     }
@@ -663,11 +663,11 @@ fn group(title: &str, key: Option<String>, items: Vec<Metadata>) -> Vec<Row> {
     rows
 }
 
-fn search_rows(container: MediaContainer) -> Vec<Row> {
+fn search_rows(container: Container) -> Vec<Row> {
     let mut rows = Vec::new();
-    for hub in container.hub {
+    for hub in container.hubs {
         let title = hub.title.unwrap_or_else(|| "Results".into());
-        push_group(&mut rows, &title, None, hub.metadata);
+        push_group(&mut rows, &title, None, hub.items);
     }
     rows
 }
@@ -880,7 +880,7 @@ mod tests {
             .and_then(|s| s.selected())
             .expect("a selection");
         assert!(
-            matches!(selected, Row::Item(item) if item.rating_key.as_deref() == Some("9499")),
+            matches!(selected, Row::Item(item) if item.id.as_deref() == Some("9499")),
             "the cursor is not on the session"
         );
 
@@ -960,7 +960,7 @@ mod tests {
         let browsing = app.screen().expect("a library screen").title.clone();
 
         app.handle(Msg::Playback(Playback::Ended {
-            rating_key: "55".into(),
+            id: "55".into(),
             position_ms: 300,
             duration_ms: 1000,
             epoch: 0,
@@ -1449,7 +1449,7 @@ mod tests {
             .details
             .get("21192")
             .and_then(|held| held.item.video_stream())
-            .and_then(crate::plex::models::Stream::dynamic_range);
+            .and_then(|stream| stream.range.clone());
         assert_eq!(
             range.as_deref(),
             Some("DoVi/HDR10+"),
@@ -1565,7 +1565,7 @@ mod tests {
         app.handle(msg);
 
         assert_eq!(
-            app.details.get("229").and_then(|held| held.item.leaf_count),
+            app.details.get("229").and_then(|held| held.item.leaves),
             Some(11),
             "what the listing left out is the count of what is inside"
         );
@@ -1582,7 +1582,7 @@ mod tests {
                 .get("229")
                 .and_then(|held| held.contents.first())
                 .and_then(|track| track.audio_stream())
-                .and_then(|stream| stream.sampling_rate),
+                .and_then(|stream| stream.sample_rate),
             Some(44_100),
             "and the tracks have to arrive with their streams to be any use"
         );

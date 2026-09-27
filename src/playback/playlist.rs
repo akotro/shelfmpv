@@ -1,9 +1,10 @@
 //! What comes next: the play queue the server built, mirrored into mpv's own.
 
 use crate::event::Playback;
+use crate::media::Item;
 use crate::mpv::Ipc;
-use crate::plex::models::{MediaContainer, Metadata};
 use crate::plex::timeline::Queued;
+use crate::plex::Container;
 use crate::quality::Quality;
 
 use super::{gone, Entry, Follow};
@@ -56,7 +57,13 @@ impl Playlist {
         Some(Queued {
             queue_id: built.id,
             version: built.version,
-            item_id: self.entries[self.pos].queue_item_id?,
+            // Plex's own timeline wants this back as the number it sent, so the one
+            // server that numbers its slots is the one place they are read as numbers.
+            item_id: self.entries[self.pos]
+                .queue_item_id
+                .as_deref()?
+                .parse()
+                .ok()?,
         })
     }
 
@@ -98,12 +105,12 @@ impl Playlist {
         let Some(follow) = self.follow.clone() else {
             return;
         };
-        let playing = self.entries[0].item.rating_key.clone();
+        let playing = self.entries[0].item.id.clone();
 
         let Some(queue) = build(server, &follow, &playing).await else {
             return;
         };
-        let Some((before, after)) = arrange(server, &queue.metadata, &playing, self.quality) else {
+        let Some((before, after)) = arrange(server, &queue.items, &playing, self.quality) else {
             return;
         };
 
@@ -116,10 +123,10 @@ impl Playlist {
             version: queue.play_queue_version.unwrap_or(1),
         });
         self.entries[0].queue_item_id = queue
-            .metadata
+            .items
             .iter()
-            .find(|item| item.rating_key.as_deref() == Some(playing.as_str()))
-            .and_then(|item| item.play_queue_item_id);
+            .find(|item| item.id.as_deref() == Some(playing.as_str()))
+            .and_then(|item| item.queue_id.clone());
 
         for (index, entry) in before.iter().enumerate() {
             if !self.send(ipc, entry, Some(index)).await {
@@ -169,7 +176,7 @@ impl Playlist {
 /// is definitely playing beats a playlist built around the wrong show.
 fn arrange(
     server: &Server,
-    siblings: &[Metadata],
+    siblings: &[Item],
     playing: &str,
     quality: Quality,
 ) -> Option<(Vec<Entry>, Vec<Entry>)> {
@@ -178,7 +185,7 @@ fn arrange(
     let mut found = false;
 
     for item in siblings {
-        if item.rating_key.as_deref() == Some(playing) {
+        if item.id.as_deref() == Some(playing) {
             found = true;
             continue;
         }
@@ -202,7 +209,7 @@ fn arrange(
 ///
 /// Unlike a listing, a queue arrives with its `Stream` and `Marker` elements already on
 /// it, so there is nothing further to fetch for the tracks or the intro markers.
-async fn build(server: &Server, follow: &Follow, rating_key: &str) -> Option<MediaContainer> {
+async fn build(server: &Server, follow: &Follow, rating_key: &str) -> Option<Container> {
     let asked = match follow {
         Follow::Item(kind) => server.create_queue(*kind, rating_key).await,
         // The starting item is named, so the server centres its window on it rather than
@@ -219,7 +226,7 @@ async fn build(server: &Server, follow: &Follow, rating_key: &str) -> Option<Med
         }
     };
 
-    let whole = created.play_queue_total_count.unwrap_or_default() <= created.metadata.len() as i64;
+    let whole = created.play_queue_total_count.unwrap_or_default() <= created.items.len() as i64;
     let Some(id) = created.play_queue_id.filter(|_| !whole) else {
         return Some(created);
     };
@@ -316,8 +323,8 @@ mod tests {
         );
 
         let previous = playlist.move_to(1).expect("a real change");
-        assert_eq!(previous.item.rating_key, "101");
-        assert_eq!(playlist.current().item.rating_key, "102");
+        assert_eq!(previous.item.id, "101");
+        assert_eq!(playlist.current().item.id, "102");
     }
 
     #[test]
@@ -327,7 +334,7 @@ mod tests {
         // mpv reports -1 once nothing is playing, and never an index past the end.
         assert_eq!(playlist.move_to(-1), None);
         assert_eq!(playlist.move_to(7), None);
-        assert_eq!(playlist.current().item.rating_key, "101");
+        assert_eq!(playlist.current().item.id, "101");
     }
 
     /// A queue arrives already carrying the parts and streams a listing leaves out, so
@@ -388,7 +395,7 @@ mod tests {
         let queue = build(&against(&plex), &Follow::Item(Queue::Video), "102")
             .await
             .expect("the server built a queue");
-        assert_eq!(queue.metadata.len(), 3);
+        assert_eq!(queue.items.len(), 3);
     }
 
     /// Creating a queue answers with a window onto it rather than all of it - 21 of 24
@@ -427,7 +434,7 @@ mod tests {
         let queue = build(&against(&plex), &Follow::Item(Queue::Video), "102")
             .await
             .expect("the server built a queue");
-        assert_eq!(keys_of(&queue.metadata), ["101", "102", "103", "104"]);
+        assert_eq!(keys_of(&queue.items), ["101", "102", "103", "104"]);
     }
 
     /// A track picked out of a mix is followed by the mix, not by its album. That is a
@@ -462,7 +469,7 @@ mod tests {
         let queue = build(&against(&plex), &follow, "102")
             .await
             .expect("the server built a queue");
-        assert_eq!(keys_of(&queue.metadata), ["101", "102"]);
+        assert_eq!(keys_of(&queue.items), ["101", "102"]);
     }
 
     /// Three separate mistakes - a missing machine identifier, a wrong one, and a bare
@@ -556,17 +563,14 @@ mod tests {
         );
         assert_eq!(keys(&playlist.entries), ["101", "102", "103"]);
         assert_eq!(
-            playlist.current().item.rating_key,
+            playlist.current().item.id,
             "102",
             "the entry that was already playing stays the one playing"
         );
         mpv.abort();
     }
 
-    fn keys_of(items: &[Metadata]) -> Vec<&str> {
-        items
-            .iter()
-            .filter_map(|i| i.rating_key.as_deref())
-            .collect()
+    fn keys_of(items: &[Item]) -> Vec<&str> {
+        items.iter().filter_map(|i| i.id.as_deref()).collect()
     }
 }

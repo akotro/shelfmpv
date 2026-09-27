@@ -41,9 +41,9 @@ impl App {
     /// A shelf the viewer has hidden is dropped, and so is one that arrived with nothing
     /// on it, which would otherwise be a heading with a gap underneath. Continue Watching
     /// survives being empty because empty is how the server always sends it.
-    pub(super) fn shelves_of(&self, container: MediaContainer) -> Vec<Shelf> {
+    pub(super) fn shelves_of(&self, container: Container) -> Vec<Shelf> {
         container
-            .hub
+            .hubs
             .into_iter()
             .filter(|hub| !self.hidden_shelves.iter().any(|name| hub.is_called(name)))
             .filter_map(|hub| {
@@ -53,7 +53,7 @@ impl App {
                 let title = hub.title.clone()?;
                 // `key` is the query the shelf's items were taken from, so a heading opens
                 // the whole of what it is a window onto without us knowing how.
-                let rows = group(&title, hub.key.clone(), hub.metadata);
+                let rows = group(&title, hub.key.clone(), hub.items);
                 (!rows.is_empty()).then_some(Shelf::Rows(rows))
             })
             .collect()

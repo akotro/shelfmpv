@@ -1,6 +1,6 @@
 //! What Plex says a file contains, and which tracks to start it on.
 
-use crate::plex::models::{Part, Stream};
+use crate::media::{Part, Stream, Track};
 use crate::plex::Server;
 
 /// The tracks Plex has remembered for an item, in the form mpv wants them: `aid` and
@@ -31,23 +31,19 @@ pub enum Subtitle {
     External(String),
 }
 
-const AUDIO: i64 = 2;
-
-const SUBTITLE: i64 = 3;
-
 impl Tracks {
     /// `None` when the part carries no streams at all, which is how a listing arrives:
     /// better to leave mpv to its own defaults than to assert subtitles are off.
     pub(super) fn from_part(server: &Server, part: &Part) -> Option<Self> {
-        if part.stream.is_empty() {
+        if part.streams.is_empty() {
             return None;
         }
         Some(Self {
-            audio: position(&part.stream, AUDIO),
-            subtitle: subtitle(server, &part.stream),
+            audio: position(&part.streams, Track::Audio),
+            subtitle: subtitle(server, &part.streams),
             ids: StreamIds {
-                audio: ids(&part.stream, AUDIO),
-                subtitle: ids(&part.stream, SUBTITLE),
+                audio: ids(&part.streams, Track::Audio),
+                subtitle: ids(&part.streams, Track::Subtitle),
             },
         })
     }
@@ -91,21 +87,21 @@ impl Tracks {
 }
 
 /// Where the selected stream of this type sits among its own kind, counting from one.
-fn position(streams: &[Stream], kind: i64) -> Option<i64> {
+fn position(streams: &[Stream], kind: Track) -> Option<i64> {
     streams
         .iter()
-        .filter(|s| s.stream_type == Some(kind))
+        .filter(|s| s.kind == Some(kind))
         .position(|s| s.selected == Some(true))
         .map(|i| i as i64 + 1)
 }
 
 /// Empty when any id is missing, since a gap would shift every position after it and
 /// quietly write the wrong track back.
-fn ids(streams: &[Stream], kind: i64) -> Vec<String> {
+fn ids(streams: &[Stream], kind: Track) -> Vec<String> {
     streams
         .iter()
-        .filter(|s| s.stream_type == Some(kind))
-        .filter(|s| kind != SUBTITLE || s.key.is_none())
+        .filter(|s| s.kind == Some(kind))
+        .filter(|s| kind != Track::Subtitle || s.external.is_none())
         .map(|s| s.id.clone())
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default()
@@ -114,16 +110,16 @@ fn ids(streams: &[Stream], kind: i64) -> Vec<String> {
 fn subtitle(server: &Server, streams: &[Stream]) -> Subtitle {
     let selected = streams
         .iter()
-        .find(|s| s.stream_type == Some(SUBTITLE) && s.selected == Some(true));
+        .find(|s| s.kind == Some(Track::Subtitle) && s.selected == Some(true));
 
     match selected {
         None => Subtitle::Off,
-        Some(stream) => match stream.key.as_deref() {
+        Some(stream) => match stream.external.as_deref() {
             Some(key) => Subtitle::External(server.part_url(key)),
             // Sidecars are not tracks in the file, so they must not be counted here.
             None => streams
                 .iter()
-                .filter(|s| s.stream_type == Some(SUBTITLE) && s.key.is_none())
+                .filter(|s| s.kind == Some(Track::Subtitle) && s.external.is_none())
                 .position(|s| s.selected == Some(true))
                 .map_or(Subtitle::Off, |i| Subtitle::Embedded(i as i64 + 1)),
         },
@@ -138,17 +134,17 @@ mod tests {
     #[test]
     fn only_the_tracks_inside_the_file_are_numbered() {
         let streams = vec![
-            identified(1, Some("1"), None),
-            identified(AUDIO, Some("101"), None),
-            identified(AUDIO, Some("102"), None),
-            identified(SUBTITLE, Some("201"), None),
-            identified(SUBTITLE, Some("900"), Some("/library/streams/900")),
-            identified(SUBTITLE, Some("202"), None),
+            identified(Track::Video, Some("1"), None),
+            identified(Track::Audio, Some("101"), None),
+            identified(Track::Audio, Some("102"), None),
+            identified(Track::Subtitle, Some("201"), None),
+            identified(Track::Subtitle, Some("900"), Some("/library/streams/900")),
+            identified(Track::Subtitle, Some("202"), None),
         ];
 
-        assert_eq!(ids(&streams, AUDIO), vec!["101", "102"]);
+        assert_eq!(ids(&streams, Track::Audio), vec!["101", "102"]);
         assert_eq!(
-            ids(&streams, SUBTITLE),
+            ids(&streams, Track::Subtitle),
             vec!["201", "202"],
             "the sidecar is not a track in the file"
         );
@@ -157,12 +153,12 @@ mod tests {
     #[test]
     fn a_stream_with_no_id_drops_the_whole_numbering() {
         let streams = vec![
-            identified(AUDIO, Some("101"), None),
-            identified(AUDIO, None, None),
+            identified(Track::Audio, Some("101"), None),
+            identified(Track::Audio, None, None),
         ];
 
         assert!(
-            ids(&streams, AUDIO).is_empty(),
+            ids(&streams, Track::Audio).is_empty(),
             "a gap would shift every position after it"
         );
     }
@@ -172,12 +168,12 @@ mod tests {
         // The layout of a real episode: one video, two audio, several subtitles, with
         // the second audio and the second subtitle chosen.
         let part = part(vec![
-            stream(1, false, None),
-            stream(AUDIO, false, None),
-            stream(AUDIO, true, None),
-            stream(SUBTITLE, false, None),
-            stream(SUBTITLE, true, None),
-            stream(SUBTITLE, false, None),
+            stream(Track::Video, false, None),
+            stream(Track::Audio, false, None),
+            stream(Track::Audio, true, None),
+            stream(Track::Subtitle, false, None),
+            stream(Track::Subtitle, true, None),
+            stream(Track::Subtitle, false, None),
         ]);
 
         let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
@@ -191,8 +187,8 @@ mod tests {
     #[test]
     fn nothing_chosen_in_plex_means_subtitles_stay_off() {
         let part = part(vec![
-            stream(AUDIO, true, None),
-            stream(SUBTITLE, false, None),
+            stream(Track::Audio, true, None),
+            stream(Track::Subtitle, false, None),
         ]);
 
         let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
@@ -205,9 +201,9 @@ mod tests {
     #[test]
     fn a_sidecar_subtitle_is_fetched_rather_than_counted() {
         let part = part(vec![
-            stream(AUDIO, true, None),
-            stream(SUBTITLE, false, None),
-            stream(SUBTITLE, true, Some("/library/streams/77")),
+            stream(Track::Audio, true, None),
+            stream(Track::Subtitle, false, None),
+            stream(Track::Subtitle, true, Some("/library/streams/77")),
         ]);
 
         let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
@@ -228,9 +224,9 @@ mod tests {
     #[test]
     fn sidecars_do_not_shift_the_index_of_an_embedded_subtitle() {
         let part = part(vec![
-            stream(AUDIO, true, None),
-            stream(SUBTITLE, false, Some("/library/streams/77")),
-            stream(SUBTITLE, true, None),
+            stream(Track::Audio, true, None),
+            stream(Track::Subtitle, false, Some("/library/streams/77")),
+            stream(Track::Subtitle, true, None),
         ]);
 
         let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
@@ -248,9 +244,9 @@ mod tests {
     #[test]
     fn the_chosen_subtitle_is_named_to_plex_by_its_own_id_for_burning_in() {
         let part = part(vec![
-            identified(AUDIO, Some("101"), None),
-            identified(SUBTITLE, Some("201"), None),
-            identified(SUBTITLE, Some("202"), None),
+            identified(Track::Audio, Some("101"), None),
+            identified(Track::Subtitle, Some("201"), None),
+            identified(Track::Subtitle, Some("202"), None),
         ]);
         let mut tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
 
@@ -265,8 +261,8 @@ mod tests {
     #[test]
     fn nothing_is_burned_in_for_a_sidecar_or_for_subtitles_that_are_off() {
         let sidecar = part(vec![
-            stream(AUDIO, true, None),
-            stream(SUBTITLE, true, Some("/library/streams/77")),
+            stream(Track::Audio, true, None),
+            stream(Track::Subtitle, true, Some("/library/streams/77")),
         ]);
         assert_eq!(
             Tracks::from_part(&test_server(), &sidecar)
@@ -276,8 +272,8 @@ mod tests {
         );
 
         let off = part(vec![
-            stream(AUDIO, true, None),
-            stream(SUBTITLE, false, None),
+            stream(Track::Audio, true, None),
+            stream(Track::Subtitle, false, None),
         ]);
         assert_eq!(
             Tracks::from_part(&test_server(), &off)
@@ -292,8 +288,8 @@ mod tests {
     #[test]
     fn a_subtitle_with_no_id_is_not_burned_in_by_guesswork() {
         let part = part(vec![
-            identified(SUBTITLE, Some("201"), None),
-            identified(SUBTITLE, None, None),
+            identified(Track::Subtitle, Some("201"), None),
+            identified(Track::Subtitle, None, None),
         ]);
         let mut tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
 

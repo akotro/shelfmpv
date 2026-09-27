@@ -1,0 +1,691 @@
+//! What the program knows about what it is browsing, said in words that belong to no
+//! one server.
+//!
+//! Nothing here derives `Deserialize`. A backend parses its own wire shapes in its own
+//! module and hands these over, which is what keeps one server's spelling - `ratingKey`,
+//! `viewOffset`, a stream type that is the number 3 - out of every screen that draws an
+//! item. The rule is that a field is named for what it means, and carries the unit it is
+//! measured in where that is not obvious.
+
+/// A page of items, as a listing screen wants it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Listing {
+    pub items: Vec<Item>,
+    /// How many arrived in this page.
+    pub size: Option<i64>,
+    /// How many there are altogether, where the server paginates. Absent on endpoints
+    /// that answer with everything they have.
+    pub total_size: Option<i64>,
+    /// Where this page starts.
+    pub offset: Option<i64>,
+    /// What the page is called - the library name, the show name.
+    pub title: Option<String>,
+    /// What it sits inside, where the server says so.
+    pub parent_title: Option<String>,
+}
+
+impl Listing {
+    /// Total item count for pagination, falling back to `size` when the server omits a
+    /// total (it only appears on paginated endpoints).
+    pub fn total(&self) -> i64 {
+        self.total_size.or(self.size).unwrap_or(0)
+    }
+}
+
+/// One thing in a library: a film, an episode, a season, an album, a playlist, or - when
+/// it carries a `player` - somebody else's session.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Item {
+    pub id: Option<String>,
+    /// Where this sits in a queue. A queue can hold the same item twice, so a position is
+    /// identified by this rather than by `id`. Only present on items that came from one.
+    pub queue_id: Option<String>,
+    /// The backend's own address for this item, where it needs one that is not the id.
+    /// Plex reports progress against `/library/metadata/123` and opens children from the
+    /// same path.
+    pub path: Option<String>,
+    /// `movie`, `episode`, `season`, `show`, `album`, `track`, `artist`, `playlist`.
+    pub kind: Option<String>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+
+    pub parent_id: Option<String>,
+    pub parent_title: Option<String>,
+    pub parent_index: Option<i64>,
+    pub grandparent_id: Option<String>,
+    pub grandparent_title: Option<String>,
+
+    pub index: Option<i64>,
+    pub year: Option<i64>,
+    pub duration_ms: Option<i64>,
+    /// How far in the viewer got.
+    pub offset_ms: Option<i64>,
+    pub play_count: Option<i64>,
+    /// How many playable things are underneath: episodes in a show, tracks in an album.
+    pub leaves: Option<i64>,
+    pub played_leaves: Option<i64>,
+    /// How many sit directly underneath: seasons in a show.
+    pub children: Option<i64>,
+    /// Who put it out: a record label on an album, a network on a show.
+    pub studio: Option<String>,
+    /// `audio` or `video`, on a playlist. What it holds, which decides what kind of queue
+    /// playing out of it builds.
+    pub playlist_kind: Option<String>,
+    /// Set on a playlist the server maintains from a query rather than one built by hand.
+    pub smart: Option<bool>,
+    /// Unix seconds. Backends that answer with a date convert at their own edge.
+    pub last_played_at: Option<i64>,
+    pub added_at: Option<i64>,
+
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    /// A playlist's artwork, which is a mosaic the server builds out of what is on it. It
+    /// has no poster or backdrop of its own, so this is the only picture there is.
+    pub mosaic: Option<String>,
+
+    /// The versions of this item that exist. More than one means the same film at two
+    /// qualities, not two films.
+    pub media: Vec<Media>,
+    /// Only present when the request asked for them.
+    pub markers: Vec<Marker>,
+
+    /// Who is watching. Only on a session.
+    pub user: Option<User>,
+    /// What they are watching it on. Only on a session, and the thing that makes an item
+    /// a session rather than a library row.
+    pub player: Option<Player>,
+}
+
+impl Item {
+    /// Human-facing label: `Show - S01E02 - Episode` for episodes, `Movie (2001)` for
+    /// movies, bare title otherwise.
+    pub fn display_title(&self) -> String {
+        let title = self.title.as_deref().unwrap_or("Untitled");
+        match self.kind.as_deref() {
+            Some("episode") => {
+                let show = self.grandparent_title.as_deref().unwrap_or("Unknown");
+                let season = self.parent_index.unwrap_or(0);
+                let episode = self.index.unwrap_or(0);
+                format!("{show} - S{season:02}E{episode:02} - {title}")
+            }
+            Some("movie") => match self.year {
+                Some(year) => format!("{title} ({year})"),
+                None => title.to_string(),
+            },
+            // "Season 6" says nothing on its own, and Recently Added lists seasons
+            // alongside films and albums.
+            Some("season") => match self.parent_title.as_deref() {
+                Some(show) => format!("{show} - {title}"),
+                None => title.to_string(),
+            },
+            // An album or track title on its own is ambiguous across a big library, so
+            // lead with the artist - one level up for an album, two for a track.
+            Some("album") => match self.parent_title.as_deref() {
+                Some(artist) => format!("{artist} - {title}"),
+                None => title.to_string(),
+            },
+            Some("track") => match self.grandparent_title.as_deref() {
+                Some(artist) => format!("{artist} - {title}"),
+                None => title.to_string(),
+            },
+            _ => title.to_string(),
+        }
+    }
+
+    pub fn progress(&self) -> Option<f64> {
+        let duration = self.duration_ms.filter(|d| *d > 0)? as f64;
+        let offset = self.offset_ms? as f64;
+        Some((offset / duration).clamp(0.0, 1.0))
+    }
+
+    pub fn is_watched(&self) -> bool {
+        match self.kind.as_deref() {
+            // Containers carry no play count of their own, only leaf tallies.
+            Some("show" | "season" | "artist" | "album") => {
+                matches!((self.played_leaves, self.leaves),
+                    (Some(seen), Some(total)) if total > 0 && seen >= total)
+            }
+            _ => self.play_count.unwrap_or(0) > 0,
+        }
+    }
+
+    /// Highest-resolution version, which is what direct play should use.
+    pub fn best_media(&self) -> Option<&Media> {
+        self.media.get(self.best_media_index()?)
+    }
+
+    /// Where the chosen version sits. Plex names a version by its position, so asking the
+    /// server about the file we are about to open means naming the same index; deriving
+    /// both from one rule is what keeps the two answers about the same version.
+    pub fn best_media_index(&self) -> Option<usize> {
+        self.media
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, m)| m.height.unwrap_or(0))
+            .map(|(index, _)| index)
+    }
+
+    /// The playable part of the best version.
+    pub fn best_part(&self) -> Option<&Part> {
+        self.best_media()?.parts.first()
+    }
+
+    /// Whether this is something playing right now rather than something sitting in a
+    /// library.
+    ///
+    /// The distinction matters because the two describe different things. A session says
+    /// who is watching, on what, and how far in they are; the library's copy of the same
+    /// item knows none of that, and the offset it carries belongs to whoever is asking
+    /// rather than to the person watching. So the library's copy must never stand in for a
+    /// session, however much fuller it looks.
+    pub fn is_session(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// The picture to show for this item, in the order of how well it suits a poster
+    /// frame. A playlist has neither poster nor backdrop, only the mosaic the server
+    /// builds out of what is on it, so without that every playlist row would be blank.
+    pub fn artwork(&self) -> Option<&str> {
+        self.poster
+            .as_deref()
+            .or(self.backdrop.as_deref())
+            .or(self.mosaic.as_deref())
+    }
+
+    /// The video stream of the part that would actually be opened, so that what is
+    /// described is what would play.
+    pub fn video_stream(&self) -> Option<&Stream> {
+        self.best_part()?
+            .streams
+            .iter()
+            .find(|stream| stream.kind == Some(Track::Video))
+    }
+
+    /// The audio stream that would actually be heard: the one the server says is selected,
+    /// or the first if it says nothing. A film carries several and only one of them plays.
+    pub fn audio_stream(&self) -> Option<&Stream> {
+        let streams = &self.best_part()?.streams;
+        let audio = || streams.iter().filter(|s| s.kind == Some(Track::Audio));
+        audio()
+            .find(|stream| stream.selected == Some(true))
+            .or_else(|| audio().next())
+    }
+}
+
+/// Whose session it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct User {
+    pub name: Option<String>,
+}
+
+/// The client a session is running on, as the server sees it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Player {
+    /// The name of the machine, as its owner set it - `keiko`, `Pixel 7`.
+    pub title: Option<String>,
+    /// The application - `plexmpv`, `Plex for Android`.
+    pub product: Option<String>,
+    /// `playing`, `paused` or `buffering`.
+    pub state: Option<String>,
+}
+
+/// A stretch of an episode the server has recognised as skippable.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Marker {
+    /// `intro` or `credits`. Anything else is a kind we do not act on.
+    pub kind: Option<String>,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+}
+
+/// One version of an item: a particular file at a particular quality.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Media {
+    pub id: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub bitrate: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub container: Option<String>,
+    pub aspect_ratio: Option<f64>,
+    pub audio_channels: Option<i64>,
+    /// What the audio really is, past the codec: `dolby truehd + dolby atmos`, `ma + dts:x`,
+    /// `ma`, `lc`. Present at this level, so the object formats can be named without
+    /// asking for the streams.
+    pub audio_profile: Option<String>,
+    /// Already a label rather than a number: `24p`, `60p`, `PAL`.
+    pub frame_rate: Option<String>,
+    pub parts: Vec<Part>,
+}
+
+impl Media {
+    /// The object audio format, which the codec alone does not tell you: a TrueHD track
+    /// may or may not carry Atmos, and a DTS-HD MA track may or may not carry DTS:X.
+    pub fn object_audio(&self) -> Option<&'static str> {
+        let profile = self.audio_profile.as_deref()?.to_ascii_lowercase();
+        match () {
+            () if profile.contains("atmos") => Some("Atmos"),
+            () if profile.contains("dts:x") => Some("DTS:X"),
+            () => None,
+        }
+    }
+
+    /// The speaker layout, named the way a viewer would say it.
+    ///
+    /// Counted from the channels rather than read from the stream's own layout, which is
+    /// not sent with a library listing. The counts that do not have a household name are
+    /// given as a count, which is at least not wrong.
+    pub fn channels(&self) -> Option<String> {
+        match self.audio_channels? {
+            1 => Some("mono".into()),
+            2 => Some("stereo".into()),
+            6 => Some("5.1".into()),
+            8 => Some("7.1".into()),
+            other if other > 0 => Some(format!("{other}ch")),
+            _ => None,
+        }
+    }
+}
+
+/// A file on disk belonging to a version. Nearly always exactly one per version; more
+/// than one means a film split across discs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Part {
+    pub id: Option<String>,
+    /// The backend's address for the raw file, e.g. `/library/parts/123/456/file.mkv`.
+    pub path: Option<String>,
+    /// Where it sits on the server's own disk. Shown, never opened.
+    pub file: Option<String>,
+    pub size: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub container: Option<String>,
+    pub streams: Vec<Stream>,
+}
+
+/// Which of the three things a stream is. Backends number or name these differently;
+/// past their parsers there is only this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Track {
+    Video,
+    Audio,
+    Subtitle,
+}
+
+/// One track inside a file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stream {
+    pub id: Option<String>,
+    pub kind: Option<Track>,
+    pub codec: Option<String>,
+    pub language: Option<String>,
+    pub language_tag: Option<String>,
+    /// What the server would call this track in a menu.
+    pub title: Option<String>,
+    pub selected: Option<bool>,
+    /// Present only on subtitles that are a sidecar file rather than a track in the video.
+    /// The backend's address for that file.
+    pub external: Option<String>,
+
+    /// How the dynamic range should be named - `DoVi/HDR10`, `HDR10+`, `HLG` - or `None`
+    /// for ordinary range. A name rather than the flags it was worked out from, because
+    /// only Plex makes you work it out.
+    pub range: Option<String>,
+    /// Bits per sample. On a video stream this is the colour depth, on an audio stream the
+    /// sample depth - the same word for two different things, which is why it is read off
+    /// whichever stream is being described rather than off the file.
+    pub bit_depth: Option<i64>,
+    /// Audio only, in Hz.
+    pub sample_rate: Option<i64>,
+    /// What the stream itself calls its layout: `stereo`, `5.1(side)`, `7.1`. More exact
+    /// than counting the channels, but absent from every listing.
+    pub layout: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Anything out of a library is not a session, however fully it is described.
+    #[test]
+    fn a_library_row_is_not_a_session() {
+        assert!(!Item::default().is_session());
+    }
+
+    /// The codec does not say whether the object formats are there: a TrueHD track may or
+    /// may not carry Atmos, and DTS-HD MA may or may not carry DTS:X. Every profile string
+    /// here is one the library actually holds.
+    #[test]
+    fn object_audio_is_read_off_the_profile_rather_than_the_codec() {
+        let media = |profile: &str| Media {
+            audio_profile: Some(profile.into()),
+            ..Media::default()
+        };
+
+        assert_eq!(
+            media("dolby truehd + dolby atmos").object_audio(),
+            Some("Atmos")
+        );
+        assert_eq!(
+            media("dolby digital plus + dolby atmos").object_audio(),
+            Some("Atmos"),
+            "the carrying codec is not what decides it"
+        );
+        assert_eq!(media("ma + dts:x").object_audio(), Some("DTS:X"));
+        assert_eq!(
+            media("ma").object_audio(),
+            None,
+            "lossless is not the same as object audio"
+        );
+        assert_eq!(media("lc").object_audio(), None);
+        assert_eq!(Media::default().object_audio(), None);
+        assert_eq!(
+            media("Dolby TrueHD + Dolby Atmos").object_audio(),
+            Some("Atmos"),
+            "the server's wording is not promised to stay lower case"
+        );
+    }
+
+    /// A layout is what a viewer would say, and the counts without a household name are
+    /// given as counts rather than guessed at.
+    #[test]
+    fn a_speaker_layout_is_named_where_it_has_a_name() {
+        let media = |channels: i64| Media {
+            audio_channels: Some(channels),
+            ..Media::default()
+        };
+
+        assert_eq!(media(8).channels().as_deref(), Some("7.1"));
+        assert_eq!(media(6).channels().as_deref(), Some("5.1"));
+        assert_eq!(media(2).channels().as_deref(), Some("stereo"));
+        assert_eq!(media(1).channels().as_deref(), Some("mono"));
+        assert_eq!(
+            media(3).channels().as_deref(),
+            Some("3ch"),
+            "no household name, so it is counted rather than invented"
+        );
+        assert_eq!(Media::default().channels(), None);
+    }
+
+    fn episode() -> Item {
+        Item {
+            kind: Some("episode".into()),
+            title: Some("Kassa".into()),
+            grandparent_title: Some("Andor".into()),
+            parent_index: Some(1),
+            index: Some(2),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn episodes_render_show_and_numbering() {
+        assert_eq!(episode().display_title(), "Andor - S01E02 - Kassa");
+    }
+
+    #[test]
+    fn episodes_fall_back_when_parentage_is_missing() {
+        let orphan = Item {
+            kind: Some("episode".into()),
+            title: Some("Kassa".into()),
+            ..Default::default()
+        };
+        assert_eq!(orphan.display_title(), "Unknown - S00E00 - Kassa");
+    }
+
+    #[test]
+    fn movies_render_with_year_when_known() {
+        let mut movie = Item {
+            kind: Some("movie".into()),
+            title: Some("Fitzcarraldo".into()),
+            year: Some(1982),
+            ..Default::default()
+        };
+        assert_eq!(movie.display_title(), "Fitzcarraldo (1982)");
+
+        movie.year = None;
+        assert_eq!(movie.display_title(), "Fitzcarraldo");
+    }
+
+    /// Recently Added lists seasons next to films and albums, where a bare "Season 6"
+    /// names nothing at all.
+    #[test]
+    fn a_season_is_named_after_the_show_it_belongs_to() {
+        let season = Item {
+            kind: Some("season".into()),
+            title: Some("Season 6".into()),
+            index: Some(6),
+            parent_title: Some("Slow Horses".into()),
+            ..Default::default()
+        };
+        assert_eq!(season.display_title(), "Slow Horses - Season 6");
+    }
+
+    #[test]
+    fn a_season_without_a_show_keeps_what_it_has() {
+        let orphan = Item {
+            kind: Some("season".into()),
+            title: Some("Specials".into()),
+            ..Default::default()
+        };
+        assert_eq!(orphan.display_title(), "Specials");
+    }
+
+    /// An artist is already its own full name, and Plex's Recently Played Music shelf is
+    /// a list of them, so there is nothing to prefix it with.
+    #[test]
+    fn an_artist_is_shown_under_its_own_name() {
+        let artist = Item {
+            kind: Some("artist".into()),
+            title: Some("Phoebe Bridgers".into()),
+            ..Default::default()
+        };
+        assert_eq!(artist.display_title(), "Phoebe Bridgers");
+    }
+
+    #[test]
+    fn other_kinds_and_missing_titles_degrade_gracefully() {
+        let show = Item {
+            kind: Some("show".into()),
+            title: Some("The Bear".into()),
+            year: Some(2022),
+            ..Default::default()
+        };
+        assert_eq!(show.display_title(), "The Bear");
+        assert_eq!(Item::default().display_title(), "Untitled");
+    }
+
+    #[test]
+    fn music_leads_with_the_artist() {
+        let album = Item {
+            kind: Some("album".into()),
+            title: Some("Spiderland".into()),
+            parent_title: Some("Slint".into()),
+            ..Default::default()
+        };
+        assert_eq!(album.display_title(), "Slint - Spiderland");
+
+        // A track's artist is two levels up, since its parent is the album.
+        let track = Item {
+            kind: Some("track".into()),
+            title: Some("Good Morning, Captain".into()),
+            parent_title: Some("Spiderland".into()),
+            grandparent_title: Some("Slint".into()),
+            ..Default::default()
+        };
+        assert_eq!(track.display_title(), "Slint - Good Morning, Captain");
+
+        let orphan = Item {
+            kind: Some("album".into()),
+            title: Some("Untitled Bootleg".into()),
+            ..Default::default()
+        };
+        assert_eq!(orphan.display_title(), "Untitled Bootleg");
+    }
+
+    #[test]
+    fn progress_is_a_fraction_of_duration() {
+        let item = Item {
+            duration_ms: Some(1000),
+            offset_ms: Some(250),
+            ..Default::default()
+        };
+        assert_eq!(item.progress(), Some(0.25));
+    }
+
+    #[test]
+    fn progress_needs_both_halves_and_never_escapes_zero_to_one() {
+        let no_offset = Item {
+            duration_ms: Some(1000),
+            ..Default::default()
+        };
+        assert_eq!(no_offset.progress(), None);
+
+        let zero_duration = Item {
+            duration_ms: Some(0),
+            offset_ms: Some(250),
+            ..Default::default()
+        };
+        assert_eq!(zero_duration.progress(), None);
+
+        // Plex sometimes reports an offset past the end of the file.
+        let overshoot = Item {
+            duration_ms: Some(1000),
+            offset_ms: Some(5000),
+            ..Default::default()
+        };
+        assert_eq!(overshoot.progress(), Some(1.0));
+    }
+
+    #[test]
+    fn leaves_decide_watched_state_for_containers() {
+        let mut show = Item {
+            kind: Some("show".into()),
+            leaves: Some(24),
+            played_leaves: Some(24),
+            ..Default::default()
+        };
+        assert!(show.is_watched());
+
+        show.played_leaves = Some(23);
+        assert!(!show.is_watched());
+
+        // A play count on a container is meaningless and must not count.
+        show.play_count = Some(5);
+        assert!(!show.is_watched());
+    }
+
+    /// A playlist has neither poster nor backdrop, only the mosaic the server builds out
+    /// of what is on it, so a poster that looks no further leaves every playlist row
+    /// blank.
+    #[test]
+    fn a_playlist_is_pictured_by_its_mosaic() {
+        let mut playlist = Item {
+            kind: Some("playlist".into()),
+            mosaic: Some("/playlists/10681/composite/1790118065".into()),
+            ..Item::default()
+        };
+        assert_eq!(
+            playlist.artwork(),
+            Some("/playlists/10681/composite/1790118065")
+        );
+
+        // Where there is a real poster it still wins, so nothing else changes picture.
+        playlist.backdrop = Some("/art".into());
+        assert_eq!(playlist.artwork(), Some("/art"));
+        playlist.poster = Some("/thumb".into());
+        assert_eq!(playlist.artwork(), Some("/thumb"));
+
+        assert_eq!(Item::default().artwork(), None);
+    }
+
+    #[test]
+    fn containers_without_leaf_counts_are_unwatched() {
+        let empty = Item {
+            kind: Some("season".into()),
+            leaves: Some(0),
+            played_leaves: Some(0),
+            ..Default::default()
+        };
+        assert!(!empty.is_watched());
+
+        let unknown = Item {
+            kind: Some("show".into()),
+            ..Default::default()
+        };
+        assert!(!unknown.is_watched());
+    }
+
+    #[test]
+    fn play_count_decides_watched_state_for_leaves() {
+        let mut ep = episode();
+        assert!(!ep.is_watched());
+        ep.play_count = Some(1);
+        assert!(ep.is_watched());
+    }
+
+    #[test]
+    fn best_media_prefers_the_tallest_and_takes_its_first_part() {
+        let item = Item {
+            media: vec![
+                Media {
+                    height: Some(480),
+                    parts: vec![Part {
+                        path: Some("/sd".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Media {
+                    height: Some(2160),
+                    parts: vec![
+                        Part {
+                            path: Some("/uhd-1".into()),
+                            ..Default::default()
+                        },
+                        Part {
+                            path: Some("/uhd-2".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(item.best_media().unwrap().height, Some(2160));
+        assert_eq!(item.best_part().unwrap().path.as_deref(), Some("/uhd-1"));
+    }
+
+    #[test]
+    fn best_media_is_absent_when_there_is_nothing_to_play() {
+        let item = Item::default();
+        assert!(item.best_media().is_none());
+        assert!(item.best_part().is_none());
+
+        let no_parts = Item {
+            media: vec![Media::default()],
+            ..Default::default()
+        };
+        assert!(no_parts.best_part().is_none());
+    }
+
+    #[test]
+    fn total_prefers_total_size_and_falls_back_to_size() {
+        let paginated = Listing {
+            size: Some(50),
+            total_size: Some(168),
+            ..Default::default()
+        };
+        assert_eq!(paginated.total(), 168);
+
+        let unpaginated = Listing {
+            size: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(unpaginated.total(), 3);
+        assert_eq!(Listing::default().total(), 0);
+    }
+}

@@ -5,7 +5,8 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 
-use super::models::{Envelope, MediaContainer};
+use super::wire::{Container, Envelope};
+use crate::media::Listing;
 use crate::quality::Quality;
 
 pub const PLEX_TV: &str = "https://plex.tv";
@@ -153,7 +154,7 @@ impl Http {
     /// reachability check because `/identity` is the cheapest thing a server will answer,
     /// and reading the body rather than discarding it is what tells us the machine
     /// identifier a play queue has to be addressed to.
-    pub async fn identify(&self, base: &str, token: &str) -> Option<MediaContainer> {
+    pub async fn identify(&self, base: &str, token: &str) -> Option<Container> {
         let response = self
             .get(&format!("{base}/identity"))
             .header("X-Plex-Token", token)
@@ -283,8 +284,8 @@ impl Connection {
     }
 }
 
-/// Read a `MediaContainer` out of whatever the request answers with.
-async fn read(request: RequestBuilder, verb: &str, path: &str) -> Result<MediaContainer> {
+/// Read a `Container` out of whatever the request answers with.
+async fn read(request: RequestBuilder, verb: &str, path: &str) -> Result<Container> {
     let body = request
         .send()
         .await
@@ -293,8 +294,8 @@ async fn read(request: RequestBuilder, verb: &str, path: &str) -> Result<MediaCo
         .text()
         .await?;
 
-    let envelope: Envelope = serde_json::from_str(&body)
-        .with_context(|| format!("parsing MediaContainer from {path}"))?;
+    let envelope: Envelope =
+        serde_json::from_str(&body).with_context(|| format!("parsing MediaContainer from {path}"))?;
     Ok(envelope.media_container)
 }
 
@@ -332,7 +333,7 @@ impl Queue {
 pub struct Wanted<'a> {
     /// `video` or `music`, in Plex's narrower vocabulary.
     pub kind: &'a str,
-    pub rating_key: &'a str,
+    pub id: &'a str,
     pub media_index: usize,
     pub part_index: usize,
     pub quality: Quality,
@@ -344,7 +345,7 @@ pub struct Wanted<'a> {
 impl Wanted<'_> {
     /// What both calls name the item by.
     fn path(&self) -> String {
-        encode(&format!("/library/metadata/{}", self.rating_key))
+        encode(&format!("/library/metadata/{}", self.id))
     }
 
     /// The part of the query the two calls agree on: which file, at what ceiling, with
@@ -395,7 +396,7 @@ pub struct Decision {
 impl Decision {
     /// Asking with `hasMDE` moves the verdict into the `mde` pair. The `general` pair is
     /// what arrives when the server answered the profile's question rather than ours.
-    fn of(container: &MediaContainer) -> Self {
+    fn of(container: &Container) -> Self {
         Self {
             code: container
                 .mde_decision_code
@@ -436,12 +437,12 @@ impl Decision {
 /// `/identity` answers with the usual envelope. A body that cannot be read still came
 /// from a server that answered, so this keeps the failure to "nothing to say" rather than
 /// letting it mean "not there".
-fn identity(body: &str) -> Option<MediaContainer> {
+fn identity(body: &str) -> Option<Container> {
     match serde_json::from_str::<Envelope>(body) {
         Ok(envelope) => Some(envelope.media_container),
         Err(e) => {
             tracing::debug!("a server answered /identity with something unreadable: {e}");
-            Some(MediaContainer::default())
+            Some(Container::default())
         }
     }
 }
@@ -488,7 +489,7 @@ impl Server {
         self.request(Method::GET, path)
     }
 
-    pub async fn container(&self, path: &str, page: Option<Page>) -> Result<MediaContainer> {
+    pub async fn container(&self, path: &str, page: Option<Page>) -> Result<Container> {
         let mut request = self.get(path);
         if let Some(page) = page {
             request = request
@@ -500,7 +501,7 @@ impl Server {
     }
 
     /// The same as `container`, for the endpoints that are not a GET.
-    async fn send(&self, method: Method, path: &str) -> Result<MediaContainer> {
+    async fn send(&self, method: Method, path: &str) -> Result<Container> {
         let verb = method.to_string();
         read(self.request(method, path), &verb, path).await
     }
@@ -516,11 +517,11 @@ impl Server {
             .await?)
     }
 
-    pub async fn sections(&self) -> Result<MediaContainer> {
+    pub async fn sections(&self) -> Result<Container> {
         self.container("/library/sections/all", None).await
     }
 
-    pub async fn section_items(&self, section: &str, page: Page) -> Result<MediaContainer> {
+    pub async fn section_items(&self, section: &str, page: Page) -> Result<Container> {
         self.container(&format!("/library/sections/{section}/all"), Some(page))
             .await
     }
@@ -528,21 +529,21 @@ impl Server {
     /// The orderings a section offers. Each one names its key and which way round it is
     /// normally wanted, and the set differs by library type: films can sort by resolution,
     /// music by play count.
-    pub async fn sorts(&self, section: &str) -> Result<MediaContainer> {
+    pub async fn sorts(&self, section: &str) -> Result<Container> {
         self.container(&format!("/library/sections/{section}/sorts"), None)
             .await
     }
 
     /// What a section can be narrowed by. A facet names the parameter it sets and, unless
     /// it is a plain yes-or-no, where its possible values are listed.
-    pub async fn filters(&self, section: &str) -> Result<MediaContainer> {
+    pub async fn filters(&self, section: &str) -> Result<Container> {
         self.container(&format!("/library/sections/{section}/filters"), None)
             .await
     }
 
     /// The letters a section's titles start with. Each one is a path segment rather than
     /// a query parameter: the items behind `A` live at `.../firstCharacter/A`.
-    pub async fn letters(&self, section: &str) -> Result<MediaContainer> {
+    pub async fn letters(&self, section: &str) -> Result<Container> {
         self.container(&format!("/library/sections/{section}/firstCharacter"), None)
             .await
     }
@@ -555,21 +556,20 @@ impl Server {
     /// than an error - a missing machine identifier, a wrong one, and a bare
     /// `/library/metadata/...` in place of the `server://` URI - so an empty result is
     /// treated as the failure it is.
-    pub async fn create_queue(&self, kind: Queue, rating_key: &str) -> Result<MediaContainer> {
+    pub async fn create_queue(&self, kind: Queue, id: &str) -> Result<Container> {
         let machine = self
             .machine_id
             .as_deref()
             .context("this server never said what it is called, so it cannot be queued from")?;
 
-        let uri =
-            format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{rating_key}");
+        let uri = format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{id}");
         let path = format!(
             "/playQueues?type={}&continuous=1&includeMarkers=1&uri={}",
             kind.as_str(),
             encode(&uri),
         );
 
-        self.queue(&path, rating_key).await
+        self.queue(&path, id).await
     }
 
     /// Queue a playlist rather than the item's own surroundings. A track picked out of a
@@ -582,21 +582,21 @@ impl Server {
         &self,
         kind: Queue,
         playlist: &str,
-        rating_key: &str,
-    ) -> Result<MediaContainer> {
+        id: &str,
+    ) -> Result<Container> {
         let path = format!(
             "/playQueues?type={}&playlistID={playlist}&key={}&includeMarkers=1",
             kind.as_str(),
-            encode(&format!("/library/metadata/{rating_key}")),
+            encode(&format!("/library/metadata/{id}")),
         );
 
-        self.queue(&path, rating_key).await
+        self.queue(&path, id).await
     }
 
-    async fn queue(&self, path: &str, rating_key: &str) -> Result<MediaContainer> {
+    async fn queue(&self, path: &str, id: &str) -> Result<Container> {
         let container = self.send(Method::POST, path).await?;
-        if container.metadata.is_empty() {
-            bail!("the server built an empty play queue for {rating_key}");
+        if container.items.is_empty() {
+            bail!("the server built an empty play queue for {id}");
         }
         Ok(container)
     }
@@ -667,7 +667,7 @@ impl Server {
     /// Read a queue back in full. Creating one only answers with a window onto it - 21 of
     /// 24 episodes, in the case that prompted this - and `window` is the only lever that
     /// widens it. The container headers that page every other endpoint are ignored here.
-    pub async fn play_queue(&self, id: i64) -> Result<MediaContainer> {
+    pub async fn play_queue(&self, id: i64) -> Result<Container> {
         self.send(
             Method::GET,
             &format!("/playQueues/{id}?window={QUEUE_WINDOW}&includeMarkers=1"),
@@ -677,37 +677,41 @@ impl Server {
 
     /// The shelves the web UI shows on a library's landing page. Each hub arrives with
     /// its items inline, so this is one request for the whole top of the screen.
-    pub async fn section_hubs(&self, section: &str) -> Result<MediaContainer> {
+    pub async fn section_hubs(&self, section: &str) -> Result<Container> {
         self.container(&format!("/hubs/sections/{section}"), None)
             .await
     }
 
-    pub async fn metadata(&self, rating_key: &str) -> Result<MediaContainer> {
-        self.container(&format!("/library/metadata/{rating_key}{MARKERS}"), None)
-            .await
+    pub async fn metadata(&self, id: &str) -> Result<Listing> {
+        Ok(self
+            .container(&format!("/library/metadata/{id}{MARKERS}"), None)
+            .await?
+            .listing())
     }
 
     /// Plex takes a comma-separated list here, so a whole season's worth of detail costs
     /// one request rather than one per episode.
-    pub async fn metadata_many(&self, rating_keys: &[&str]) -> Result<MediaContainer> {
-        self.container(
-            &format!("/library/metadata/{}{MARKERS}", rating_keys.join(",")),
-            None,
-        )
-        .await
+    pub async fn metadata_many(&self, rating_keys: &[&str]) -> Result<Listing> {
+        Ok(self
+            .container(
+                &format!("/library/metadata/{}{MARKERS}", rating_keys.join(",")),
+                None,
+            )
+            .await?
+            .listing())
     }
 
     /// Seasons of a show, or episodes of a season. Plex does not describe this path,
     /// and the documented `/allLeaves` is not the same call: on a show it flattens the
     /// seasons away into every episode, and on a season it answers with nothing at all.
-    pub async fn children(&self, rating_key: &str) -> Result<MediaContainer> {
-        self.container(&format!("/library/metadata/{rating_key}/children"), None)
+    pub async fn children(&self, id: &str) -> Result<Container> {
+        self.container(&format!("/library/metadata/{id}/children"), None)
             .await
     }
 
     /// What is on a playlist. `/library/metadata/{id}/children` does not answer for a
     /// playlist, so this is its own route rather than a case of the one above.
-    pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<MediaContainer> {
+    pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<Container> {
         self.container(&format!("/playlists/{id}/items"), page)
             .await
     }
@@ -715,18 +719,20 @@ impl Server {
     /// The same call, asked to include the `Stream` records it otherwise leaves out. Worth
     /// the extra payload only for a handful of children at a time - which is what an album
     /// is, and why it is not how whole pages of a library are fetched.
-    pub async fn children_described(&self, rating_key: &str) -> Result<MediaContainer> {
-        self.container(
-            &format!("/library/metadata/{rating_key}/children?includeElements=Stream"),
-            None,
-        )
-        .await
+    pub async fn children_described(&self, id: &str) -> Result<Listing> {
+        Ok(self
+            .container(
+                &format!("/library/metadata/{id}/children?includeElements=Stream"),
+                None,
+            )
+            .await?
+            .listing())
     }
 
     /// Everything playing on the server right now, ours included. The whole list arrives
     /// at once - there is no paged form and nothing to page, since a server runs a handful
     /// of sessions at most.
-    pub async fn sessions(&self) -> Result<MediaContainer> {
+    pub async fn sessions(&self) -> Result<Container> {
         self.container(SESSIONS, None).await
     }
 
@@ -734,10 +740,10 @@ impl Server {
     /// `key` points one level down at `/hubs/continueWatching/items`, which is the list
     /// on its own but is not described anywhere, so we take the documented route and
     /// unwrap it here.
-    pub async fn continue_watching(&self) -> Result<MediaContainer> {
+    pub async fn continue_watching(&self) -> Result<Container> {
         let mut container = self.container("/hubs/continueWatching", None).await?;
-        if let Some(hub) = container.hub.drain(..).next() {
-            container.metadata = hub.metadata;
+        if let Some(hub) = container.hubs.drain(..).next() {
+            container.items = hub.items;
         }
         Ok(container)
     }
@@ -746,7 +752,7 @@ impl Server {
     /// call: per-section `/library/sections/{id}/all?sort=addedAt:desc` answers with one
     /// kind at a time, counts the whole section rather than the recent part of it, and
     /// names a show where this names the season that arrived.
-    pub async fn recently_added(&self, page: Page) -> Result<MediaContainer> {
+    pub async fn recently_added(&self, page: Page) -> Result<Container> {
         self.container("/library/recentlyAdded", Some(page)).await
     }
 
@@ -758,12 +764,12 @@ impl Server {
     ///
     /// Continue Watching is the exception: it is named here but arrives empty, with no
     /// items and nothing behind its key, so its contents come from `continue_watching`.
-    pub async fn promoted(&self, count: i64) -> Result<MediaContainer> {
+    pub async fn promoted(&self, count: i64) -> Result<Container> {
         self.container(&format!("/hubs/promoted?count={count}"), None)
             .await
     }
 
-    pub async fn search(&self, query: &str) -> Result<MediaContainer> {
+    pub async fn search(&self, query: &str) -> Result<Container> {
         let path = format!(
             "/hubs/search?query={}&limit=30",
             url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
@@ -772,7 +778,7 @@ impl Server {
     }
 
     /// Artwork, scaled by the server so we transfer a poster rather than a still frame.
-    /// `art` is a `thumb`/`art` path out of a `Metadata`.
+    /// `art` is a `thumb`/`art` path out of a `Item`.
     pub async fn photo(&self, art: &str, width: u32, height: u32) -> Result<Vec<u8>> {
         let path = format!(
             "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={}",
@@ -832,14 +838,14 @@ mod tests {
     /// A question about one file, which is what both halves of a decision need told.
     fn asking<'a>(
         kind: &'a str,
-        rating_key: &'a str,
+        id: &'a str,
         media_index: usize,
         part_index: usize,
         quality: Quality,
     ) -> Wanted<'a> {
         Wanted {
             kind,
-            rating_key,
+            id,
             media_index,
             part_index,
             quality,
@@ -1073,8 +1079,8 @@ mod tests {
             .await;
 
         let container = against(&plex).promoted(12).await.expect("the shelves");
-        assert_eq!(container.hub.len(), 1);
-        assert!(container.hub[0].is_called("home.ondeck"));
+        assert_eq!(container.hubs.len(), 1);
+        assert!(container.hubs[0].is_called("home.ondeck"));
     }
 
     #[tokio::test]

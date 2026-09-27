@@ -13,8 +13,7 @@ use plexmpv::app::App;
 use plexmpv::event::{Load, Msg, Playback, Source};
 use plexmpv::logging::Record;
 use plexmpv::playback::Kind;
-use plexmpv::plex::models::{Envelope, MediaContainer};
-use plexmpv::plex::{Http, Server};
+use plexmpv::plex::{Container, Http, Server};
 use plexmpv::screen::{Prompt, PromptKind};
 use plexmpv::ui::draw;
 use plexmpv::ui::poster::Posters;
@@ -23,7 +22,7 @@ use tracing::Level;
 fn started(title: &str) -> Msg {
     Msg::Playback(Playback::Started {
         title: title.into(),
-        rating_key: "1".into(),
+        id: "1".into(),
         key: "/library/metadata/1".into(),
         kind: Kind::Video,
         duration_ms: 0,
@@ -31,13 +30,11 @@ fn started(title: &str) -> Msg {
     })
 }
 
-fn container(json: &str) -> MediaContainer {
-    serde_json::from_str::<Envelope>(json)
-        .expect("fixture should parse")
-        .media_container
+fn container(json: &str) -> Container {
+    Container::parse(json).expect("fixture should parse")
 }
 
-fn empty() -> MediaContainer {
+fn empty() -> Container {
     container(r#"{"MediaContainer":{}}"#)
 }
 
@@ -587,7 +584,7 @@ async fn long_titles_are_clipped_rather_than_wrapping_the_list() {
 }
 
 /// A screen of numbered films, long enough that a small window has to scroll.
-fn many(count: usize) -> MediaContainer {
+fn many(count: usize) -> Container {
     let items: Vec<String> = (0..count)
         .map(|n| format!(r#"{{"type":"movie","title":"Film {n:02}","ratingKey":"{n}"}}"#))
         .collect();

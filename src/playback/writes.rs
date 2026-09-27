@@ -3,7 +3,7 @@
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::plex::timeline::{self, Item, Report};
+use crate::plex::timeline::{self, Playing, Report};
 
 use super::Change;
 use crate::plex::Server;
@@ -11,7 +11,7 @@ use crate::plex::Server;
 /// A write to Plex, queued rather than awaited: the event loop is the only thing
 /// reading mpv's socket, and mpv stalls once that socket fills up.
 pub(super) enum Write {
-    Timeline(Item, Report),
+    Timeline(Playing, Report),
     Streams(Change),
 }
 
@@ -74,7 +74,7 @@ mod tests {
             .await;
 
         let (writes, writer) = spawn_writes(stub_server(&mock));
-        let item = Item::new("20472".into(), "/library/metadata/20472".into());
+        let item = Playing::new("20472".into(), "/library/metadata/20472".into());
         let queued = Instant::now();
         for time_ms in [1000, 2000] {
             let report = Report {
@@ -145,7 +145,7 @@ mod tests {
             .await;
 
         let (writes, writer) = spawn_writes(stub_server(&mock));
-        let item = Item::new("20472".into(), "/library/metadata/20472".into());
+        let item = Playing::new("20472".into(), "/library/metadata/20472".into());
         for time_ms in [1000, 2000] {
             writes
                 .send(Write::Timeline(

@@ -3,11 +3,11 @@
 use anyhow::Result;
 
 use crate::event::Playback;
-use crate::plex::models::Metadata;
+use crate::media::Item;
 
 use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
-use crate::plex::timeline::{Item, Queued};
+use crate::plex::timeline::{Playing, Queued};
 use crate::plex::{Queue, Server, Wanted};
 use crate::quality::Quality;
 use uuid::Uuid;
@@ -21,7 +21,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn of(item: &Metadata) -> Self {
+    pub fn of(item: &Item) -> Self {
         match item.kind.as_deref() {
             Some("track" | "album" | "artist") => Self::Music,
             _ => Self::Video,
@@ -42,7 +42,7 @@ impl Kind {
 pub struct Entry {
     pub url: String,
     pub title: String,
-    pub item: Item,
+    pub item: Playing,
     pub start_ms: i64,
     pub duration_ms: i64,
     pub tracks: Option<Tracks>,
@@ -56,27 +56,24 @@ pub struct Entry {
     /// Only ever filled from a full metadata fetch; listings carry no markers.
     pub segments: Vec<Segment>,
     /// Which slot of the play queue this is, when it came from one. A queue can hold the
-    /// same item twice, so this and not the rating key is what names a position.
-    pub queue_item_id: Option<i64>,
+    /// same item twice, so this and not the rating key is what names a position. A string
+    /// because not every server numbers its slots.
+    pub queue_item_id: Option<String>,
     /// The conversion this entry will be fetched as, named by us so that it is ours to
     /// end. `None` where the file is being played as it is, which is the usual case.
     pub session: Option<String>,
 }
 
 impl Entry {
-    pub fn from_metadata(
-        server: &Server,
-        item: &Metadata,
-        quality: Quality,
-    ) -> Result<Self, String> {
+    pub fn from_metadata(server: &Server, item: &Item, quality: Quality) -> Result<Self, String> {
         let title = item.display_title();
         let rating_key = item
-            .rating_key
+            .id
             .clone()
             .ok_or_else(|| "item has no ratingKey".to_string())?;
         let part_key = item
             .best_part()
-            .and_then(|part| part.key.clone())
+            .and_then(|part| part.path.clone())
             .ok_or_else(|| format!("no playable file for {title}"))?;
 
         let tracks = item
@@ -91,7 +88,7 @@ impl Entry {
         let session = quality.converts().then(|| Uuid::new_v4().to_string());
         let wanted = Wanted {
             kind: kind.as_plex(),
-            rating_key: &rating_key,
+            id: &rating_key,
             media_index,
             // `best_part` takes the first part of that version, so this is its position.
             part_index: 0,
@@ -104,20 +101,20 @@ impl Entry {
                 None => server.part_url(&part_key),
                 Some(session) => server.transcode_url(&wanted, session),
             },
-            item: Item::new(
+            item: Playing::new(
                 rating_key,
-                item.key.clone().unwrap_or_else(|| part_key.clone()),
+                item.path.clone().unwrap_or_else(|| part_key.clone()),
             ),
             title,
-            start_ms: item.view_offset.unwrap_or(0),
-            duration_ms: item.duration.unwrap_or(0),
+            start_ms: item.offset_ms.unwrap_or(0),
+            duration_ms: item.duration_ms.unwrap_or(0),
             tracks,
             kind,
             part_id: item.best_part().and_then(|part| part.id.clone()),
             media_index,
             part_index: 0,
             segments: Skipper::segments_of(item),
-            queue_item_id: item.play_queue_item_id,
+            queue_item_id: item.queue_id.clone(),
             session,
         })
     }
@@ -129,7 +126,7 @@ impl Entry {
     pub fn wanted(&self, quality: Quality) -> Wanted<'_> {
         Wanted {
             kind: self.kind.as_plex(),
-            rating_key: &self.item.rating_key,
+            id: &self.item.id,
             media_index: self.media_index,
             part_index: self.part_index,
             quality: asked_of(self.kind, quality),
@@ -154,7 +151,7 @@ impl Entry {
     pub fn started(&self, queued: Option<Queued>) -> Playback {
         Playback::Started {
             title: self.title.clone(),
-            rating_key: self.item.rating_key.clone(),
+            id: self.item.id.clone(),
             key: self.item.key.clone(),
             kind: self.kind,
             duration_ms: self.duration_ms,
@@ -196,7 +193,7 @@ fn asked_of(kind: Kind, quality: Quality) -> Quality {
 /// An episode queues the rest of its show and a track the rest of its album; a film has
 /// nothing to step on to. The server works out what actually follows, so the only thing
 /// it needs told is which kind of queue to build.
-fn queue_of(item: &Metadata) -> Option<Queue> {
+fn queue_of(item: &Item) -> Option<Queue> {
     match item.kind.as_deref() {
         Some("episode") => Some(Queue::Video),
         Some("track") => Some(Queue::Audio),
@@ -206,7 +203,7 @@ fn queue_of(item: &Metadata) -> Option<Queue> {
 
 /// A playlist is followed by the rest of itself whatever is on it, so anything picked out
 /// of one has something after it - including a film, which on its own would not.
-fn queue_on(item: &Metadata) -> Queue {
+fn queue_on(item: &Item) -> Queue {
     match Kind::of(item) {
         Kind::Music => Queue::Audio,
         Kind::Video => Queue::Video,
@@ -221,7 +218,7 @@ pub struct Request {
 
 impl Request {
     /// Play an item from wherever Plex says it was left.
-    pub fn new(server: &Server, item: &Metadata, quality: Quality) -> Result<Self, String> {
+    pub fn new(server: &Server, item: &Item, quality: Quality) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item, quality)?,
             follow: queue_of(item).map(Follow::Item),
@@ -232,7 +229,7 @@ impl Request {
     /// resume point, because it is what the person just picked.
     pub fn starting_at(
         server: &Server,
-        item: &Metadata,
+        item: &Item,
         quality: Quality,
         offset_ms: i64,
     ) -> Result<Self, String> {
@@ -245,7 +242,7 @@ impl Request {
     /// by rather than its own surroundings.
     pub fn from_playlist(
         server: &Server,
-        item: &Metadata,
+        item: &Item,
         quality: Quality,
         id: String,
     ) -> Result<Self, String> {
@@ -265,11 +262,11 @@ pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
     if entry.tracks.is_some() {
         return;
     }
-    match server.metadata(&entry.item.rating_key).await {
+    match server.metadata(&entry.item.id).await {
         Ok(container) => {
-            let item = container.metadata.first();
+            let item = container.items.first();
             entry.tracks = item
-                .and_then(Metadata::best_part)
+                .and_then(Item::best_part)
                 .and_then(|part| Tracks::from_part(server, part));
             // The listing this entry was built from had no markers either.
             entry.segments = item.map(Skipper::segments_of).unwrap_or_default();
@@ -324,7 +321,7 @@ mod tests {
     #[test]
     fn a_missing_parent_no_longer_costs_an_item_its_queue() {
         let mut orphan = of_kind("track");
-        orphan.parent_rating_key = None;
+        orphan.parent_id = None;
         assert_eq!(queue_of(&orphan), Some(Queue::Audio));
     }
 
@@ -352,7 +349,7 @@ mod tests {
             "playback should resume, not restart"
         );
         assert_eq!(entry.duration_ms, 9_660_000);
-        assert_eq!(entry.item.rating_key, "901");
+        assert_eq!(entry.item.id, "901");
         assert_eq!(entry.item.key, "/library/metadata/901");
     }
 
@@ -452,7 +449,7 @@ mod tests {
         let wanted = entry.wanted(four);
 
         assert_eq!(wanted.kind, "video");
-        assert_eq!(wanted.rating_key, "901");
+        assert_eq!(wanted.id, "901");
         assert_eq!(wanted.media_index, entry.media_index);
         assert_eq!(wanted.quality, four);
     }
@@ -460,7 +457,7 @@ mod tests {
     #[test]
     fn an_unwatched_item_starts_from_the_beginning() {
         let mut item = playable();
-        item.view_offset = None;
+        item.offset_ms = None;
 
         let request = Request::new(&test_server(), &item, Quality::Original).expect("playable");
         assert_eq!(request.entry.start_ms, 0);
@@ -473,7 +470,7 @@ mod tests {
 
         let mut episode = playable();
         episode.kind = Some("episode".into());
-        episode.parent_rating_key = Some("300".into());
+        episode.parent_id = Some("300".into());
 
         let request = Request::new(&test_server(), &episode, Quality::Original).expect("playable");
         assert_eq!(request.follow, Some(Follow::Item(Queue::Video)));

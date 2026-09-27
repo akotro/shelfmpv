@@ -227,7 +227,7 @@ impl App {
                 self.pick(pick, title);
             }
             Some(Row::Item(item)) => {
-                let Some(rating_key) = item.rating_key.clone() else {
+                let Some(rating_key) = item.id.clone() else {
                     self.status = Some("item has no ratingKey".into());
                     return;
                 };

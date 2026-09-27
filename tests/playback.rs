@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use plexmpv::mpv::{Event, Ipc, Mpv, Open, Track};
 use plexmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
-use plexmpv::plex::timeline::{self, Item, Report, State};
+use plexmpv::plex::timeline::{self, Playing, Report, State};
 use plexmpv::plex::{Http, Server};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -354,7 +354,7 @@ async fn a_progress_ping_carries_everything_plex_needs_to_resume() {
         .await;
 
     let server = test_server(stub.uri());
-    let item = Item::new("901".into(), "/library/metadata/901".into());
+    let item = Playing::new("901".into(), "/library/metadata/901".into());
 
     timeline::post(
         &server,
@@ -391,7 +391,7 @@ async fn the_stopped_ping_is_what_records_the_watch() {
 
     timeline::post(
         &test_server(stub.uri()),
-        &Item::new("901".into(), "/library/metadata/901".into()),
+        &Playing::new("901".into(), "/library/metadata/901".into()),
         Report {
             state: State::Stopped,
             time_ms: 9_000_000,
@@ -413,7 +413,7 @@ async fn a_rejected_ping_is_reported_rather_than_swallowed() {
 
     let error = timeline::post(
         &test_server(stub.uri()),
-        &Item::new("901".into(), "/library/metadata/901".into()),
+        &Playing::new("901".into(), "/library/metadata/901".into()),
         Report {
             state: State::Playing,
             time_ms: 0,
@@ -461,13 +461,11 @@ async fn scrobbling_marks_watched_and_unwatched_on_different_endpoints() {
 async fn quitting_right_after_w_still_marks_the_item_watched() {
     use plexmpv::app::App;
     use plexmpv::event::{Load, Msg};
-    use plexmpv::plex::models::{Envelope, MediaContainer};
+    use plexmpv::plex::Container;
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-    fn container(json: &str) -> MediaContainer {
-        serde_json::from_str::<Envelope>(json)
-            .expect("fixture parses")
-            .media_container
+    fn container(json: &str) -> Container {
+        Container::parse(json).expect("fixture parses")
     }
 
     let stub = MockServer::start().await;

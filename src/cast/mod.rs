@@ -254,7 +254,7 @@ pub enum Remote {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub kind: Kind,
-    pub rating_key: String,
+    pub id: String,
     pub key: String,
     pub time_ms: i64,
     pub duration_ms: i64,
@@ -800,7 +800,7 @@ mod tests {
     fn snapshot(kind: Kind) -> Snapshot {
         Snapshot {
             kind,
-            rating_key: "20472".into(),
+            id: "20472".into(),
             key: "/library/metadata/20472".into(),
             time_ms: 61_000,
             duration_ms: 2_700_000,

@@ -10,7 +10,7 @@ use ratatui::Frame;
 use super::theme;
 use crate::app::{App, Hits};
 use crate::details::Details;
-use crate::plex::models::{Media, Metadata, Stream};
+use crate::media::{Item, Media, Stream};
 use crate::screen::{Pick, Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -414,7 +414,7 @@ fn row_line(row: &Row) -> Line<'_> {
     }
 }
 
-fn marker(item: &Metadata) -> Span<'static> {
+fn marker(item: &Item) -> Span<'static> {
     match item.progress().filter(|p| *p > 0.0) {
         Some(progress) => Span::styled(
             format!("{:>3.0}% ", progress * 100.0),
@@ -435,7 +435,7 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // Taken before the poster is drawn, because that needs the cache mutably.
     let key = match app.screen().and_then(|s| s.selected()) {
-        Some(Row::Item(item)) => item.rating_key.clone(),
+        Some(Row::Item(item)) => item.id.clone(),
         _ => None,
     };
 
@@ -459,7 +459,7 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_facts(frame: &mut Frame, item: &Metadata, contents: &[Metadata], area: Rect) {
+fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
     let mut heading = Vec::new();
     if let Some(context) = context(item) {
         heading.push(Line::styled(context, Style::new().fg(theme::ACCENT)));
@@ -534,23 +534,19 @@ fn draw_facts(frame: &mut Frame, item: &Metadata, contents: &[Metadata], area: R
 /// Most listings describe an item only in part, leaving out the streams and the dynamic
 /// range with them. The whole of it, once fetched, says everything the listing did and
 /// more - so it is preferred whenever it has arrived, and waited for never.
-fn described<'a>(listed: &'a Metadata, details: &'a Details) -> (&'a Metadata, &'a [Metadata]) {
+fn described<'a>(listed: &'a Item, details: &'a Details) -> (&'a Item, &'a [Item]) {
     // A session is the one row a fuller description would make worse: the cached item may
     // be the same film, but it is not the same playback of it.
     if listed.is_session() {
         return (listed, &[]);
     }
-    match listed
-        .rating_key
-        .as_deref()
-        .and_then(|key| details.get(key))
-    {
+    match listed.id.as_deref().and_then(|key| details.get(key)) {
         Some(detail) => (&detail.item, &detail.contents),
         None => (listed, &[]),
     }
 }
 
-fn specs(item: &Metadata, contents: &[Metadata]) -> Vec<String> {
+fn specs(item: &Item, contents: &[Item]) -> Vec<String> {
     let Some(media) = item.best_media() else {
         // Nothing here has a file of its own to describe. An album is still made of files
         // though, so where they are all the same it can say what they are - and whatever
@@ -571,8 +567,8 @@ fn specs(item: &Metadata, contents: &[Metadata]) -> Vec<String> {
             .zip(media.height)
             .map(|(w, h)| format!("{w}x{h}")),
         media.aspect_ratio.map(|ratio| format!("{ratio:.2}:1")),
-        media.video_frame_rate.clone(),
-        video.and_then(Stream::dynamic_range),
+        media.frame_rate.clone(),
+        video.and_then(|stream| stream.range.clone()),
         // Bit depth is the colour depth of a picture and the sample depth of a sound, so
         // it goes with whichever of the two the file is for.
         joined([
@@ -599,7 +595,7 @@ fn specs(item: &Metadata, contents: &[Metadata]) -> Vec<String> {
 /// Sample depth and rate are given only for music, where they are what a listener asks
 /// about a recording; on a film they are noise, and nobody asks what the soundtrack was
 /// sampled at.
-fn sound(item: &Metadata, media: &Media, music: bool) -> Option<String> {
+fn sound(item: &Item, media: &Media, music: bool) -> Option<String> {
     let audio = item.audio_stream();
     joined([
         media.audio_codec.clone(),
@@ -607,7 +603,7 @@ fn sound(item: &Metadata, media: &Media, music: bool) -> Option<String> {
             .then(|| audio.and_then(|stream| stream.bit_depth).map(bits))
             .flatten(),
         music
-            .then(|| audio.and_then(|stream| stream.sampling_rate).map(hertz))
+            .then(|| audio.and_then(|stream| stream.sample_rate).map(hertz))
             .flatten(),
         layout(audio, media),
         media.object_audio().map(str::to_string),
@@ -619,7 +615,7 @@ fn sound(item: &Metadata, media: &Media, music: bool) -> Option<String> {
 /// An album of one format can describe itself. One that mixes them says nothing rather
 /// than letting a single track speak for the rest, and sameness is judged on the words
 /// that would be printed, which is exactly the question being asked.
-fn alike(contents: &[Metadata]) -> Option<String> {
+fn alike(contents: &[Item]) -> Option<String> {
     let mut sounds = contents
         .iter()
         .map(|item| item.best_media().and_then(|media| sound(item, media, true)));
@@ -633,7 +629,7 @@ fn alike(contents: &[Metadata]) -> Option<String> {
 /// person writes `5.1`. Falls back to counting the channels, which is all a listing gives.
 fn layout(audio: Option<&Stream>, media: &Media) -> Option<String> {
     audio
-        .and_then(|stream| stream.audio_channel_layout.as_deref())
+        .and_then(|stream| stream.layout.as_deref())
         .map(|named| named.split('(').next().unwrap_or(named).trim().to_string())
         .filter(|named| !named.is_empty())
         .or_else(|| media.channels())
@@ -686,7 +682,7 @@ fn rate(kbps: i64, music: bool) -> String {
 }
 
 /// The show an episode belongs to, with its place in the run. Nothing for anything else.
-fn context(item: &Metadata) -> Option<String> {
+fn context(item: &Item) -> Option<String> {
     let show = item.grandparent_title.as_deref()?;
     match (item.parent_index, item.index) {
         (Some(season), Some(episode)) => Some(format!("{show} · S{season:02}E{episode:02}")),
@@ -694,11 +690,11 @@ fn context(item: &Metadata) -> Option<String> {
     }
 }
 
-fn remaining(item: &Metadata) -> Option<i64> {
-    Some(item.duration? - item.view_offset.unwrap_or(0))
+fn remaining(item: &Item) -> Option<i64> {
+    Some(item.duration_ms? - item.offset_ms.unwrap_or(0))
 }
 
-fn facts(item: &Metadata) -> String {
+fn facts(item: &Item) -> String {
     let mut parts = Vec::new();
     if let Some(kind) = item.kind.as_deref() {
         parts.push(kind.to_string());
@@ -706,10 +702,10 @@ fn facts(item: &Metadata) -> String {
     if let Some(year) = item.year {
         parts.push(year.to_string());
     }
-    if item.duration.is_some() {
-        parts.push(format_ms(item.duration));
+    if item.duration_ms.is_some() {
+        parts.push(format_ms(item.duration_ms));
     }
-    match (item.viewed_leaf_count, item.leaf_count) {
+    match (item.played_leaves, item.leaves) {
         (Some(seen), Some(total)) if total > 0 => parts.push(format!("{seen}/{total} watched")),
         // A playlist counts what is on it but never says how much of that has been
         // watched, so the count is worth stating on its own.
@@ -732,10 +728,10 @@ fn facts(item: &Metadata) -> String {
 /// The elapsed time repeats the duration already on the facts line, which is worth it: the
 /// pair is one thing a reader takes in at a glance, where a bare position is a number they
 /// have to go looking for the other half of.
-fn watching(item: &Metadata) -> Option<String> {
+fn watching(item: &Item) -> Option<String> {
     let player = item.player.as_ref()?;
     let mut parts = Vec::new();
-    if let Some(who) = item.user.as_ref().and_then(|user| user.title.as_deref()) {
+    if let Some(who) = item.user.as_ref().and_then(|user| user.name.as_deref()) {
         parts.push(who.to_string());
     }
     // Some clients name the application and the machine the same thing, and saying it
@@ -750,7 +746,7 @@ fn watching(item: &Metadata) -> Option<String> {
     if let Some(state) = player.state.as_deref() {
         parts.push(state.to_string());
     }
-    if let (Some(at), Some(total)) = (item.view_offset, item.duration) {
+    if let (Some(at), Some(total)) = (item.offset_ms, item.duration_ms) {
         parts.push(format!("{} / {}", clock(at), clock(total)));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
@@ -758,8 +754,8 @@ fn watching(item: &Metadata) -> Option<String> {
 
 /// What a playlist holds, in the plural so it can be counted. Plex offers only the two
 /// kinds, and anything it has not named is left as the vaguer word.
-fn holds(item: &Metadata) -> &'static str {
-    match item.playlist_type.as_deref() {
+fn holds(item: &Item) -> &'static str {
+    match item.playlist_kind.as_deref() {
         Some("audio") => "tracks",
         _ => "items",
     }
@@ -981,16 +977,16 @@ mod tests {
 
     use super::*;
     use crate::details::Detail;
-    use crate::plex::models::{Player, User};
+    use crate::media::{Player, User};
 
     /// What the panel would draw for a row: the fetched item where one has arrived, and
     /// what it is made of where the server said.
-    fn drawn(listed: &Metadata, details: &Details) -> Vec<String> {
+    fn drawn(listed: &Item, details: &Details) -> Vec<String> {
         let (item, contents) = described(listed, details);
         specs(item, contents)
     }
 
-    fn held(key: &str, item: Metadata, contents: Vec<Metadata>) -> Detail {
+    fn held(key: &str, item: Item, contents: Vec<Item>) -> Detail {
         Detail {
             key: key.to_string(),
             item,
@@ -1002,20 +998,20 @@ mod tests {
     /// the whole reason it is on screen.
     #[test]
     fn a_session_says_who_is_watching_and_how_far_in_they_are() {
-        let mut playing = Metadata {
+        let mut playing = Item {
             title: Some("Change".into()),
             kind: Some("track".into()),
-            duration: Some(295_454),
-            view_offset: Some(179_434),
+            duration_ms: Some(295_454),
+            offset_ms: Some(179_434),
             user: Some(User {
-                title: Some("kotro".into()),
+                name: Some("kotro".into()),
             }),
             player: Some(Player {
                 title: Some("keiko".into()),
                 product: Some("plexmpv".into()),
                 state: Some("playing".into()),
             }),
-            ..Metadata::default()
+            ..Item::default()
         };
         assert_eq!(
             watching(&playing).as_deref(),
@@ -1035,11 +1031,11 @@ mod tests {
     /// duration a session does and would otherwise get a line claiming it was playing.
     #[test]
     fn a_library_row_has_nobody_watching_it() {
-        let half_watched = Metadata {
+        let half_watched = Item {
             title: Some("Kassa".into()),
-            duration: Some(295_454),
-            view_offset: Some(179_434),
-            ..Metadata::default()
+            duration_ms: Some(295_454),
+            offset_ms: Some(179_434),
+            ..Item::default()
         };
         assert!(watching(&half_watched).is_none());
     }
@@ -1049,32 +1045,28 @@ mod tests {
     /// asking account's own, and it has never heard of whoever is watching.
     #[test]
     fn what_is_playing_is_not_described_by_the_librarys_copy_of_it() {
-        let session = Metadata {
-            rating_key: Some("9499".into()),
-            view_offset: Some(179_434),
+        let session = Item {
+            id: Some("9499".into()),
+            offset_ms: Some(179_434),
             player: Some(Player {
                 state: Some("playing".into()),
                 ..Player::default()
             }),
-            ..Metadata::default()
+            ..Item::default()
         };
         let mut details = Details::default();
         details.insert(held(
             "9499",
-            Metadata {
-                view_offset: Some(0),
+            Item {
+                offset_ms: Some(0),
                 studio: Some("4AD".into()),
-                ..Metadata::default()
+                ..Item::default()
             },
             Vec::new(),
         ));
 
         let (item, _) = described(&session, &details);
-        assert_eq!(
-            item.view_offset,
-            Some(179_434),
-            "the session's own position"
-        );
+        assert_eq!(item.offset_ms, Some(179_434), "the session's own position");
         assert!(watching(item).is_some(), "still a session");
     }
 
@@ -1083,11 +1075,11 @@ mod tests {
     /// nothing at all. Smart is worth stating because such a playlist changes on its own.
     #[test]
     fn a_playlist_says_how_much_is_on_it() {
-        let mut mix = Metadata {
+        let mut mix = Item {
             kind: Some("playlist".into()),
-            playlist_type: Some("audio".into()),
-            leaf_count: Some(114),
-            ..Metadata::default()
+            playlist_kind: Some("audio".into()),
+            leaves: Some(114),
+            ..Item::default()
         };
         assert_eq!(facts(&mix), "playlist · 114 tracks");
 
@@ -1096,16 +1088,16 @@ mod tests {
 
         // A video playlist holds no tracks, and Plex names only these two kinds.
         mix.smart = None;
-        mix.playlist_type = Some("video".into());
+        mix.playlist_kind = Some("video".into());
         assert_eq!(facts(&mix), "playlist · 114 items");
 
         // An empty smart playlist is a real thing - "Fresh ❤️" on the server this was
         // written against - and a count of zero is worth less than saying nothing.
-        let empty = Metadata {
+        let empty = Item {
             kind: Some("playlist".into()),
-            leaf_count: Some(0),
+            leaves: Some(0),
             smart: Some(true),
-            ..Metadata::default()
+            ..Item::default()
         };
         assert_eq!(facts(&empty), "playlist · smart");
     }
@@ -1114,20 +1106,20 @@ mod tests {
     /// bare total a playlist gets.
     #[test]
     fn a_show_still_says_how_much_of_it_has_been_watched() {
-        let show = Metadata {
+        let show = Item {
             kind: Some("show".into()),
-            leaf_count: Some(24),
-            viewed_leaf_count: Some(3),
-            ..Metadata::default()
+            leaves: Some(24),
+            played_leaves: Some(3),
+            ..Item::default()
         };
         assert_eq!(facts(&show), "show · 3/24 watched");
 
         // Without a watched count it says neither, because "24 items" is not what a
         // season or a show is usefully described by.
-        let season = Metadata {
+        let season = Item {
             kind: Some("season".into()),
-            leaf_count: Some(24),
-            ..Metadata::default()
+            leaves: Some(24),
+            ..Item::default()
         };
         assert_eq!(facts(&season), "season");
     }
@@ -1161,12 +1153,22 @@ mod tests {
         assert_eq!(format_ms(Some(-1)), "-");
     }
 
+    /// One item, read the way the server sends it. The model no longer speaks Plex, so
+    /// these fixtures go in through the parser that does - wrapped in the container the
+    /// server would have put them in.
+    fn parsed(json: &str) -> Item {
+        crate::plex::Container::parse(&format!(r#"{{"MediaContainer":{{"Metadata":[{json}]}}}}"#))
+            .expect("the fixture parses")
+            .items
+            .remove(0)
+    }
+
     /// Read in the order someone would ask: how big the picture is, what shape and pace,
     /// what kind of picture, then what it is stored as and what it costs. Values taken
     /// verbatim from a 4K disc rip.
     #[test]
     fn the_spec_line_says_what_kind_of_picture_it_is() {
-        let item: Metadata = serde_json::from_str(
+        let item: Item = parsed(
             r#"{"title":"Kassa","Media":[{"width":3840,"height":2160,"aspectRatio":1.78,
                 "videoFrameRate":"24p","videoCodec":"hevc","audioCodec":"truehd",
                 "audioChannels":8,"audioProfile":"dolby truehd + dolby atmos",
@@ -1174,8 +1176,7 @@ mod tests {
                 "Part":[{"size":19655740256,"Stream":[
                     {"streamType":1,"codec":"hevc","DOVIPresent":true,"colorTrc":"smpte2084"}
                 ]}]}]}"#,
-        )
-        .expect("an item parses");
+        );
 
         assert_eq!(
             specs(&item, &[]),
@@ -1198,15 +1199,14 @@ mod tests {
     /// none of which is worth saying about a film's soundtrack. Values from a hi-res FLAC.
     #[test]
     fn a_track_is_described_by_what_matters_about_a_recording() {
-        let track: Metadata = serde_json::from_str(
+        let track: Item = parsed(
             r#"{"title":"Vampire Empire","type":"track","Media":[{"audioCodec":"flac",
                 "audioChannels":2,"container":"flac","bitrate":3037,
                 "Part":[{"size":89579660,"Stream":[
                     {"streamType":2,"codec":"flac","bitDepth":24,"samplingRate":96000,
                      "audioChannelLayout":"stereo","selected":true}
                 ]}]}]}"#,
-        )
-        .expect("an item parses");
+        );
 
         assert_eq!(
             specs(&track, &[]),
@@ -1223,7 +1223,7 @@ mod tests {
     /// container is said there, because `mkv` is not what the sound is.
     #[test]
     fn a_films_soundtrack_is_not_described_like_a_recording() {
-        let film: Metadata = serde_json::from_str(
+        let film: Item = parsed(
             r#"{"title":"Kassa","type":"episode","Media":[{"width":3840,"height":2160,
                 "videoCodec":"hevc","audioCodec":"truehd","container":"mkv",
                 "audioProfile":"dolby truehd + dolby atmos","bitrate":66831,
@@ -1234,8 +1234,7 @@ mod tests {
                     {"streamType":2,"codec":"truehd","bitDepth":24,"samplingRate":48000,
                      "audioChannelLayout":"7.1","selected":true}
                 ]}]}]}"#,
-        )
-        .expect("an item parses");
+        );
 
         assert_eq!(
             specs(&film, &[]),
@@ -1258,18 +1257,15 @@ mod tests {
     /// are one format throughout.
     #[test]
     fn an_album_is_described_by_what_its_tracks_turn_out_to_be() {
-        let track = |depth: i64, rate: i64| -> Metadata {
-            serde_json::from_str(&format!(
+        let track = |depth: i64, rate: i64| -> Item {
+            parsed(&format!(
                 r#"{{"type":"track","Media":[{{"audioCodec":"flac","container":"flac",
                     "Part":[{{"Stream":[{{"streamType":2,"codec":"flac","bitDepth":{depth},
                         "samplingRate":{rate},"audioChannelLayout":"stereo"}}]}}]}}]}}"#
             ))
-            .expect("a track parses")
         };
-        let album: Metadata = serde_json::from_str(
-            r#"{"title":"Mind Palace Music","type":"album","studio":"Carpark Records"}"#,
-        )
-        .expect("an item parses");
+        let album: Item =
+            parsed(r#"{"title":"Mind Palace Music","type":"album","studio":"Carpark Records"}"#);
 
         let alike = vec![track(16, 44_100), track(16, 44_100), track(16, 44_100)];
         assert_eq!(
@@ -1297,17 +1293,15 @@ mod tests {
     /// whatever has been fetched for the row the cursor is on.
     #[test]
     fn an_albums_tracks_reach_the_panel_once_they_have_been_fetched() {
-        let listed: Metadata = serde_json::from_str(
+        let listed: Item = parsed(
             r#"{"title":"Mind Palace Music","type":"album","ratingKey":"229",
                 "studio":"Carpark Records"}"#,
-        )
-        .expect("an item parses");
-        let track: Metadata = serde_json::from_str(
+        );
+        let track: Item = parsed(
             r#"{"type":"track","Media":[{"audioCodec":"flac","container":"flac",
                 "Part":[{"Stream":[{"streamType":2,"codec":"flac","bitDepth":24,
                     "samplingRate":96000,"audioChannelLayout":"stereo"}]}]}]}"#,
-        )
-        .expect("a track parses");
+        );
 
         let mut details = Details::default();
         assert_eq!(
@@ -1328,11 +1322,10 @@ mod tests {
     /// only once the whole album has been fetched, since no listing carries it.
     #[test]
     fn an_album_says_who_put_it_out_for_want_of_a_file() {
-        let album: Metadata = serde_json::from_str(
+        let album: Item = parsed(
             r#"{"title":"Mind Palace Music","type":"album","year":2023,
                 "studio":"Carpark Records","leafCount":11,"viewedLeafCount":7}"#,
-        )
-        .expect("an item parses");
+        );
 
         assert_eq!(specs(&album, &[]), ["Carpark Records"]);
         assert!(
@@ -1341,8 +1334,7 @@ mod tests {
             facts(&album)
         );
 
-        let artist: Metadata =
-            serde_json::from_str(r#"{"title":"@","type":"artist"}"#).expect("an item parses");
+        let artist: Item = parsed(r#"{"title":"@","type":"artist"}"#);
         assert!(
             specs(&artist, &[]).is_empty(),
             "an artist has neither a file nor a label"
@@ -1353,7 +1345,7 @@ mod tests {
     /// at all - so the stream is preferred, tidied, and counting is the fallback.
     #[test]
     fn a_layout_is_taken_from_the_stream_and_read_the_way_it_is_said() {
-        let with = |json: &str| -> Metadata { serde_json::from_str(json).expect("parses") };
+        let with = parsed;
 
         let sided = with(
             r#"{"Media":[{"audioCodec":"dca","audioChannels":6,"container":"mkv","Part":[{"Stream":[
@@ -1382,22 +1374,20 @@ mod tests {
     /// shown as a gap - including ordinary range, which is said by saying nothing.
     #[test]
     fn the_spec_line_leaves_out_what_the_server_did_not_say() {
-        let sdr: Metadata = serde_json::from_str(
+        let sdr: Item = parsed(
             r#"{"title":"Murder by the Book","Media":[{"width":1920,"height":1080,
                 "videoCodec":"h264","audioCodec":"aac","audioChannels":2,
                 "container":"mkv","Part":[{"Stream":[
                     {"streamType":1,"codec":"h264","colorTrc":"bt709"}
                 ]}]}]}"#,
-        )
-        .expect("an item parses");
+        );
         assert_eq!(
             specs(&sdr, &[]),
             ["1920x1080", "h264", "aac stereo", "mkv"],
             "no aspect, pace, range, size or rate was reported, so none is invented"
         );
 
-        let show: Metadata =
-            serde_json::from_str(r#"{"title":"Slow Horses"}"#).expect("an item parses");
+        let show: Item = parsed(r#"{"title":"Slow Horses"}"#);
         assert!(
             specs(&show, &[]).is_empty(),
             "a show has no file of its own to describe"
@@ -1409,19 +1399,17 @@ mod tests {
     /// rather than the panel waiting on it.
     #[test]
     fn the_fullest_description_to_hand_is_the_one_drawn() {
-        let listed: Metadata = serde_json::from_str(
+        let listed: Item = parsed(
             r#"{"title":"Tony","ratingKey":"21192","Media":[{"width":3836,"height":2072,
                 "videoCodec":"hevc","container":"mkv","Part":[{}]}]}"#,
-        )
-        .expect("an item parses");
-        let whole: Metadata = serde_json::from_str(
+        );
+        let whole: Item = parsed(
             r#"{"title":"Tony","ratingKey":"21192","Media":[{"width":3836,"height":2072,
                 "videoCodec":"hevc","container":"mkv","Part":[{"Stream":[
                     {"streamType":1,"DOVIPresent":true,"HDR10PlusPresent":true,
                      "colorTrc":"smpte2084"}
                 ]}]}]}"#,
-        )
-        .expect("an item parses");
+        );
 
         let mut details = Details::default();
         assert!(
@@ -1477,22 +1465,22 @@ mod tests {
 
     #[test]
     fn facts_join_only_the_parts_that_exist() {
-        let show = Metadata {
+        let show = Item {
             kind: Some("show".into()),
             year: Some(2022),
-            duration: Some(3_600_000),
-            leaf_count: Some(47),
-            viewed_leaf_count: Some(46),
+            duration_ms: Some(3_600_000),
+            leaves: Some(47),
+            played_leaves: Some(46),
             ..Default::default()
         };
         assert_eq!(facts(&show), "show · 2022 · 1h00m · 46/47 watched");
 
-        assert_eq!(facts(&Metadata::default()), "");
+        assert_eq!(facts(&Item::default()), "");
     }
 
     #[test]
     fn facts_omit_leaf_tallies_for_leaf_items() {
-        let movie = Metadata {
+        let movie = Item {
             kind: Some("movie".into()),
             year: Some(1982),
             ..Default::default()
@@ -1502,27 +1490,27 @@ mod tests {
 
     #[test]
     fn markers_distinguish_partial_watched_and_unseen() {
-        let partial = Metadata {
-            duration: Some(1000),
-            view_offset: Some(800),
+        let partial = Item {
+            duration_ms: Some(1000),
+            offset_ms: Some(800),
             ..Default::default()
         };
         assert_eq!(marker(&partial).content, " 80% ");
 
-        let watched = Metadata {
-            view_count: Some(1),
+        let watched = Item {
+            play_count: Some(1),
             ..Default::default()
         };
         assert_eq!(marker(&watched).content, "   ✓ ");
 
-        assert_eq!(marker(&Metadata::default()).content, "   • ");
+        assert_eq!(marker(&Item::default()).content, "   • ");
     }
 
     #[test]
     fn a_zero_offset_is_unseen_rather_than_zero_percent() {
-        let untouched = Metadata {
-            duration: Some(1000),
-            view_offset: Some(0),
+        let untouched = Item {
+            duration_ms: Some(1000),
+            offset_ms: Some(0),
             ..Default::default()
         };
         assert_eq!(marker(&untouched).content, "   • ");

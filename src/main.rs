@@ -5,8 +5,8 @@ use plexmpv::cast;
 use plexmpv::config::Config;
 use plexmpv::connect;
 use plexmpv::logging;
-use plexmpv::plex::models::{MediaContainer, Metadata};
-use plexmpv::plex::{auth, Http, Page, Server};
+use plexmpv::media::{Item, Track};
+use plexmpv::plex::{auth, Container, Http, Page, Server};
 use plexmpv::quality;
 use plexmpv::serve;
 use plexmpv::settings;
@@ -263,7 +263,7 @@ async fn main() -> Result<()> {
             println!(
                 "{}..{} of {}",
                 start,
-                start + container.metadata.len() as i64,
+                start + container.items.len() as i64,
                 container.total()
             );
             print_container(&container);
@@ -272,7 +272,7 @@ async fn main() -> Result<()> {
         Some(Command::Item { rating_key }) => {
             let server = connect().await?;
             let container = server.metadata(&rating_key).await?;
-            for item in &container.metadata {
+            for item in &container.items {
                 print_item_detail(&server, item);
             }
             Ok(())
@@ -296,15 +296,15 @@ async fn main() -> Result<()> {
         Some(Command::Search { query }) => {
             let server = connect().await?;
             let container = server.search(&query).await?;
-            for hub in &container.hub {
-                if hub.metadata.is_empty() && hub.directory.is_empty() {
+            for hub in &container.hubs {
+                if hub.items.is_empty() && hub.directories.is_empty() {
                     continue;
                 }
                 println!("\n# {}", hub.title.as_deref().unwrap_or("results"));
-                for item in &hub.metadata {
+                for item in &hub.items {
                     print_metadata_line(item);
                 }
-                for dir in &hub.directory {
+                for dir in &hub.directories {
                     println!("  {}", dir.title.as_deref().unwrap_or("?"));
                 }
             }
@@ -616,8 +616,8 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
-fn print_container(container: &MediaContainer) {
-    for dir in &container.directory {
+fn print_container(container: &Container) {
+    for dir in &container.directories {
         println!(
             "  {:<8} {:<10} {}",
             dir.key.as_deref().unwrap_or("-"),
@@ -625,12 +625,12 @@ fn print_container(container: &MediaContainer) {
             dir.title.as_deref().unwrap_or("?")
         );
     }
-    for item in &container.metadata {
+    for item in &container.items {
         print_metadata_line(item);
     }
 }
 
-fn print_metadata_line(item: &Metadata) {
+fn print_metadata_line(item: &Item) {
     let marker = match (item.is_watched(), item.progress()) {
         (_, Some(p)) if p > 0.0 => format!("{:>3.0}%", p * 100.0),
         (true, _) => "  ok".to_string(),
@@ -638,19 +638,19 @@ fn print_metadata_line(item: &Metadata) {
     };
     println!(
         "  {:<8} {} {:<9} {}",
-        item.rating_key.as_deref().unwrap_or("-"),
+        item.id.as_deref().unwrap_or("-"),
         marker,
         item.kind.as_deref().unwrap_or("-"),
         item.display_title()
     );
 }
 
-fn print_item_detail(server: &Server, item: &Metadata) {
+fn print_item_detail(server: &Server, item: &Item) {
     println!("{}", item.display_title());
-    println!("  ratingKey: {}", item.rating_key.as_deref().unwrap_or("-"));
-    println!("  key:       {}", item.key.as_deref().unwrap_or("-"));
-    println!("  duration:  {}", format_ms(item.duration));
-    println!("  offset:    {}", format_ms(item.view_offset));
+    println!("  ratingKey: {}", item.id.as_deref().unwrap_or("-"));
+    println!("  key:       {}", item.path.as_deref().unwrap_or("-"));
+    println!("  duration:  {}", format_ms(item.duration_ms));
+    println!("  offset:    {}", format_ms(item.offset_ms));
 
     if let Some(media) = item.best_media() {
         println!(
@@ -663,22 +663,22 @@ fn print_item_detail(server: &Server, item: &Metadata) {
     }
     if let Some(part) = item.best_part() {
         println!("  file:      {}", part.file.as_deref().unwrap_or("-"));
-        match part.key.as_deref() {
+        match part.path.as_deref() {
             Some(key) => println!("  play url:  {}", server.part_url(key)),
             None => println!("  play url:  <no part key>"),
         }
-        for stream in &part.stream {
-            let kind = match stream.stream_type {
-                Some(1) => "video",
-                Some(2) => "audio",
-                Some(3) => "sub",
-                _ => "?",
+        for stream in &part.streams {
+            let kind = match stream.kind {
+                Some(Track::Video) => "video",
+                Some(Track::Audio) => "audio",
+                Some(Track::Subtitle) => "sub",
+                None => "?",
             };
             println!(
                 "    [{}] {:<5} {} {}",
                 stream.id.as_deref().unwrap_or("-"),
                 kind,
-                stream.display_title.as_deref().unwrap_or("-"),
+                stream.title.as_deref().unwrap_or("-"),
                 if stream.selected.unwrap_or(false) {
                     "(selected)"
                 } else {

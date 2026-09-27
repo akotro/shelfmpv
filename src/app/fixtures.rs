@@ -7,12 +7,9 @@
 use wiremock::MockServer;
 
 use super::*;
-use crate::plex::models::Envelope;
 
-pub(crate) fn container(json: &str) -> MediaContainer {
-    serde_json::from_str::<Envelope>(json)
-        .expect("fixture should parse")
-        .media_container
+pub(crate) fn container(json: &str) -> Container {
+    Container::parse(json).expect("fixture should parse")
 }
 
 pub(crate) fn test_app() -> (App, mpsc::Receiver<Msg>) {
@@ -85,7 +82,7 @@ pub(crate) fn sessions_load() -> Load {
 pub(crate) fn started(title: &str) -> Msg {
     Msg::Playback(Playback::Started {
         title: title.into(),
-        rating_key: "1".into(),
+        id: "1".into(),
         key: "/library/metadata/1".into(),
         kind: Kind::Video,
         duration_ms: 0,
