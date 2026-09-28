@@ -38,6 +38,9 @@ pub enum Event {
     Aid(Track),
     Sid(Track),
     Seek,
+    /// A file has been opened. mpv follows this with a seek of its own, to where the file
+    /// starts, which nobody asked for.
+    Loaded,
 }
 
 /// A track mpv has settled on, in mpv's own numbering.
@@ -213,6 +216,7 @@ impl Ipc {
 fn parse(value: &Value) -> Option<Event> {
     match value.get("event")?.as_str()? {
         "seek" => Some(Event::Seek),
+        "file-loaded" => Some(Event::Loaded),
         "property-change" => {
             // A property with no value yet reports null; there is nothing to act on.
             let data = value.get("data")?;
@@ -486,6 +490,7 @@ mod tests {
             Some(Event::Duration(2700.0))
         );
         assert_eq!(event(r#"{"event":"seek"}"#), Some(Event::Seek));
+        assert_eq!(event(r#"{"event":"file-loaded"}"#), Some(Event::Loaded));
     }
 
     #[test]
@@ -514,7 +519,7 @@ mod tests {
             event(r#"{"request_id":1,"error":"success","data":null}"#),
             None
         );
-        assert_eq!(event(r#"{"event":"file-loaded"}"#), None);
+        assert_eq!(event(r#"{"event":"start-file"}"#), None);
         assert_eq!(event(r#"{"event":"end-file","reason":"eof"}"#), None);
         assert_eq!(
             event(r#"{"event":"property-change","id":99,"name":"volume","data":50}"#),

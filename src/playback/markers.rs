@@ -97,23 +97,45 @@ pub enum Moved {
 /// Pairs mpv's `seek` event with the position that follows it. The event says a seek
 /// happened but not where to, and only the direction tells a request to get past
 /// something from ordinary playback running on.
+///
+/// Not every seek is the viewer's. mpv seeks by itself as each file opens, to where the
+/// file starts, and the position then runs on from there - which, taken as a seek forward,
+/// stepped over any stretch that begins at the very start of a file without asking. A
+/// recap usually does.
 #[derive(Debug, Default)]
-pub struct Sought(Option<i64>);
+pub struct Sought {
+    from: Option<i64>,
+    /// A file has just opened, so the seek that comes next is mpv's own.
+    loading: bool,
+}
 
 impl Sought {
+    /// A file was opened.
+    pub fn loaded(&mut self) {
+        self.from = None;
+        self.loading = true;
+    }
+
     /// A seek was asked for, from this position.
     pub fn from(&mut self, position_ms: i64) {
-        self.0 = Some(position_ms);
+        if std::mem::take(&mut self.loading) {
+            return;
+        }
+        self.from = Some(position_ms);
     }
 
     /// How playback arrived at this position.
     pub fn moved(&mut self, position_ms: i64) -> Moved {
-        match self.0 {
+        // mpv's own seek comes before the first position of a file, if it comes at all.
+        // By now it has either been and gone or is not coming, and the next seek is the
+        // viewer's.
+        self.loading = false;
+        match self.from {
             // mpv can repeat the position it was already at before the seek lands, so
             // an unchanged position is not yet an answer.
             Some(from) if position_ms == from => Moved::Onward,
             Some(from) => {
-                self.0 = None;
+                self.from = None;
                 if position_ms > from {
                     Moved::Forward
                 } else {
@@ -385,6 +407,26 @@ mod tests {
         assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
         assert_eq!(skipper.at(35_000, Moved::Onward), None);
         assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
+    }
+
+    /// Every file opens with a seek of mpv's own, to where it starts, and the position runs
+    /// on from there. Taken as the viewer's, it stepped over a recap at the very start.
+    #[test]
+    fn the_seek_a_file_opens_with_is_not_the_viewer_s() {
+        let mut sought = Sought::default();
+        sought.loaded();
+        sought.from(0);
+        assert_eq!(sought.moved(0), Moved::Onward);
+        assert_eq!(sought.moved(40), Moved::Onward);
+        // The next one is.
+        sought.from(40);
+        assert_eq!(sought.moved(10_040), Moved::Forward);
+
+        // A file opened without that seek does not swallow the viewer's first one.
+        sought.loaded();
+        assert_eq!(sought.moved(0), Moved::Onward);
+        sought.from(40);
+        assert_eq!(sought.moved(10_040), Moved::Forward);
     }
 
     #[test]

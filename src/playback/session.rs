@@ -233,6 +233,9 @@ async fn session(
         // A seek tells us the viewer moved, but not to where; the position that follows
         // it does. Pairing the two is what turns "seek forward during an intro" into
         // "get past this", without taking over a key binding of mpv's.
+        if let mpv::Event::Loaded = event {
+            sought.loaded();
+        }
         if let mpv::Event::Seek = event {
             sought.from(reporter.position_ms());
         }

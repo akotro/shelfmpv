@@ -85,6 +85,7 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
     assert_eq!(
         events,
         vec![
+            Event::Loaded,
             Event::Duration(9660.0),
             Event::Pause(false),
             Event::Aid(Track::Number(2)),

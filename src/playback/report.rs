@@ -57,11 +57,11 @@ impl Reporter {
             }
             mpv::Event::TimePos(secs) => {
                 self.position_ms = to_ms(secs);
-                let (due, state) = match self.last_post {
-                    Some(last) => (now.duration_since(last) >= self.heartbeat, State::Playing),
-                    None => (true, State::Started),
+                let due = match self.last_post {
+                    Some(last) => now.duration_since(last) >= self.heartbeat,
+                    None => true,
                 };
-                (!self.paused && due).then(|| self.post(state, now))
+                (!self.paused && due).then(|| self.post(State::Playing, now))
             }
             // mpv repeats the current pause state on observe, so only edges report.
             mpv::Event::Pause(paused) if paused != self.paused => {
@@ -77,7 +77,8 @@ impl Reporter {
             mpv::Event::Pause(_)
             | mpv::Event::PlaylistPos(_)
             | mpv::Event::Aid(_)
-            | mpv::Event::Sid(_) => None,
+            | mpv::Event::Sid(_)
+            | mpv::Event::Loaded => None,
             mpv::Event::Seek => {
                 let state = if self.paused {
                     State::Paused
@@ -97,8 +98,14 @@ impl Reporter {
         }
     }
 
+    /// The first report about a file says it started, whatever prompted it. That is not
+    /// always a position: mpv seeks by itself as a file opens, before it has played any of
+    /// it, and that seek is reported too.
     fn post(&mut self, state: State, now: Instant) -> Report {
-        self.last_post = Some(now);
+        let state = match (self.last_post.replace(now), state) {
+            (None, State::Playing) => State::Started,
+            (_, state) => state,
+        };
         Report {
             state,
             time_ms: self.position_ms,
@@ -120,6 +127,18 @@ mod tests {
     use super::*;
 
     use crate::playback::fixtures::*;
+
+    #[test]
+    fn the_seek_a_file_opens_with_is_what_says_it_started() {
+        let now = Instant::now();
+        let mut reporter = Reporter::new(0, 0);
+
+        let first = reporter.on_event(mpv::Event::Seek, now);
+        let then = reporter.on_event(mpv::Event::TimePos(0.04), now);
+
+        assert_eq!(first.map(|r| r.state), Some(State::Started));
+        assert_eq!(then, None, "not due yet");
+    }
 
     #[test]
     fn the_first_position_reports_immediately_so_plex_knows_playback_started() {
