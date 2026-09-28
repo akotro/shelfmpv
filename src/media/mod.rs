@@ -213,6 +213,14 @@ pub struct Change {
     pub subtitle_stream_id: Option<String>,
 }
 
+/// Which slice of a long list to ask for. How it travels is the backend's business -
+/// Plex takes it in headers, Jellyfin in the query.
+#[derive(Debug, Clone, Copy)]
+pub struct Page {
+    pub start: i64,
+    pub size: i64,
+}
+
 /// A page of items, as a listing screen wants it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PageItems {

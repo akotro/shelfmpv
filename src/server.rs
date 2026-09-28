@@ -9,22 +9,30 @@
 //! Nothing here knows anything about any server. Each arm is the backend's own, and what
 //! crosses this file in either direction is `media`'s vocabulary.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use tokio::sync::mpsc;
 
 use crate::event::{Msg, Refine};
+use crate::jellyfin;
 use crate::media::progress::{Playing, Report};
+use crate::media::Page;
 use crate::media::{
     Art, Change, Choice, Facet, Follow, Letter, Listing, PageItems, Playable, Queued, Section,
     Session, Shelf, Sort,
 };
-use crate::plex;
-use crate::plex::{Page, Wanted};
+use crate::plex::{self, Wanted};
 
 /// A reachable server, bound to whatever it takes to be let in.
 #[derive(Debug, Clone)]
 pub enum Server {
     Plex(plex::Server),
+    Jellyfin(jellyfin::Server),
+}
+
+impl From<jellyfin::Server> for Server {
+    fn from(server: jellyfin::Server) -> Self {
+        Self::Jellyfin(server)
+    }
 }
 
 impl From<plex::Server> for Server {
@@ -38,6 +46,7 @@ impl Server {
     pub fn base(&self) -> &str {
         match self {
             Self::Plex(plex) => &plex.base,
+            Self::Jellyfin(jellyfin) => &jellyfin.base,
         }
     }
 
@@ -46,12 +55,14 @@ impl Server {
     pub async fn sections(&self) -> Result<Vec<Section>> {
         match self {
             Self::Plex(plex) => plex.sections().await,
+            Self::Jellyfin(jellyfin) => jellyfin.sections().await,
         }
     }
 
     pub async fn section_items(&self, section: &str, page: Page) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.section_items(section, page).await,
+            Self::Jellyfin(jellyfin) => jellyfin.section_items(section, page).await,
         }
     }
 
@@ -59,6 +70,7 @@ impl Server {
     pub async fn section_hubs(&self, section: &str) -> Result<Vec<Shelf>> {
         match self {
             Self::Plex(plex) => plex.section_hubs(section).await,
+            Self::Jellyfin(jellyfin) => jellyfin.section_hubs(section).await,
         }
     }
 
@@ -66,18 +78,21 @@ impl Server {
     pub async fn listing(&self, listing: &Listing, page: Option<Page>) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.listing(listing, page).await,
+            Self::Jellyfin(jellyfin) => jellyfin.listing(listing, page).await,
         }
     }
 
     pub fn playlists_listing(&self) -> Listing {
         match self {
             Self::Plex(plex) => plex.playlists_listing(),
+            Self::Jellyfin(jellyfin) => jellyfin.playlists_listing(),
         }
     }
 
     pub fn sessions_listing(&self) -> Listing {
         match self {
             Self::Plex(plex) => plex.sessions_listing(),
+            Self::Jellyfin(jellyfin) => jellyfin.sessions_listing(),
         }
     }
 
@@ -85,24 +100,28 @@ impl Server {
     pub async fn at(&self, path: &str) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.at(path).await,
+            Self::Jellyfin(jellyfin) => jellyfin.at(path).await,
         }
     }
 
     pub async fn metadata(&self, id: &str) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.metadata(id).await,
+            Self::Jellyfin(jellyfin) => jellyfin.metadata(id).await,
         }
     }
 
     pub async fn metadata_many(&self, ids: &[&str]) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.metadata_many(ids).await,
+            Self::Jellyfin(jellyfin) => jellyfin.metadata_many(ids).await,
         }
     }
 
     pub async fn children(&self, id: &str) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.children(id).await,
+            Self::Jellyfin(jellyfin) => jellyfin.children(id).await,
         }
     }
 
@@ -110,30 +129,35 @@ impl Server {
     pub async fn children_described(&self, id: &str) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.children_described(id).await,
+            Self::Jellyfin(jellyfin) => jellyfin.children_described(id).await,
         }
     }
 
     pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.playlist(id, page).await,
+            Self::Jellyfin(jellyfin) => jellyfin.playlist(id, page).await,
         }
     }
 
     pub async fn sessions(&self) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.sessions().await,
+            Self::Jellyfin(jellyfin) => jellyfin.sessions().await,
         }
     }
 
     pub async fn continue_watching(&self) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.continue_watching().await,
+            Self::Jellyfin(jellyfin) => jellyfin.continue_watching().await,
         }
     }
 
     pub async fn recently_added(&self, page: Page) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.recently_added(page).await,
+            Self::Jellyfin(jellyfin) => jellyfin.recently_added(page).await,
         }
     }
 
@@ -141,12 +165,14 @@ impl Server {
     pub async fn promoted(&self, count: i64) -> Result<Vec<Shelf>> {
         match self {
             Self::Plex(plex) => plex.promoted(count).await,
+            Self::Jellyfin(jellyfin) => jellyfin.promoted(count).await,
         }
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Shelf>> {
         match self {
             Self::Plex(plex) => plex.search(query).await,
+            Self::Jellyfin(jellyfin) => jellyfin.search(query).await,
         }
     }
 
@@ -154,6 +180,7 @@ impl Server {
     pub async fn raw(&self, path: &str) -> Result<serde_json::Value> {
         match self {
             Self::Plex(plex) => plex.raw(path).await,
+            Self::Jellyfin(jellyfin) => jellyfin.raw(path).await,
         }
     }
 
@@ -161,12 +188,14 @@ impl Server {
     pub fn file_url(&self, path: &str) -> String {
         match self {
             Self::Plex(plex) => plex.part_url(path),
+            Self::Jellyfin(jellyfin) => jellyfin.file_url(path),
         }
     }
 
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
         match self {
             Self::Plex(plex) => plex.photo(art, width, height).await,
+            Self::Jellyfin(jellyfin) => jellyfin.photo(art, width, height).await,
         }
     }
 
@@ -175,30 +204,45 @@ impl Server {
     pub async fn sorts(&self, section: &str) -> Result<Vec<Sort>> {
         match self {
             Self::Plex(plex) => plex.sorts(section).await,
+            Self::Jellyfin(_) => {
+                bail!("sorting and filtering a Jellyfin library is not supported yet")
+            }
         }
     }
 
     pub async fn filters(&self, section: &str) -> Result<Vec<Facet>> {
         match self {
             Self::Plex(plex) => plex.filters(section).await,
+            Self::Jellyfin(_) => {
+                bail!("sorting and filtering a Jellyfin library is not supported yet")
+            }
         }
     }
 
     pub async fn letters(&self, section: &str) -> Result<Vec<Letter>> {
         match self {
             Self::Plex(plex) => plex.letters(section).await,
+            Self::Jellyfin(_) => {
+                bail!("sorting and filtering a Jellyfin library is not supported yet")
+            }
         }
     }
 
     pub async fn values(&self, values: &Listing) -> Result<Vec<Choice>> {
         match self {
             Self::Plex(plex) => plex.values(values).await,
+            Self::Jellyfin(_) => {
+                bail!("sorting and filtering a Jellyfin library is not supported yet")
+            }
         }
     }
 
     pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.refined(refine, page).await,
+            Self::Jellyfin(_) => {
+                bail!("sorting and filtering a Jellyfin library is not supported yet")
+            }
         }
     }
 
@@ -208,6 +252,7 @@ impl Server {
     pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
         match self {
             Self::Plex(plex) => plex.queue(follow, id).await,
+            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
         }
     }
 
@@ -215,6 +260,7 @@ impl Server {
     pub async fn resolve(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         match self {
             Self::Plex(plex) => plex.resolve(wanted).await,
+            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
         }
     }
 
@@ -222,12 +268,14 @@ impl Server {
     pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         match self {
             Self::Plex(plex) => plex.follower(wanted).await,
+            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
         }
     }
 
     pub async fn stop(&self, session: &Session) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.stop(session).await,
+            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
         }
     }
 
@@ -235,6 +283,7 @@ impl Server {
     pub async fn select_streams(&self, change: &Change) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.select_streams(change).await,
+            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
         }
     }
 
@@ -242,6 +291,10 @@ impl Server {
     pub async fn listen(self, tx: mpsc::Sender<Msg>) {
         match self {
             Self::Plex(plex) => plex::events::listen(plex, tx).await,
+            // Jellyfin's news arrives over a websocket, which is not listened to yet. Until
+            // it is, the screen changes when the viewer does something, as it would on a
+            // Plex server that sent no news.
+            Self::Jellyfin(_) => drop(tx),
         }
     }
 
@@ -250,12 +303,14 @@ impl Server {
     pub async fn report(&self, item: &Playing, report: Report) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.report(item, report).await,
+            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
         }
     }
 
     pub async fn mark(&self, id: &str, watched: bool) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.mark(id, watched).await,
+            Self::Jellyfin(jellyfin) => jellyfin.mark(id, watched).await,
         }
     }
 }

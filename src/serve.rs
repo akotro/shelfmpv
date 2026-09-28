@@ -4,7 +4,7 @@
 //! The state machine is the same one the TUI drives, so a remote command does exactly
 //! what it would do with a terminal attached; it simply has nobody watching.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
 
@@ -24,10 +24,10 @@ pub async fn run(
     let (tx, mut rx) = mpsc::channel(64);
 
     // Being cast to is Plex's companion protocol, spoken with Plex's own client headers.
-    // A second kind of server stops compiling here, which is the reminder that it needs
-    // a cast target of its own.
+    // Jellyfin's casting is another protocol entirely, and not spoken yet.
     let http = match &server {
         Server::Plex(plex) => plex.http().clone(),
+        Server::Jellyfin(_) => bail!("being cast to from Jellyfin is not supported yet"),
     };
     let mut app = App::new(server, tx.clone());
     app.hidden_shelves = settings.hide_shelves;

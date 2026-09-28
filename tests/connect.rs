@@ -90,6 +90,7 @@ async fn a_remembered_address_is_used_without_asking_plex_tv() {
     match reached {
         Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
         Reached::Discovery { .. } => panic!("should not have gone to plex.tv"),
+        Reached::Given(_) => panic!("a Plex server is never simply given"),
     }
 
     let asked = plex_tv.received_requests().await.expect("recorded");
@@ -132,6 +133,7 @@ async fn a_stale_remembered_address_falls_back_to_plex_tv() {
             );
         }
         Reached::Cache(_) => panic!("the dead address should not have been accepted"),
+        Reached::Given(_) => panic!("a Plex server is never simply given"),
     }
 }
 
@@ -149,6 +151,7 @@ async fn with_nothing_remembered_the_address_comes_from_plex_tv() {
     match reached {
         Reached::Discovery { server: found, .. } => assert_eq!(found.base(), server.uri()),
         Reached::Cache(_) => panic!("nothing was remembered, so there was nothing to reuse"),
+        Reached::Given(_) => panic!("a Plex server is never simply given"),
     }
 }
 
@@ -266,6 +269,7 @@ async fn a_config_from_before_jellyfin_still_reaches_its_server() {
     match reach(&http(&plex_tv), &cfg).await.expect("reaches") {
         Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
         Reached::Discovery { .. } => panic!("the remembered address was lost in the move"),
+        Reached::Given(_) => panic!("a Plex server is never simply given"),
     }
     let asked = plex_tv.received_requests().await.expect("recorded");
     assert!(

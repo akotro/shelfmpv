@@ -1,9 +1,10 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 
 use plexmpv::cast;
-use plexmpv::config::Config;
+use plexmpv::config::{Chosen, Config, JellyfinServer};
 use plexmpv::connect;
+use plexmpv::jellyfin;
 use plexmpv::logging;
 use plexmpv::media::{Item, PageItems, Section, Track};
 use plexmpv::plex::{self, auth, Http, Page};
@@ -158,12 +159,42 @@ impl From<CastArgs> for cast::Options {
 }
 
 #[derive(Subcommand)]
-enum Command {
+enum LoginTo {
     /// Sign in to plex.tv via the PIN flow.
-    Login,
-    /// Discard the stored token and server selection.
+    Plex,
+    /// Sign in to a Jellyfin server: with QuickConnect where the server allows it, else
+    /// with a name and password.
+    Jellyfin {
+        /// Where the server is, as you would type it into a browser. Looked for on the
+        /// local network if left out.
+        url: Option<String>,
+        /// Sign in as this user with a password rather than QuickConnect. The password
+        /// is asked for unless given.
+        #[arg(long)]
+        user: Option<String>,
+        /// The password for `--user`. Visible to anyone who can list processes, so best
+        /// left out and typed when asked.
+        #[arg(long, requires = "user")]
+        password: Option<String>,
+        /// Sign in with an API key made in the server's dashboard. Needs `--user` to say
+        /// whose library to show, since a key belongs to nobody.
+        #[arg(long, requires = "user", conflicts_with = "password")]
+        api_key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Sign in: to plex.tv, to a Jellyfin server, or - with neither named - again to
+    /// whichever is in use.
+    Login {
+        #[command(subcommand)]
+        to: Option<LoginTo>,
+    },
+    /// Forget the sign-in for the server in use: the plex.tv account, or the one Jellyfin
+    /// server.
     Logout,
-    /// List servers reachable by this account.
+    /// List every server known: the plex.tv account's, and the Jellyfin ones signed in to.
     Servers,
     /// Choose which server to use, by name or machine identifier.
     UseServer { server: String },
@@ -243,7 +274,19 @@ async fn main() -> Result<()> {
     };
 
     match cli.command {
-        Some(Command::Login) => login().await,
+        Some(Command::Login { to: None }) => login_again().await,
+        Some(Command::Login {
+            to: Some(LoginTo::Plex),
+        }) => login().await,
+        Some(Command::Login {
+            to:
+                Some(LoginTo::Jellyfin {
+                    url,
+                    user,
+                    password,
+                    api_key,
+                }),
+        }) => login_jellyfin(url, user, password, api_key).await,
         Some(Command::Logout) => logout(),
         Some(Command::Config) => show_config(cli.settings, cli.cast),
         Some(Command::Servers) => servers().await,
@@ -317,6 +360,9 @@ async fn main() -> Result<()> {
         }
         Some(Command::Serve) => {
             let server = connect().await?;
+            if let Server::Jellyfin(_) = server {
+                bail!("being cast to from Jellyfin is not supported yet, so there is nothing for `serve` to do");
+            }
             let castable = castable(&server, cli.cast.into())?
                 .context("casting is turned off, so there is nothing for `serve` to do")?;
             serve::run(server, castable, settings).await
@@ -382,23 +428,205 @@ async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
+/// Sign in again to whichever server is in use, which is Plex unless a Jellyfin one is.
+async fn login_again() -> Result<()> {
+    let cfg = Config::load()?;
+    match cfg.chosen_jellyfin() {
+        Some(known) => login_jellyfin(Some(known.base.clone()), None, None, None).await,
+        None => login().await,
+    }
+}
+
+async fn login_jellyfin(
+    url: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    api_key: Option<String>,
+) -> Result<()> {
+    let mut cfg = Config::load()?;
+    let http = jellyfin::Http::new(&cfg.client_id)?;
+
+    let base = match url {
+        Some(url) => jellyfin::base(&url),
+        None => {
+            println!("Looking for Jellyfin servers on the local network...");
+            match jellyfin::lan::discover().await?.as_slice() {
+                [] => bail!(
+                    "no Jellyfin server answered on the local network - \
+                     give its address: `plexmpv login jellyfin <url>`"
+                ),
+                [only] => {
+                    println!("Found '{}' at {}.", only.name, only.address);
+                    jellyfin::base(&only.address)
+                }
+                many => {
+                    println!("\nSeveral answered - sign in to one by its address:");
+                    for server in many {
+                        println!(
+                            "  plexmpv login jellyfin {}   # {}",
+                            server.address, server.name
+                        );
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let info = http.info(&base).await?;
+    let name = info.server_name.clone().unwrap_or_else(|| base.clone());
+
+    // Only when nothing was asked of us: asking with a name or a key means signing in
+    // with them, whatever is already stored.
+    let asked = user.is_some() || api_key.is_some();
+    if let Some(known) = cfg
+        .jellyfin
+        .iter()
+        .find(|known| known.id == info.id)
+        .cloned()
+    {
+        if !asked && jellyfin::auth::validate(&http, &base, &known.token).await? {
+            println!("Already signed in to '{name}'.");
+            cfg.choose_jellyfin(jellyfin_server(
+                &info,
+                &name,
+                &base,
+                known.user_id,
+                known.token,
+            ));
+            cfg.save()?;
+            return Ok(());
+        }
+    }
+
+    let account = match (user, password, api_key) {
+        (Some(user), _, Some(key)) => jellyfin::auth::by_key(&http, &base, &key, &user).await?,
+        (Some(user), password, None) => {
+            let password = match password {
+                Some(password) => password,
+                None => prompt("Password", true)?,
+            };
+            jellyfin::auth::by_name(&http, &base, &user, &password).await?
+        }
+        (None, _, _) if jellyfin::auth::quick_connect_enabled(&http, &base).await? => {
+            let pending = jellyfin::auth::initiate(&http, &base).await?;
+            println!(
+                "In a Jellyfin app already signed in to '{name}', open QuickConnect \
+                 and enter:\n\n  {}\n",
+                pending.code
+            );
+            println!("Waiting for approval...");
+            jellyfin::auth::wait(&http, &base, &pending).await?
+        }
+        (None, _, _) => {
+            println!("'{name}' has QuickConnect turned off, so it takes a name and password.");
+            let user = prompt("User", false)?;
+            let password = prompt("Password", true)?;
+            jellyfin::auth::by_name(&http, &base, &user, &password).await?
+        }
+    };
+
+    let who = account.user_name.clone().unwrap_or_else(|| "you".into());
+    cfg.choose_jellyfin(jellyfin_server(
+        &info,
+        &name,
+        &base,
+        account.user_id,
+        account.token,
+    ));
+    cfg.save()?;
+    println!(
+        "Signed in to '{name}' as {who}. Stored at {}",
+        Config::path()?.display()
+    );
+    Ok(())
+}
+
+fn jellyfin_server(
+    info: &jellyfin::PublicInfo,
+    name: &str,
+    base: &str,
+    user_id: String,
+    token: String,
+) -> JellyfinServer {
+    JellyfinServer {
+        id: info.id.clone(),
+        name: name.to_string(),
+        base: base.to_string(),
+        user_id,
+        token,
+    }
+}
+
+/// Ask for one line on the terminal. A hidden answer is read with echo off, so a password
+/// does not sit on screen; where there is no terminal to turn it off on, it is read anyway.
+fn prompt(label: &str, hidden: bool) -> Result<String> {
+    use std::io::Write;
+
+    let stty = |arg: &str| {
+        std::process::Command::new("stty")
+            .arg(arg)
+            .stdin(std::process::Stdio::inherit())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    print!("{label}: ");
+    std::io::stdout().flush()?;
+    let silenced = hidden && stty("-echo");
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    if silenced {
+        stty("echo");
+        println!();
+    }
+    read.context("reading from the terminal")?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 fn logout() -> Result<()> {
     let mut cfg = Config::load()?;
-    cfg.sign_out_of_plex();
-    cfg.save()?;
-    println!("Signed out. Client identifier kept so progress stays attributed.");
+    match cfg.chosen_jellyfin().cloned() {
+        Some(known) => {
+            cfg.sign_out_of_jellyfin(&known.id);
+            cfg.save()?;
+            println!("Signed out of '{}'.", known.name);
+        }
+        None => {
+            cfg.sign_out_of_plex();
+            cfg.save()?;
+            println!("Signed out. Client identifier kept so progress stays attributed.");
+        }
+    }
     Ok(())
 }
 
 async fn servers() -> Result<()> {
     let cfg = Config::load()?;
+
+    // Known without asking anybody, so listed first and even when plex.tv is not signed
+    // in to.
+    for known in &cfg.jellyfin {
+        let selected = cfg.server == Some(Chosen::Jellyfin(known.id.clone()));
+        println!(
+            "{} {} (jellyfin, {})",
+            if selected { "*" } else { " " },
+            known.name,
+            known.id
+        );
+        println!("      {}", known.base);
+    }
+    if cfg.plex.token.is_none() && !cfg.jellyfin.is_empty() {
+        return Ok(());
+    }
+
     let http = Http::new(&cfg.client_id)?;
     let resources = http.resources(cfg.plex.token()?).await?;
+    let plex_in_use = !matches!(cfg.server, Some(Chosen::Jellyfin(_)));
 
     for resource in &resources {
-        let selected = cfg.plex.server_id.as_deref() == Some(resource.client_identifier.as_str());
+        let selected = plex_in_use
+            && cfg.plex.server_id.as_deref() == Some(resource.client_identifier.as_str());
         println!(
-            "{} {} ({}, {})",
+            "{} {} (plex, {}, {})",
             if selected { "*" } else { " " },
             resource.name,
             if resource.owned { "owned" } else { "shared" },
@@ -418,6 +646,21 @@ async fn servers() -> Result<()> {
 
 async fn use_server(needle: &str) -> Result<()> {
     let mut cfg = Config::load()?;
+    let jellyfin = cfg
+        .jellyfin
+        .iter()
+        .find(|known| known.name.eq_ignore_ascii_case(needle) || known.id == needle)
+        .cloned();
+    if let Some(known) = jellyfin {
+        println!("Using server '{}'.", known.name);
+        cfg.choose_jellyfin(known);
+        cfg.save()?;
+        return Ok(());
+    }
+    if cfg.plex.token.is_none() {
+        bail!("no server matching '{needle}'");
+    }
+
     let http = Http::new(&cfg.client_id)?;
     let resources = http.resources(cfg.plex.token()?).await?;
 
@@ -506,10 +749,13 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
     }
     // The server is the other thing anyone opens this to check. The tokens that sit beside
     // it in the same file are deliberately never printed.
-    match configured
+    let in_use = configured
         .as_ref()
-        .and_then(|cfg| cfg.plex.server_uri.as_deref())
-    {
+        .and_then(|cfg| match cfg.chosen_jellyfin() {
+            Some(known) => Some(known.base.as_str()),
+            None => cfg.plex.server_uri.as_deref(),
+        });
+    match in_use {
         Some(uri) => println!("server       {uri}"),
         None => println!("server       none chosen yet"),
     }
@@ -549,7 +795,8 @@ fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::Setup>
         .overridden_by(asked)
         .settle();
 
-    if !settings.enabled {
+    // Casting is Plex's companion protocol, which a Jellyfin server does not speak.
+    if !settings.enabled || !matches!(server, Server::Plex(_)) {
         return Ok(None);
     }
     // Without knowing which server the media came from, a controller cannot make sense
@@ -575,6 +822,7 @@ async fn connect() -> Result<Server> {
             refresh_in_background(http, cfg);
             Ok(server)
         }
+        connect::Reached::Given(server) => Ok(server),
         connect::Reached::Discovery { server, token } => {
             cfg.plex.cache_connection(server.base(), &token);
             cfg.save()?;

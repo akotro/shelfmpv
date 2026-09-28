@@ -278,10 +278,13 @@ impl App {
             let cfg = Config::load()?;
             let http = Http::new(&cfg.client_id)?;
             let resources = http.resources(cfg.plex.token()?).await?;
-            Ok(Load::Servers {
-                resources,
-                current: cfg.plex.server_id,
-            })
+            // A Plex server is only the one in use while Jellyfin is not. Jellyfin's own
+            // servers join this list when switching to them is taught here.
+            let current = match cfg.chosen_jellyfin() {
+                Some(_) => None,
+                None => cfg.plex.server_id,
+            };
+            Ok(Load::Servers { resources, current })
         });
     }
 

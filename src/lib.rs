@@ -4,6 +4,7 @@ pub mod config;
 pub mod connect;
 pub(crate) mod details;
 pub mod event;
+pub mod jellyfin;
 pub mod logging;
 pub mod media;
 pub mod mpv;

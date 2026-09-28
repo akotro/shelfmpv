@@ -118,6 +118,32 @@ impl Config {
         self.server = Some(Chosen::Plex);
     }
 
+    /// Use a Jellyfin server from now on, remembering how it was signed in to. Signing in
+    /// to one already known replaces what was known about it.
+    pub fn choose_jellyfin(&mut self, server: JellyfinServer) {
+        self.server = Some(Chosen::Jellyfin(server.id.clone()));
+        match self.jellyfin.iter_mut().find(|known| known.id == server.id) {
+            Some(known) => *known = server,
+            None => self.jellyfin.push(server),
+        }
+    }
+
+    /// The Jellyfin server in use, if one is.
+    pub fn chosen_jellyfin(&self) -> Option<&JellyfinServer> {
+        match &self.server {
+            Some(Chosen::Jellyfin(id)) => self.jellyfin.iter().find(|known| &known.id == id),
+            _ => None,
+        }
+    }
+
+    /// Forget one Jellyfin server's sign-in. Nothing is chosen afterwards if it was.
+    pub fn sign_out_of_jellyfin(&mut self, id: &str) {
+        self.jellyfin.retain(|known| known.id != id);
+        if self.server == Some(Chosen::Jellyfin(id.to_string())) {
+            self.server = None;
+        }
+    }
+
     /// Forget the plex.tv account. The client id stays, so progress already recorded
     /// against this installation is still ours after signing back in.
     pub fn sign_out_of_plex(&mut self) {

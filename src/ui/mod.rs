@@ -31,10 +31,11 @@ pub async fn run(
     spawn_ticks(tx.clone());
 
     // Being cast to is Plex's companion protocol, spoken with Plex's own client headers.
-    // A second kind of server stops compiling here, which is the reminder that it needs
-    // a cast target of its own.
+    // Jellyfin's casting is another protocol entirely, and not spoken yet, so a Jellyfin
+    // server browses with nothing to cast to.
     let http = match &server {
-        Server::Plex(plex) => plex.http().clone(),
+        Server::Plex(plex) => Some(plex.http().clone()),
+        Server::Jellyfin(_) => None,
     };
     let mut app = App::new(server, tx.clone());
     app.hidden_shelves = settings.hide_shelves;
@@ -52,9 +53,9 @@ pub async fn run(
 
     // Started before the first draw so a controller that is already looking for us
     // finds us, but a failure here only costs casting, never the UI.
-    let cast = match castable {
+    let cast = match castable.zip(http) {
         None => None,
-        Some(setup) => match cast::start(setup, http, tx).await {
+        Some((setup, http)) => match cast::start(setup, http, tx).await {
             Ok((cast, address)) => {
                 tracing::info!("listening for cast commands on {address}");
                 app.cast = Some(cast.shared.clone());

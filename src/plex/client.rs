@@ -469,12 +469,8 @@ pub struct Server {
     machine_id: Option<String>,
 }
 
-/// Slice of a paginated container, sent via `X-Plex-Container-*` request headers.
-#[derive(Debug, Clone, Copy)]
-pub struct Page {
-    pub start: i64,
-    pub size: i64,
-}
+/// Sent via `X-Plex-Container-*` request headers.
+pub use crate::media::Page;
 
 impl Server {
     pub fn new(http: Http, base: String, token: String, machine_id: Option<String>) -> Self {
