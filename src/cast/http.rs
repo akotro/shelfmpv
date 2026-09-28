@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use super::xml::Element;
 use super::{Nav, Remote, Shared, POLL_WAIT};
 use crate::event::Msg;
-use crate::playback::Command;
+use crate::playback::{Command, Pick};
 
 /// How far `stepForward` and `stepBack` move. Plex does not say, and the controllers
 /// that send it label it as a jump rather than a nudge.
@@ -294,8 +294,12 @@ async fn set_streams(
     Query(params): Query<Params>,
 ) -> Response {
     note(&ctx, &headers, &params);
-    let audio = number(&params, "audioStreamID");
-    let subtitle = number(&params, "subtitleStreamID");
+    let audio = params.get("audioStreamID").cloned();
+    // Plex's way of saying none: there is no stream 0.
+    let subtitle = params.get("subtitleStreamID").map(|id| match id.as_str() {
+        "0" => Pick::Off,
+        _ => Pick::Stream(id.clone()),
+    });
     if audio.is_none() && subtitle.is_none() {
         return ack();
     }
@@ -539,7 +543,7 @@ mod tests {
         assert_eq!(
             harness.asked(),
             Remote::Player(Command::SetStreams {
-                audio: Some(52722),
+                audio: Some("52722".into()),
                 subtitle: None,
             })
         );
@@ -551,7 +555,7 @@ mod tests {
             harness.asked(),
             Remote::Player(Command::SetStreams {
                 audio: None,
-                subtitle: Some(0),
+                subtitle: Some(Pick::Off),
             })
         );
     }

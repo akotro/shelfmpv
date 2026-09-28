@@ -84,6 +84,19 @@ impl Tracks {
         self.ids.audio.get(position).map(String::as_str)
     }
 
+    /// Where the server's stream sits among the file's tracks of its kind, in mpv's
+    /// numbering.
+    pub fn number(&self, kind: Track, id: &str) -> Option<i64> {
+        let ids = match kind {
+            Track::Audio => &self.ids.audio,
+            Track::Subtitle => &self.ids.subtitle,
+            _ => return None,
+        };
+        ids.iter()
+            .position(|known| known == id)
+            .map(|i| i as i64 + 1)
+    }
+
     pub fn sub_file(&self) -> Option<&str> {
         match &self.subtitle {
             Subtitle::External(url) => Some(url),

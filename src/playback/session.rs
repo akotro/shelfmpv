@@ -8,10 +8,12 @@ use tokio::task::JoinHandle;
 
 use crate::event::{Epoch, Msg, Playback};
 use crate::media::progress::{Playing, Report};
+use crate::media::{Method, Track};
 use crate::mpv::{self, Ipc, Mpv};
 
 use super::{
-    spawn_writes, Action, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought, Write,
+    spawn_writes, Action, Entry, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought,
+    Write,
 };
 use crate::quality::Quality;
 use crate::server::Server;
@@ -35,10 +37,18 @@ pub enum Command {
     Next,
     Previous,
     Volume(i64),
+    /// Tracks by the server's own ids for them, which is all a controller knows them by.
     SetStreams {
-        audio: Option<i64>,
-        subtitle: Option<i64>,
+        audio: Option<String>,
+        subtitle: Option<Pick>,
     },
+}
+
+/// A subtitle a controller has asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    Off,
+    Stream(String),
 }
 
 /// A running playback. Held by the app so it can be shut down cleanly.
@@ -123,23 +133,53 @@ pub fn play(
 
 /// Carry out one remote command. A failed write means mpv has gone, which the loop is
 /// about to notice by itself, so it is logged rather than propagated.
-async fn obey(ipc: &mut Ipc, command: Command, paused: bool) {
-    let result = match command {
+async fn obey(ipc: &mut Ipc, command: Command, paused: bool, current: &Entry) {
+    let result = match &command {
         Command::Play => ipc.set_pause(false).await,
         Command::Pause => ipc.set_pause(true).await,
         Command::TogglePause => ipc.set_pause(!paused).await,
-        Command::SeekTo(ms) => ipc.seek_to(ms as f64 / 1000.0).await,
-        Command::SeekBy(ms) => ipc.seek_by(ms as f64 / 1000.0).await,
+        Command::SeekTo(ms) => ipc.seek_to(*ms as f64 / 1000.0).await,
+        Command::SeekBy(ms) => ipc.seek_by(*ms as f64 / 1000.0).await,
         Command::Next => ipc.playlist_next().await,
         Command::Previous => ipc.playlist_prev().await,
-        Command::Volume(percent) => ipc.set_volume(percent).await,
+        Command::Volume(percent) => ipc.set_volume(*percent).await,
         Command::SetStreams { audio, subtitle } => {
+            // mpv numbers the tracks of each kind in the file from one, and knows nothing
+            // of the server's ids. A conversion has only the tracks the server put in it,
+            // numbered afresh, so the file's order says nothing about them.
+            let tracks = current.tracks.as_ref().filter(|_| {
+                current
+                    .playable
+                    .as_ref()
+                    .is_none_or(|playable| playable.method == Method::Direct)
+            });
+            let Some(tracks) = tracks else {
+                tracing::info!("cannot change tracks: the stream is not the file as it stands");
+                return;
+            };
             let mut result = Ok(());
-            if let Some(audio) = audio {
-                result = ipc.set_audio(audio).await;
+            if let Some(id) = audio {
+                result = match tracks.number(Track::Audio, id) {
+                    Some(n) => ipc.set_audio(n).await,
+                    None => {
+                        tracing::info!("no audio track {id} in this file");
+                        Ok(())
+                    }
+                };
             }
             if let (Ok(()), Some(subtitle)) = (&result, subtitle) {
-                result = ipc.set_subtitle(subtitle).await;
+                result = match subtitle {
+                    Pick::Off => ipc.set_subtitle(0).await,
+                    // A sidecar is numbered after the file's own tracks and only the one
+                    // chosen at the start is loaded, so only the file's own can be named.
+                    Pick::Stream(id) => match tracks.number(Track::Subtitle, id) {
+                        Some(n) => ipc.set_subtitle(n).await,
+                        None => {
+                            tracing::info!("no subtitle track {id} in this file");
+                            Ok(())
+                        }
+                    },
+                };
             }
             result
         }
@@ -195,7 +235,7 @@ async fn session(
             _ = mpv.wait() => break,
             _ = &mut stop => break,
             Some(command) = commands.recv() => {
-                obey(&mut ipc, command, reporter.paused()).await;
+                obey(&mut ipc, command, reporter.paused(), playlist.current()).await;
                 continue;
             }
         };
@@ -327,9 +367,77 @@ async fn end_conversions(server: &Server, playlist: &Playlist) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playback::fixtures;
+    use crate::playback::{fixtures, Subtitle};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// What a remote's track choice becomes on mpv's socket.
+    async fn obeyed(command: Command, current: &Entry) -> Vec<String> {
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        obey(&mut ipc, command, false, current).await;
+        drop(ipc);
+        let mut sent = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(theirs), &mut sent)
+            .await
+            .expect("readable");
+        sent.lines().map(str::to_string).collect()
+    }
+
+    /// A controller names tracks by the server's ids, and mpv by where they sit among
+    /// the file's tracks of their kind.
+    #[tokio::test]
+    async fn a_remotes_track_choice_is_made_in_mpvs_numbering() {
+        let current = fixtures::playing(Some(fixtures::tracks(Some(1), Subtitle::Off)));
+        let sent = obeyed(
+            Command::SetStreams {
+                audio: Some("102".into()),
+                subtitle: Some(Pick::Stream("201".into())),
+            },
+            &current,
+        )
+        .await;
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[0].contains(r#""aid",2"#), "{sent:?}");
+        assert!(sent[1].contains(r#""sid",1"#), "{sent:?}");
+
+        let sent = obeyed(
+            Command::SetStreams {
+                audio: None,
+                subtitle: Some(Pick::Off),
+            },
+            &current,
+        )
+        .await;
+        assert!(sent[0].contains(r#""sid",0"#), "{sent:?}");
+
+        // Not a track in this file: better nothing than whichever track has that number.
+        let sent = obeyed(
+            Command::SetStreams {
+                audio: Some("52722".into()),
+                subtitle: None,
+            },
+            &current,
+        )
+        .await;
+        assert_eq!(sent, Vec::<String>::new());
+    }
+
+    /// A conversion carries only the tracks the server put in it, numbered afresh.
+    #[tokio::test]
+    async fn a_remotes_track_choice_is_not_guessed_at_in_a_conversion() {
+        let mut current = fixtures::playing(Some(fixtures::tracks(Some(1), Subtitle::Off)));
+        current.playable = Some(fixtures::conversion("abc"));
+        let sent = obeyed(
+            Command::SetStreams {
+                audio: Some("102".into()),
+                subtitle: None,
+            },
+            &current,
+        )
+        .await;
+        assert_eq!(sent, Vec::<String>::new());
+    }
 
     /// A conversion left running holds an encoder open on the server until it times out
     /// on its own, and mpv may have opened several: it is handed the whole queue at once.
