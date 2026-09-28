@@ -17,7 +17,7 @@ mod writes;
 #[cfg(test)]
 mod fixtures;
 
-pub use entry::{Follow, Kind, Request};
+pub use entry::{Kind, Request};
 pub use markers::Skip;
 pub use session::How;
 pub use session::{play, Command, Handle};
@@ -26,7 +26,7 @@ pub use tracks::{StreamIds, Subtitle, Tracks};
 pub(crate) use entry::Entry;
 pub(crate) use markers::{Action, Skipper, Sought};
 pub(crate) use report::Reporter;
-pub(crate) use selection::{Change, Selection};
+pub(crate) use selection::Selection;
 
 use playlist::Playlist;
 use writes::{spawn_writes, Write};

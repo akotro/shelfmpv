@@ -17,7 +17,7 @@ pub struct Playing {
     pub duration_ms: i64,
     pub paused: bool,
     /// Where this sits in the server's play queue, for controllers that show one.
-    pub queued: Option<Queued>,
+    pub queued: Option<Slot>,
 }
 
 impl App {
@@ -146,7 +146,7 @@ impl App {
         self.writes.spawn(async move {
             // Refresh only once the server has it, or the refetch would hand back the
             // very rows we just corrected.
-            let msg = match timeline::scrobble(&server, &id, watched).await {
+            let msg = match server.mark(&id, watched).await {
                 Ok(()) => Msg::Refresh,
                 Err(e) => Msg::Playback(Playback::Failed {
                     error: format!("{title}: {e:#}"),
@@ -234,9 +234,9 @@ impl App {
         // out of a mix queues the mix rather than its album.
         let request = match &screen.source {
             Source::Playlist(id) => {
-                playback::Request::from_playlist(&self.server, item, self.how.quality, id.clone())
+                playback::Request::from_playlist(&self.server, item, id.clone())
             }
-            _ => playback::Request::new(&self.server, item, self.how.quality),
+            _ => playback::Request::new(&self.server, item),
         };
         match request {
             Err(reason) => self.status = Some(reason),

@@ -3,14 +3,14 @@
 use anyhow::Result;
 
 use crate::event::Playback;
-use crate::media::Item;
+use crate::media::progress::Playing;
+use crate::media::{Follow, Item, Playable, Queue};
 
 use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
-use crate::plex::timeline::{Playing, Queued};
-use crate::plex::{Queue, Server, Wanted};
+use crate::plex::timeline::Slot;
+use crate::plex::{Server, Wanted};
 use crate::quality::Quality;
-use uuid::Uuid;
 
 /// What is being played. Music is not video with a different icon: an album is meant to
 /// be heard end to end, so it is handed to mpv whole and decoded across track boundaries.
@@ -40,7 +40,9 @@ impl Kind {
 /// One file in mpv's playlist, with everything needed to play it and to report it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    pub url: String,
+    /// Where the file is, as the server names it. Not a url: what to fetch is the
+    /// server's to settle, and it settles it per entry at the moment mpv is handed one.
+    pub file: String,
     pub title: String,
     pub item: Playing,
     pub start_ms: i64,
@@ -59,13 +61,15 @@ pub struct Entry {
     /// same item twice, so this and not the rating key is what names a position. A string
     /// because not every server numbers its slots.
     pub queue_item_id: Option<String>,
-    /// The conversion this entry will be fetched as, named by us so that it is ours to
-    /// end. `None` where the file is being played as it is, which is the usual case.
-    pub session: Option<String>,
+    /// How the server settled on sending this, once it has been asked. `None` for an
+    /// entry mpv was never handed - a season is queued in full and quitting part way
+    /// through leaves the rest of it unsettled, which is also what makes it nothing to
+    /// tidy up after.
+    pub playable: Option<Playable>,
 }
 
 impl Entry {
-    pub fn from_metadata(server: &Server, item: &Item, quality: Quality) -> Result<Self, String> {
+    pub fn from_metadata(server: &Server, item: &Item) -> Result<Self, String> {
         let title = item.display_title();
         let rating_key = item
             .id
@@ -81,26 +85,9 @@ impl Entry {
             .and_then(|part| Tracks::from_part(server, part));
         let media_index = item.best_media_index().unwrap_or(0);
         let kind = Kind::of(item);
-        let quality = asked_of(kind, quality);
-        // A conversion is named before it is asked for, so that the name is ours to stop
-        // by. Building the url starts nothing: the server only hears about the session
-        // when mpv fetches it, which is what makes a whole queue of these cheap.
-        let session = quality.converts().then(|| Uuid::new_v4().to_string());
-        let wanted = Wanted {
-            kind: kind.as_plex(),
-            id: &rating_key,
-            media_index,
-            // `best_part` takes the first part of that version, so this is its position.
-            part_index: 0,
-            quality,
-            subtitle: tracks.as_ref().and_then(Tracks::burned).map(str::to_string),
-        };
 
         Ok(Self {
-            url: match &session {
-                None => server.part_url(&part_key),
-                Some(session) => server.transcode_url(&wanted, session),
-            },
+            file: part_key.clone(),
             item: Playing::new(
                 rating_key,
                 item.path.clone().unwrap_or_else(|| part_key.clone()),
@@ -115,7 +102,7 @@ impl Entry {
             part_index: 0,
             segments: Skipper::segments_of(item),
             queue_item_id: item.queue_id.clone(),
-            session,
+            playable: None,
         })
     }
 
@@ -130,6 +117,7 @@ impl Entry {
             media_index: self.media_index,
             part_index: self.part_index,
             quality: asked_of(self.kind, quality),
+            file: &self.file,
             subtitle: self
                 .tracks
                 .as_ref()
@@ -138,17 +126,8 @@ impl Entry {
         }
     }
 
-    /// The profile claim this entry has to be fetched under.
-    ///
-    /// Only a conversion has one. Claiming a profile for a file being played as it is
-    /// would be claiming limits mpv does not have, to a server that was never asked to
-    /// convert anything - and the profiles that can convert all claim plenty.
-    pub fn profile<'a>(&self, converting: &'a str) -> Option<&'a str> {
-        self.session.as_ref().map(|_| converting)
-    }
-
     /// How this entry announces itself to the rest of the program.
-    pub fn started(&self, queued: Option<Queued>) -> Playback {
+    pub fn started(&self, queued: Option<Slot>) -> Playback {
         Playback::Started {
             title: self.title.clone(),
             id: self.item.id.clone(),
@@ -162,18 +141,6 @@ impl Entry {
     pub(super) fn start_secs(&self) -> f64 {
         self.start_ms as f64 / 1000.0
     }
-}
-
-/// What to queue up behind the chosen item. The kind of queue is never known without
-/// knowing which list it is a queue of, so the two travel as one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Follow {
-    /// Whatever the server says follows the item itself: the rest of the show and then
-    /// the next season, or the rest of the album.
-    Item(Queue),
-    /// The rest of the playlist it was picked out of, which is a different list. A track
-    /// in a mix is followed by the mix, not by its album.
-    Playlist { id: String, queue: Queue },
 }
 
 /// What is actually asked for, given what is being played.
@@ -218,36 +185,26 @@ pub struct Request {
 
 impl Request {
     /// Play an item from wherever Plex says it was left.
-    pub fn new(server: &Server, item: &Item, quality: Quality) -> Result<Self, String> {
+    pub fn new(server: &Server, item: &Item) -> Result<Self, String> {
         Ok(Request {
-            entry: Entry::from_metadata(server, item, quality)?,
+            entry: Entry::from_metadata(server, item)?,
             follow: queue_of(item).map(Follow::Item),
         })
     }
 
     /// The same, for an item a controller chose. Its offset wins over Plex's stored
     /// resume point, because it is what the person just picked.
-    pub fn starting_at(
-        server: &Server,
-        item: &Item,
-        quality: Quality,
-        offset_ms: i64,
-    ) -> Result<Self, String> {
-        let mut request = Request::new(server, item, quality)?;
+    pub fn starting_at(server: &Server, item: &Item, offset_ms: i64) -> Result<Self, String> {
+        let mut request = Request::new(server, item)?;
         request.entry.start_ms = offset_ms;
         Ok(request)
     }
 
     /// The same, for an item picked out of a playlist, which is what it will be followed
     /// by rather than its own surroundings.
-    pub fn from_playlist(
-        server: &Server,
-        item: &Item,
-        quality: Quality,
-        id: String,
-    ) -> Result<Self, String> {
+    pub fn from_playlist(server: &Server, item: &Item, id: String) -> Result<Self, String> {
         Ok(Request {
-            entry: Entry::from_metadata(server, item, quality)?,
+            entry: Entry::from_metadata(server, item)?,
             follow: Some(Follow::Playlist {
                 id,
                 queue: queue_on(item),
@@ -327,20 +284,19 @@ mod tests {
 
     #[test]
     fn picking_a_track_asks_for_music_playback_of_the_whole_album() {
-        let request =
-            Request::new(&test_server(), &of_kind("track"), Quality::Original).expect("playable");
+        let request = Request::new(&test_server(), &of_kind("track")).expect("playable");
         assert_eq!(request.entry.kind, Kind::Music);
         assert_eq!(request.follow, Some(Follow::Item(Queue::Audio)));
     }
 
     #[test]
-    fn a_play_request_carries_the_direct_play_url_and_the_saved_offset() {
-        let entry = Request::new(&test_server(), &playable(), Quality::Original)
+    fn a_play_request_names_the_best_file_and_carries_the_saved_offset() {
+        let entry = Request::new(&test_server(), &playable())
             .expect("playable")
             .entry;
 
         assert_eq!(
-            entry.url, "http://server:32400/library/parts/2/file.mkv",
+            entry.file, "/library/parts/2/file.mkv",
             "the highest-resolution media should be chosen"
         );
         assert_eq!(entry.title, "Stalker (1979)");
@@ -353,54 +309,6 @@ mod tests {
         assert_eq!(entry.item.key, "/library/metadata/901");
     }
 
-    /// Unless a ceiling was asked for, nothing about this changed: the file itself, by
-    /// its own url, with no session to clean up afterwards.
-    #[test]
-    fn the_file_itself_is_fetched_directly_and_leaves_nothing_behind() {
-        let entry =
-            Entry::from_metadata(&test_server(), &playable(), Quality::Original).expect("playable");
-
-        assert_eq!(entry.url, "http://server:32400/library/parts/2/file.mkv");
-        assert_eq!(
-            entry.session, None,
-            "nothing was started, so nothing to stop"
-        );
-    }
-
-    /// A ceiling makes the entry a conversion, named up front so that it is ours to end.
-    #[test]
-    fn a_ceiling_turns_the_entry_into_a_conversion_it_can_name() {
-        let entry = Entry::from_metadata(&test_server(), &playable(), "4 Mbps".parse().unwrap())
-            .expect("playable");
-
-        let session = entry.session.clone().expect("a conversion is named");
-        assert!(
-            entry
-                .url
-                .contains("/video/:/transcode/universal/start.m3u8"),
-            "{}",
-            entry.url
-        );
-        assert!(
-            entry.url.contains(&format!("session={session}")),
-            "{}",
-            entry.url
-        );
-        assert!(entry.url.contains("maxVideoBitrate=4000"), "{}", entry.url);
-    }
-
-    /// mpv is handed the whole queue at once and each item is its own conversion, so two
-    /// entries sharing a name would have one of them stopping the other's stream.
-    #[test]
-    fn every_entry_names_its_own_conversion() {
-        let four = "4 Mbps".parse().unwrap();
-        let one = Entry::from_metadata(&test_server(), &playable(), four).expect("playable");
-        let two = Entry::from_metadata(&test_server(), &playable(), four).expect("playable");
-
-        assert_ne!(one.session, two.session);
-        assert_ne!(one.url, two.url);
-    }
-
     /// A rung names a video bitrate and a resolution. An album has neither, and asking
     /// the server to fit a flac under a picture-quality ceiling would re-encode a library
     /// nobody asked to have re-encoded.
@@ -409,34 +317,13 @@ mod tests {
         let mut song = playable();
         song.kind = Some("track".into());
 
-        let entry = Entry::from_metadata(&test_server(), &song, "4 Mbps".parse().unwrap())
-            .expect("playable");
+        let entry = Entry::from_metadata(&test_server(), &song).expect("playable");
 
         assert_eq!(entry.kind, Kind::Music);
-        assert_eq!(entry.session, None, "nothing was converted");
-        assert_eq!(entry.url, "http://server:32400/library/parts/2/file.mkv");
         assert_eq!(
             entry.wanted("4 Mbps".parse().unwrap()).quality,
             Quality::Original,
-            "and the server is asked the direct-play question, not a conversion one"
-        );
-    }
-
-    /// mpv fetches a converted stream itself and the server answers as whatever profile
-    /// the request claims, so the claim has to travel with mpv. A file played as it is was
-    /// never agreed as a profile at all.
-    #[test]
-    fn only_a_conversion_is_fetched_under_a_profile() {
-        let direct =
-            Entry::from_metadata(&test_server(), &playable(), Quality::Original).expect("playable");
-        assert_eq!(direct.profile("X-Plex-Client-Profile-Name: PHT"), None);
-
-        let converted =
-            Entry::from_metadata(&test_server(), &playable(), "4 Mbps".parse().unwrap())
-                .expect("playable");
-        assert_eq!(
-            converted.profile("X-Plex-Client-Profile-Name: PHT"),
-            Some("X-Plex-Client-Profile-Name: PHT")
+            "so the server is asked the direct-play question, not a conversion one"
         );
     }
 
@@ -445,13 +332,14 @@ mod tests {
     #[test]
     fn what_is_asked_about_is_what_is_then_fetched() {
         let four: Quality = "4 Mbps".parse().unwrap();
-        let entry = Entry::from_metadata(&test_server(), &playable(), four).expect("playable");
+        let entry = Entry::from_metadata(&test_server(), &playable()).expect("playable");
         let wanted = entry.wanted(four);
 
         assert_eq!(wanted.kind, "video");
         assert_eq!(wanted.id, "901");
         assert_eq!(wanted.media_index, entry.media_index);
         assert_eq!(wanted.quality, four);
+        assert_eq!(wanted.file, "/library/parts/2/file.mkv");
     }
 
     #[test]
@@ -459,20 +347,20 @@ mod tests {
         let mut item = playable();
         item.offset_ms = None;
 
-        let request = Request::new(&test_server(), &item, Quality::Original).expect("playable");
+        let request = Request::new(&test_server(), &item).expect("playable");
         assert_eq!(request.entry.start_ms, 0);
     }
 
     #[test]
     fn only_an_episode_brings_the_rest_of_the_show_along() {
-        let film = Request::new(&test_server(), &playable(), Quality::Original).expect("playable");
+        let film = Request::new(&test_server(), &playable()).expect("playable");
         assert_eq!(film.follow, None, "a film has nothing to step to");
 
         let mut episode = playable();
         episode.kind = Some("episode".into());
         episode.parent_id = Some("300".into());
 
-        let request = Request::new(&test_server(), &episode, Quality::Original).expect("playable");
+        let request = Request::new(&test_server(), &episode).expect("playable");
         assert_eq!(request.follow, Some(Follow::Item(Queue::Video)));
     }
 
@@ -481,13 +369,8 @@ mod tests {
     /// than the film's own surroundings.
     #[test]
     fn anything_out_of_a_playlist_is_followed_by_the_playlist() {
-        let film = Request::from_playlist(
-            &test_server(),
-            &playable(),
-            Quality::Original,
-            "10681".into(),
-        )
-        .expect("playable");
+        let film =
+            Request::from_playlist(&test_server(), &playable(), "10681".into()).expect("playable");
         assert_eq!(
             film.follow,
             Some(Follow::Playlist {
@@ -498,8 +381,7 @@ mod tests {
 
         let mut song = playable();
         song.kind = Some("track".into());
-        let track = Request::from_playlist(&test_server(), &song, Quality::Original, "1937".into())
-            .expect("playable");
+        let track = Request::from_playlist(&test_server(), &song, "1937".into()).expect("playable");
         assert_eq!(
             track.follow,
             Some(Follow::Playlist {
@@ -513,15 +395,13 @@ mod tests {
     #[test]
     fn an_item_a_remote_chose_starts_where_the_remote_said_not_where_plex_left_off() {
         // The stored resume point on this item is two minutes in.
-        let request = Request::starting_at(&test_server(), &playable(), Quality::Original, 61_000)
-            .expect("playable");
+        let request = Request::starting_at(&test_server(), &playable(), 61_000).expect("playable");
         assert_eq!(request.entry.start_ms, 61_000);
     }
 
     #[test]
     fn a_remote_asking_for_the_beginning_gets_the_beginning() {
-        let request = Request::starting_at(&test_server(), &playable(), Quality::Original, 0)
-            .expect("playable");
+        let request = Request::starting_at(&test_server(), &playable(), 0).expect("playable");
         assert_eq!(request.entry.start_ms, 0);
     }
 }

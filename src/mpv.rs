@@ -238,11 +238,15 @@ pub struct Mpv {
 }
 
 impl Mpv {
-    pub async fn spawn(settings: &Settings, auth: &str, open: Open<'_>) -> Result<(Self, Ipc)> {
+    pub async fn spawn(
+        settings: &Settings,
+        headers: &[String],
+        open: Open<'_>,
+    ) -> Result<(Self, Ipc)> {
         let socket = std::env::temp_dir().join(format!("plexmpv-{}.sock", uuid::Uuid::new_v4()));
         let mut command = Command::new(&settings.binary);
         command
-            .args(args(settings, &socket, auth, open))
+            .args(args(settings, &socket, headers, open))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -313,15 +317,14 @@ pub struct Open<'a> {
     pub start_secs: f64,
     pub tracks: Option<&'a Tracks>,
     pub kind: Kind,
-    /// The profile claim a converted stream has to be fetched under, where this is one.
-    ///
-    /// mpv fetches the playlist and every segment itself, and the server answers those as
-    /// whatever profile the request claims to be, so the claim has to travel with mpv
-    /// rather than only with the decision we asked for ourselves.
-    pub profile: Option<&'a str>,
 }
 
-fn args(settings: &Settings, socket: &std::path::Path, auth: &str, open: Open<'_>) -> Vec<String> {
+fn args(
+    settings: &Settings,
+    socket: &std::path::Path,
+    headers: &[String],
+    open: Open<'_>,
+) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         format!("--force-media-title={}", open.title),
@@ -361,10 +364,11 @@ fn args(settings: &Settings, socket: &std::path::Path, auth: &str, open: Open<'_
     // mpv takes as the thing to play rather than as an option.
     args.extend(settings.args.iter().cloned());
     // After the user's, and appending rather than setting: the token is not a
-    // preference to be overridden, and without it the server refuses to serve.
-    args.push(format!("--http-header-fields-append={auth}"));
-    if let Some(profile) = open.profile {
-        args.push(format!("--http-header-fields-append={profile}"));
+    // preference to be overridden, and without it the server refuses to serve. mpv
+    // fetches the file and every segment of a conversion itself, so whatever the server
+    // answers those by has to travel with mpv and not only with our own asking.
+    for header in headers {
+        args.push(format!("--http-header-fields-append={header}"));
     }
     args.push(open.url.into());
     args
@@ -469,14 +473,13 @@ mod tests {
         let args = args(
             &settings,
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server:32400/album.flac",
                 title: "Selected Ambient Works",
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Music,
-                profile: None,
             },
         );
 
@@ -505,14 +508,13 @@ mod tests {
         let args = args(
             &settings,
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
-                profile: None,
             },
         );
 
@@ -537,14 +539,13 @@ mod tests {
         args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
                 tracks: None,
                 kind,
-                profile: None,
             },
         )
     }
@@ -567,14 +568,16 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &[
+                "X-Plex-Token: SECRET".to_string(),
+                "X-Plex-Client-Profile-Name: Plex Home Theater".to_string(),
+            ],
             Open {
                 url: "http://server:32400/video/:/transcode/universal/start.m3u8?session=abc",
                 title: "Stalker",
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
-                profile: Some("X-Plex-Client-Profile-Name: Plex Home Theater"),
             },
         );
 
@@ -628,14 +631,13 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 61.5,
                 tracks: None,
                 kind: Kind::Video,
-                profile: None,
             },
         );
         assert!(args.contains(&"--start=61.5".into()), "{args:?}");
@@ -646,7 +648,7 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
@@ -657,7 +659,6 @@ mod tests {
                     ids: Default::default(),
                 }),
                 kind: Kind::Video,
-                profile: None,
             },
         );
         assert!(args.contains(&"--aid=2".into()), "{args:?}");
@@ -673,7 +674,7 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
@@ -686,7 +687,6 @@ mod tests {
                     ids: Default::default(),
                 }),
                 kind: Kind::Video,
-                profile: None,
             },
         );
         assert!(

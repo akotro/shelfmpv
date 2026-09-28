@@ -5,9 +5,11 @@ use tokio::sync::mpsc;
 
 use crate::cast;
 use crate::details::Detail;
+use crate::media::events::News;
+use crate::media::{Choice, Facet, Letter, Listing, Sort};
 use crate::playback::Kind;
 use crate::plex::client::Resource;
-use crate::plex::timeline::Queued;
+use crate::plex::timeline::Slot;
 use crate::plex::Container;
 use crate::plex::Server;
 
@@ -37,6 +39,19 @@ pub enum Msg {
     Tick,
 }
 
+/// Which screens a backend's news is worth waking. Settled news may be showing anywhere,
+/// so it refreshes everything; a session part way through only changes the list of what is
+/// playing. The mapping lives here rather than with the news so that a backend reading its
+/// own change feed never has to know what this app draws.
+impl From<News> for Msg {
+    fn from(news: News) -> Self {
+        match news {
+            News::Settled => Msg::Refresh,
+            News::Playing => Msg::Sessions,
+        }
+    }
+}
+
 /// Progress of the mpv session, for the status bar and the watch markers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Playback {
@@ -49,11 +64,11 @@ pub enum Playback {
         kind: Kind,
         duration_ms: i64,
         /// Where this sits in the server's play queue, when it was reached through one.
-        queued: Option<Queued>,
+        queued: Option<Slot>,
     },
     /// The play queue, which arrives a moment after playback starts because building one
     /// is a round trip. Nothing about what is playing changes; only what follows it.
-    Queued(Option<Queued>),
+    Queued(Option<Slot>),
     Progress {
         position_ms: i64,
         duration_ms: i64,
@@ -88,15 +103,6 @@ pub enum Playback {
 /// exactly the case that needs telling apart.
 pub type Epoch = u64;
 
-/// An ordering picked from a section's sort menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sorting {
-    /// What the server is told, direction included: `addedAt:desc`.
-    pub key: String,
-    /// What to call it on screen: `Date Added`.
-    pub label: String,
-}
-
 /// A facet narrowed to one of its values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {
@@ -108,26 +114,18 @@ pub struct Narrowing {
     pub label: String,
 }
 
-/// A letter from a section's index.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Letter {
-    /// What the server calls it, already escaped: `%23` for the numerals bucket.
-    pub key: String,
-    /// What to show: `#`.
-    pub label: String,
-}
-
 /// A section's list as it is currently narrowed and ordered.
 ///
 /// The parts are held separately rather than as a finished path so that picking a sort
 /// replaces the sort instead of appending a second `sort=`, and so a sort survives a
-/// change of filter. `path` puts them back together.
+/// change of filter. The backend puts them back together, since the query is its to
+/// spell.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refine {
     pub section: String,
     /// The library's own name, kept so the title can be rebuilt as choices change.
     pub library: String,
-    pub sort: Option<Sorting>,
+    pub sort: Option<Sort>,
     pub filter: Option<Narrowing>,
     /// Which letter of the index, if the list has been jumped into.
     pub letter: Option<Letter>,
@@ -142,34 +140,6 @@ impl Refine {
             filter: None,
             letter: None,
         }
-    }
-
-    /// Where this list lives. Paging travels in headers, so the query string carries only
-    /// the narrowing and the ordering.
-    pub fn path(&self) -> String {
-        // A letter is not a query parameter. Passed as one it is quietly ignored and the
-        // whole section comes back, which reads like a working feature until counted.
-        let mut path = match &self.letter {
-            Some(letter) => format!(
-                "/library/sections/{}/firstCharacter/{}",
-                self.section, letter.key
-            ),
-            None => format!("/library/sections/{}/all", self.section),
-        };
-        let mut separator = '?';
-        if let Some(filter) = &self.filter {
-            path.push(separator);
-            separator = '&';
-            path.push_str(&filter.param);
-            path.push('=');
-            path.push_str(&filter.value);
-        }
-        if let Some(sort) = &self.sort {
-            path.push(separator);
-            path.push_str("sort=");
-            path.push_str(&sort.key);
-        }
-        path
     }
 
     /// The library's name with the narrowing spelled out, so the screen says what it is
@@ -215,8 +185,9 @@ pub enum Source {
     Home,
     Section(String),
     Children(String),
-    /// A shelf opened out into the full list it was a window onto.
-    Hub(String),
+    /// A shelf opened out into the full list it was a window onto. Where that list is,
+    /// and in what words, is the server's business rather than ours.
+    Listing(Listing),
     /// What is on one playlist, by its id. Named rather than left as the path it resolves
     /// to, because playing out of a playlist has to say which playlist it was.
     Playlist(String),
@@ -244,7 +215,7 @@ pub enum Source {
         /// The parameter that picking a value here will set.
         param: String,
         /// Where the values are listed.
-        key: String,
+        key: Listing,
     },
 }
 
@@ -261,6 +232,13 @@ pub enum Load {
         title: String,
         source: Source,
         container: Container,
+    },
+    /// One of the menus over a library. Typed rather than a container, because what a sort
+    /// or a facet is cannot be read off a response without knowing the server that sent it.
+    Menu {
+        title: String,
+        source: Source,
+        menu: Menu,
     },
     Library {
         title: String,
@@ -294,6 +272,17 @@ pub enum Load {
     },
 }
 
+/// A short list of choices the server hands over whole. Which menu it is says how to
+/// draw it, so the screen does not have to work that out from its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Menu {
+    Sorts(Vec<Sort>),
+    Facets(Vec<Facet>),
+    Letters(Vec<Letter>),
+    /// One facet's values.
+    Values(Vec<Choice>),
+}
+
 /// `event::read` blocks, so it gets its own OS thread rather than a runtime worker.
 pub fn spawn_input(tx: mpsc::Sender<Msg>) {
     std::thread::spawn(move || {
@@ -325,10 +314,11 @@ mod tests {
         Refine::new("1".into(), "Movies".into())
     }
 
-    fn by_added() -> Sorting {
-        Sorting {
-            key: "addedAt:desc".into(),
+    fn by_added() -> Sort {
+        Sort {
+            key: "addedAt".into(),
             label: "Date Added".into(),
+            descending_by_default: true,
         }
     }
 
@@ -340,66 +330,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_untouched_section_is_just_its_own_list() {
-        assert_eq!(movies().path(), "/library/sections/1/all");
-        assert_eq!(movies().title(), "Movies");
-    }
-
-    #[test]
-    fn a_sort_and_a_filter_both_fit_in_the_one_query() {
-        let refine = Refine {
-            sort: Some(by_added()),
-            filter: Some(action()),
-            ..movies()
-        };
-        assert_eq!(
-            refine.path(),
-            "/library/sections/1/all?genre=13201&sort=addedAt:desc"
-        );
-        assert_eq!(refine.title(), "Movies \u{b7} Action by Date Added");
-    }
-
-    #[test]
-    fn either_one_alone_still_opens_the_query_properly() {
-        let sorted = Refine {
-            sort: Some(by_added()),
-            ..movies()
-        };
-        assert_eq!(sorted.path(), "/library/sections/1/all?sort=addedAt:desc");
-        assert_eq!(sorted.title(), "Movies by Date Added");
-
-        let narrowed = Refine {
-            filter: Some(action()),
-            ..movies()
-        };
-        assert_eq!(narrowed.path(), "/library/sections/1/all?genre=13201");
-        assert_eq!(narrowed.title(), "Movies \u{b7} Action");
-    }
-
-    /// Changing one must not disturb the other: that is the whole reason the refinement
-    /// is held in pieces rather than as the path it ends up as.
-    #[test]
-    fn replacing_the_filter_leaves_the_sort_where_it_was() {
-        let mut refine = Refine {
-            sort: Some(by_added()),
-            filter: Some(action()),
-            ..movies()
-        };
-        refine.filter = Some(Narrowing {
-            param: "genre".into(),
-            value: "9".into(),
-            label: "Horror".into(),
-        });
-        assert_eq!(
-            refine.path(),
-            "/library/sections/1/all?genre=9&sort=addedAt:desc"
-        );
-
-        refine.filter = None;
-        assert_eq!(refine.path(), "/library/sections/1/all?sort=addedAt:desc");
-    }
-
     fn letter_a() -> Letter {
         Letter {
             key: "A".into(),
@@ -407,44 +337,45 @@ mod tests {
         }
     }
 
-    /// A letter is a different list, not a narrowing of `/all`. Appending it as a query
-    /// parameter returns the whole section, which counts as working until it is counted.
+    /// The point of the title is that a list which is nothing like all of a library does
+    /// not claim to be the library, so every choice in force has to show up in it.
     #[test]
-    fn a_letter_moves_the_list_rather_than_adding_to_the_query() {
-        let refine = Refine {
+    fn the_title_spells_out_whatever_has_been_chosen() {
+        assert_eq!(movies().title(), "Movies");
+
+        let sorted = Refine {
+            sort: Some(by_added()),
+            ..movies()
+        };
+        assert_eq!(sorted.title(), "Movies by Date Added");
+
+        let narrowed = Refine {
+            filter: Some(action()),
+            ..movies()
+        };
+        assert_eq!(narrowed.title(), "Movies \u{b7} Action");
+
+        let both = Refine {
+            sort: Some(by_added()),
+            filter: Some(action()),
+            ..movies()
+        };
+        assert_eq!(both.title(), "Movies \u{b7} Action by Date Added");
+
+        let lettered = Refine {
             letter: Some(letter_a()),
             ..movies()
         };
-        assert_eq!(refine.path(), "/library/sections/1/firstCharacter/A");
-        assert_eq!(refine.title(), "Movies \u{b7} A");
-    }
+        assert_eq!(lettered.title(), "Movies \u{b7} A");
 
-    #[test]
-    fn the_numerals_bucket_keeps_the_escape_the_server_gave_it() {
-        let refine = Refine {
-            letter: Some(Letter {
-                key: "%23".into(),
-                label: "#".into(),
-            }),
-            ..movies()
-        };
-        assert_eq!(refine.path(), "/library/sections/1/firstCharacter/%23");
-    }
-
-    #[test]
-    fn a_letter_still_takes_a_filter_and_a_sort_after_it() {
-        let refine = Refine {
+        let everything = Refine {
             letter: Some(letter_a()),
             filter: Some(action()),
             sort: Some(by_added()),
             ..movies()
         };
         assert_eq!(
-            refine.path(),
-            "/library/sections/1/firstCharacter/A?genre=13201&sort=addedAt:desc"
-        );
-        assert_eq!(
-            refine.title(),
+            everything.title(),
             "Movies \u{b7} A \u{b7} Action by Date Added"
         );
     }
@@ -458,12 +389,12 @@ mod tests {
         assert!(Source::Values {
             refine: movies(),
             param: "genre".into(),
-            key: "/library/sections/1/genre".into(),
+            key: Listing::new("/library/sections/1/genre"),
         }
         .is_refinement());
 
         assert!(!Source::Section("1".into()).is_refinement());
         assert!(!Source::Home.is_refinement());
-        assert!(!Source::Hub("/hubs/x".into()).is_refinement());
+        assert!(!Source::Listing(Listing::new("/hubs/x")).is_refinement());
     }
 }

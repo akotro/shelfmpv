@@ -58,8 +58,8 @@ impl App {
             // Routed before this, by `activate`. A quality is not a refinement of a
             // library and there may not be a library at all.
             Pick::Quality(_) => (),
-            Pick::Sort(key) => {
-                refine.sort = Some(Sorting { key, label: title });
+            Pick::Sort(sort) => {
+                refine.sort = Some(sort);
                 self.show(refine);
             }
             Pick::Value { param, value } => {
@@ -74,8 +74,8 @@ impl App {
             Pick::Facet { param, key } => {
                 self.open(title, Source::Values { refine, param, key });
             }
-            Pick::Letter(key) => {
-                refine.letter = Some(Letter { key, label: title });
+            Pick::Letter(letter) => {
+                refine.letter = Some(letter);
                 self.show(refine);
             }
             Pick::ClearSort => {
@@ -116,109 +116,94 @@ impl App {
     }
 }
 
-/// The sort menu. Each ordering names the direction it is normally wanted in, so "Date
-/// Added" means newest first while "Title" means A to Z, and that is what picking it does.
-pub(super) fn sort_rows(container: Container, refine: &Refine) -> Vec<Row> {
+/// The sort menu. Each ordering already names the direction it is normally wanted in, so
+/// "Date Added" means newest first while "Title" means A to Z, and that is what picking it
+/// does.
+pub(super) fn sort_rows(sorts: Vec<Sort>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearSort,
-        title: "Server's own order".into(),
+        title: "Server\'s own order".into(),
         current: refine.sort.is_none(),
     }];
-    rows.extend(container.directories.into_iter().filter_map(|dir| {
-        let title = dir.title?;
-        let key = match dir.default_direction.as_deref() {
-            Some("desc") => dir.desc_key.or(dir.key)?,
-            _ => dir.key?,
-        };
-        let current = refine.sort.as_ref().is_some_and(|sort| sort.key == key);
-        Some(Row::Choice {
-            pick: Pick::Sort(key),
-            title,
-            current,
-        })
+    rows.extend(sorts.into_iter().map(|sort| {
+        Row::Choice {
+            current: refine
+                .sort
+                .as_ref()
+                .is_some_and(|in_force| *in_force == sort),
+            title: sort.label.clone(),
+            pick: Pick::Sort(sort),
+        }
     }));
     rows
 }
 
 /// The filter menu. A yes-or-no facet is the whole of its own choice, so picking it
 /// narrows straight away; the rest stand in front of a list of values.
-pub(super) fn filter_rows(container: Container, refine: &Refine) -> Vec<Row> {
+pub(super) fn filter_rows(facets: Vec<Facet>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearFilter,
         title: "Everything".into(),
         current: refine.filter.is_none(),
     }];
-    rows.extend(container.directories.into_iter().filter_map(|dir| {
-        let title = dir.title?;
-        let param = dir.filter?;
+    rows.extend(facets.into_iter().map(|facet| {
         let current = refine
             .filter
             .as_ref()
-            .is_some_and(|filter| filter.param == param);
-        let pick = if dir.filter_type.as_deref() == Some("boolean") {
-            Pick::Value {
-                param,
+            .is_some_and(|filter| filter.param == facet.param);
+        let pick = match facet.values {
+            Some(key) => Pick::Facet {
+                param: facet.param,
+                key,
+            },
+            None => Pick::Value {
+                param: facet.param,
                 value: "1".into(),
-            }
-        } else {
-            Pick::Facet {
-                param,
-                key: dir.key?,
-            }
+            },
         };
-        Some(Row::Choice {
+        Row::Choice {
             pick,
-            title,
+            title: facet.label,
             current,
-        })
+        }
     }));
     rows
 }
 
-/// The letter index. The server's key is already escaped for a path segment, so it is
-/// carried as given rather than rebuilt from the label.
-pub(super) fn letter_rows(container: Container, refine: &Refine) -> Vec<Row> {
+/// The letter index.
+pub(super) fn letter_rows(letters: Vec<Letter>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearLetter,
         title: "From the top".into(),
         current: refine.letter.is_none(),
     }];
-    rows.extend(container.directories.into_iter().filter_map(|dir| {
-        let title = dir.title?;
-        let key = dir.key?;
-        let current = refine
-            .letter
-            .as_ref()
-            .is_some_and(|letter| letter.key == key);
-        Some(Row::Choice {
-            pick: Pick::Letter(key),
-            title,
-            current,
-        })
+    rows.extend(letters.into_iter().map(|letter| {
+        Row::Choice {
+            current: refine
+                .letter
+                .as_ref()
+                .is_some_and(|in_force| in_force.key == letter.key),
+            title: letter.label.clone(),
+            pick: Pick::Letter(letter),
+        }
     }));
     rows
 }
 
-/// One facet's values. Long enough to be worth `/` over, which works on them for free.
-pub(super) fn value_rows(container: Container, refine: &Refine, param: &str) -> Vec<Row> {
-    container
-        .directories
+/// One facet\'s values. Long enough to be worth `/` over, which works on them for free.
+pub(super) fn value_rows(choices: Vec<Choice>, refine: &Refine, param: &str) -> Vec<Row> {
+    choices
         .into_iter()
-        .filter_map(|dir| {
-            let title = dir.title?;
-            let value = dir.key?;
-            let current = refine
+        .map(|choice| Row::Choice {
+            current: refine
                 .filter
                 .as_ref()
-                .is_some_and(|filter| filter.param == param && filter.value == value);
-            Some(Row::Choice {
-                pick: Pick::Value {
-                    param: param.to_string(),
-                    value,
-                },
-                title,
-                current,
-            })
+                .is_some_and(|filter| filter.param == param && filter.value == choice.value),
+            title: choice.label,
+            pick: Pick::Value {
+                param: param.to_string(),
+                value: choice.value,
+            },
         })
         .collect()
 }
@@ -235,27 +220,31 @@ mod tests {
     /// `/library/sections/1/sorts`, trimmed to the interesting pair: one ordering wanted
     /// A to Z, one wanted newest first.
     fn sorts_load(refine: Refine) -> Load {
-        Load::Screen {
+        Load::Menu {
             title: format!("Sort {}", refine.library),
             source: Source::Sorts(refine),
-            container: container(
-                r#"{"MediaContainer":{"Directory":[
+            menu: Menu::Sorts(
+                container(
+                    r#"{"MediaContainer":{"Directory":[
                     {"key":"titleSort","title":"Title","defaultDirection":"asc",
                      "descKey":"titleSort:desc"},
                     {"key":"addedAt","title":"Date Added","defaultDirection":"desc",
                      "descKey":"addedAt:desc"}
                 ]}}"#,
+                )
+                .sorts(),
             ),
         }
     }
 
     /// `/library/sections/1/filters`, with one facet of each shape that matters.
     fn filters_load(refine: Refine) -> Load {
-        Load::Screen {
+        Load::Menu {
             title: format!("Filter {}", refine.library),
             source: Source::Filters(refine),
-            container: container(
-                r#"{"MediaContainer":{"Directory":[
+            menu: Menu::Facets(
+                container(
+                    r#"{"MediaContainer":{"Directory":[
                     {"filter":"genre","title":"Genre","filterType":"string",
                      "key":"/library/sections/1/genre"},
                     {"filter":"year","title":"Year","filterType":"integer",
@@ -263,23 +252,28 @@ mod tests {
                     {"filter":"unwatched","title":"Unwatched","filterType":"boolean",
                      "key":"/library/sections/1/unwatched"}
                 ]}}"#,
+                )
+                .facets(),
             ),
         }
     }
 
     fn values_load(refine: Refine) -> Load {
-        Load::Screen {
+        Load::Menu {
             title: "Genre".into(),
             source: Source::Values {
                 refine,
                 param: "genre".into(),
-                key: "/library/sections/1/genre".into(),
+                key: Listing::new("/library/sections/1/genre"),
             },
-            container: container(
-                r#"{"MediaContainer":{"Directory":[
+            menu: Menu::Values(
+                container(
+                    r#"{"MediaContainer":{"Directory":[
                     {"key":"13201","title":"Action","type":"genre"},
                     {"key":"9","title":"Horror","type":"genre"}
                 ]}}"#,
+                )
+                .choices(),
             ),
         }
     }
@@ -312,10 +306,11 @@ mod tests {
         );
     }
 
-    /// The menu says "Date Added" and means newest first. Sending the plain key would
-    /// quietly give the oldest films instead, which looks like a working feature.
+    /// The menu says "Date Added" and means newest first. Picking it has to carry that
+    /// along, or the backend spells an ordering that quietly gives the oldest films
+    /// instead, which looks like a working feature.
     #[tokio::test]
-    async fn an_ordering_usually_wanted_newest_first_carries_the_descending_key() {
+    async fn an_ordering_usually_wanted_newest_first_says_so_when_picked() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(library_load())));
         press(&mut app, KeyCode::Char('s'));
@@ -325,8 +320,16 @@ mod tests {
             picks(&app),
             [
                 Pick::ClearSort,
-                Pick::Sort("titleSort".into()),
-                Pick::Sort("addedAt:desc".into()),
+                Pick::Sort(Sort {
+                    key: "titleSort".into(),
+                    label: "Title".into(),
+                    descending_by_default: false,
+                }),
+                Pick::Sort(Sort {
+                    key: "addedAt".into(),
+                    label: "Date Added".into(),
+                    descending_by_default: true,
+                }),
             ]
         );
     }
@@ -347,11 +350,11 @@ mod tests {
                 Pick::ClearFilter,
                 Pick::Facet {
                     param: "genre".into(),
-                    key: "/library/sections/1/genre".into(),
+                    key: Listing::new("/library/sections/1/genre"),
                 },
                 Pick::Facet {
                     param: "year".into(),
-                    key: "/library/sections/1/year".into(),
+                    key: Listing::new("/library/sections/1/year"),
                 },
                 // Nothing to choose between, so picking it is the whole of the choice.
                 Pick::Value {
@@ -433,9 +436,10 @@ mod tests {
         press(&mut app, KeyCode::Char('s'));
 
         let sorted = Refine {
-            sort: Some(Sorting {
-                key: "addedAt:desc".into(),
+            sort: Some(Sort {
+                key: "addedAt".into(),
                 label: "Date Added".into(),
+                descending_by_default: true,
             }),
             ..movies_refine()
         };
@@ -450,16 +454,19 @@ mod tests {
     /// `/library/sections/1/firstCharacter`, whose `#` bucket arrives already escaped
     /// for the path segment it becomes.
     fn letters_load(refine: Refine) -> Load {
-        Load::Screen {
+        Load::Menu {
             title: format!("{} by letter", refine.library),
             source: Source::Letters(refine),
             // `##` because the `#` bucket would otherwise close the raw string.
-            container: container(
-                r##"{"MediaContainer":{"Directory":[
+            menu: Menu::Letters(
+                container(
+                    r##"{"MediaContainer":{"Directory":[
                     {"key":"%23","title":"#"},
                     {"key":"A","title":"A"},
                     {"key":"B","title":"B"}
                 ]}}"##,
+                )
+                .letters(),
             ),
         }
     }
@@ -479,9 +486,18 @@ mod tests {
             [
                 Pick::ClearLetter,
                 // Shown as `#`, but sent as the server wrote it.
-                Pick::Letter("%23".into()),
-                Pick::Letter("A".into()),
-                Pick::Letter("B".into()),
+                Pick::Letter(Letter {
+                    key: "%23".into(),
+                    label: "#".into(),
+                }),
+                Pick::Letter(Letter {
+                    key: "A".into(),
+                    label: "A".into(),
+                }),
+                Pick::Letter(Letter {
+                    key: "B".into(),
+                    label: "B".into(),
+                }),
             ]
         );
     }

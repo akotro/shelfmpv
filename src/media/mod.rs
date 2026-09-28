@@ -7,9 +7,213 @@
 //! item. The rule is that a field is named for what it means, and carries the unit it is
 //! measured in where that is not obvious.
 
+pub mod events;
+pub mod progress;
+
+/// Which picture, in enough detail for the backend that issued it to fetch it again.
+///
+/// Opaque on purpose. Plex addresses artwork by path and Jellyfin by item, image type and
+/// tag, and there is nothing useful to be said about a picture that is true of both - so
+/// the only thing anyone outside a backend does with one of these is hand it back.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Art(String);
+
+impl Art {
+    /// Made by the backend that will be asked to fetch it, while it parses.
+    pub fn new(inner: impl Into<String>) -> Self {
+        Self(inner.into())
+    }
+
+    /// For the backend that made it, and for tests that want to see what it said.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Where a longer list lives. Only the backend that issued it knows what it says.
+///
+/// A shelf on the home screen carries one of these, and opening the shelf hands it
+/// straight back - which is what lets the server decide what home contains without the
+/// client ever learning what a shelf means. Plex puts a query path in it; Jellyfin puts a
+/// scheme of its own, since it hands out no paths.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Listing(String);
+
+impl Listing {
+    /// Made by the backend that will be asked to open it.
+    pub fn new(inner: impl Into<String>) -> Self {
+        Self(inner.into())
+    }
+
+    /// For the backend that made it, and for tests that want to see what it said.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A conversion this playback owns and must stop afterwards.
+///
+/// What names a conversion differs by backend - Plex a session it was told to use and
+/// which of its two transcoders that was, Jellyfin a play session it hands out - so the
+/// handle is the backend's own and travels back to it unread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    id: String,
+    kind: String,
+}
+
+impl Session {
+    pub fn new(id: impl Into<String>, kind: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+}
+
+/// What the server settled on doing with a file, for the screen to say.
+///
+/// These are Jellyfin's distinctions, which are finer than Plex's: Plex can say whether it
+/// is converting but not which parts of the file survive, so it collapses into the two
+/// ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// The file is being served as it stands.
+    Direct,
+    /// Same picture and same sound, repackaged.
+    Remux,
+    /// Same picture, sound re-encoded.
+    DirectStream,
+    /// Picture re-encoded.
+    Transcode,
+}
+
+/// Everything needed to open one file, as the backend settled it.
+///
+/// Built by the backend rather than by the caller, because whether a file can be sent as
+/// it stands and where to fetch it from are the same question - which is how Jellyfin asks
+/// it, and how Plex is made to look from out here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playable {
+    pub url: String,
+    /// Headers mpv must send for itself, already `Name: value`. It fetches the file and
+    /// every segment of a conversion, so whatever the server answers those by has to
+    /// travel with mpv and not only with the question we asked ourselves.
+    pub headers: Vec<String>,
+    /// A conversion this playback owns, where one was started.
+    pub session: Option<Session>,
+    pub method: Method,
+}
+
+/// One line on a section's sort menu.
+///
+/// The direction travels with the ordering rather than as a second key, because that is
+/// the part both servers agree on: Plex hands out a `key`/`descKey` pair and collapses it
+/// into this while parsing, Jellyfin has a `sortOrder` parameter already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sort {
+    /// What the server is told to order by: `addedAt`, or `DateCreated`.
+    pub key: String,
+    /// What to call it on screen: `Date Added`.
+    pub label: String,
+    /// Which way round this ordering is normally wanted: newest first, but titles A to Z.
+    pub descending_by_default: bool,
+}
+
+/// One way a section can be narrowed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facet {
+    /// The query parameter it sets: `genre`.
+    pub param: String,
+    /// What to call it on screen: `Genre`.
+    pub label: String,
+    /// Where its values are listed, for a facet that has more than one. A yes-or-no facet
+    /// has none: there is only the one choice, so picking the facet is picking it.
+    pub values: Option<Listing>,
+}
+
+/// One value a facet can take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// What the server is told: `13201`, or `1` for a yes-or-no facet.
+    pub value: String,
+    /// What to show: `Action`.
+    pub label: String,
+}
+
+/// One letter of a section's index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Letter {
+    /// What the server calls it, already escaped where that matters: `%23` for the
+    /// numerals bucket.
+    pub key: String,
+    /// What to show: `#`.
+    pub label: String,
+}
+
+/// What kind of thing a play queue holds. Never known without knowing which list it is a
+/// queue of, which is why it travels inside `Follow` rather than being read off an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    Audio,
+    Video,
+}
+
+/// What to queue up behind the chosen item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// Whatever the server says follows the item itself: the rest of the show and then
+    /// the next season, or the rest of the album.
+    Item(Queue),
+    /// The rest of the playlist it was picked out of, which is a different list. A track
+    /// in a mix is followed by the mix, not by its album.
+    Playlist { id: String, queue: Queue },
+}
+
+/// Names a play queue the server built for itself, as opposed to a position in it. Both
+/// halves are needed together or not at all, so they travel as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Built {
+    pub id: i64,
+    pub version: i64,
+}
+
+/// Everything that follows the chosen item, the item itself included and in place.
+///
+/// Splitting the list around the playing item is the caller's job and is the same
+/// whoever built the list, which is why this is items in order rather than a before and
+/// an after.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Queued {
+    pub items: Vec<Item>,
+    /// The server's own name for this queue, where it made one and can be told about it
+    /// again. Absent on a backend where the queue is only ever the client's own idea, and
+    /// then there is nothing for a remote control to be shown.
+    pub named: Option<Built>,
+}
+
+/// A track the viewer picked in the player, in the form a server can be told it.
+///
+/// The ids are the server's own and are only ever handed back, so what they look like is
+/// its business.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub part_id: String,
+    pub audio_stream_id: Option<String>,
+    pub subtitle_stream_id: Option<String>,
+}
+
 /// A page of items, as a listing screen wants it.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Listing {
+pub struct PageItems {
     pub items: Vec<Item>,
     /// How many arrived in this page.
     pub size: Option<i64>,
@@ -24,7 +228,7 @@ pub struct Listing {
     pub parent_title: Option<String>,
 }
 
-impl Listing {
+impl PageItems {
     /// Total item count for pagination, falling back to `size` when the server omits a
     /// total (it only appears on paginated endpoints).
     pub fn total(&self) -> i64 {
@@ -77,11 +281,11 @@ pub struct Item {
     pub last_played_at: Option<i64>,
     pub added_at: Option<i64>,
 
-    pub poster: Option<String>,
-    pub backdrop: Option<String>,
+    pub poster: Option<Art>,
+    pub backdrop: Option<Art>,
     /// A playlist's artwork, which is a mosaic the server builds out of what is on it. It
     /// has no poster or backdrop of its own, so this is the only picture there is.
-    pub mosaic: Option<String>,
+    pub mosaic: Option<Art>,
 
     /// The versions of this item that exist. More than one means the same film at two
     /// qualities, not two films.
@@ -185,11 +389,11 @@ impl Item {
     /// The picture to show for this item, in the order of how well it suits a poster
     /// frame. A playlist has neither poster nor backdrop, only the mosaic the server
     /// builds out of what is on it, so without that every playlist row would be blank.
-    pub fn artwork(&self) -> Option<&str> {
+    pub fn artwork(&self) -> Option<&Art> {
         self.poster
-            .as_deref()
-            .or(self.backdrop.as_deref())
-            .or(self.mosaic.as_deref())
+            .as_ref()
+            .or(self.backdrop.as_ref())
+            .or(self.mosaic.as_ref())
     }
 
     /// The video stream of the part that would actually be opened, so that what is
@@ -583,21 +787,22 @@ mod tests {
     fn a_playlist_is_pictured_by_its_mosaic() {
         let mut playlist = Item {
             kind: Some("playlist".into()),
-            mosaic: Some("/playlists/10681/composite/1790118065".into()),
+            mosaic: Some(Art::new("/playlists/10681/composite/1790118065")),
             ..Item::default()
         };
+        let shown = |item: &Item| item.artwork().map(Art::as_str).map(str::to_owned);
         assert_eq!(
-            playlist.artwork(),
+            shown(&playlist).as_deref(),
             Some("/playlists/10681/composite/1790118065")
         );
 
         // Where there is a real poster it still wins, so nothing else changes picture.
-        playlist.backdrop = Some("/art".into());
-        assert_eq!(playlist.artwork(), Some("/art"));
-        playlist.poster = Some("/thumb".into());
-        assert_eq!(playlist.artwork(), Some("/thumb"));
+        playlist.backdrop = Some(Art::new("/art"));
+        assert_eq!(shown(&playlist).as_deref(), Some("/art"));
+        playlist.poster = Some(Art::new("/thumb"));
+        assert_eq!(shown(&playlist).as_deref(), Some("/thumb"));
 
-        assert_eq!(Item::default().artwork(), None);
+        assert_eq!(shown(&Item::default()), None);
     }
 
     #[test]
@@ -674,18 +879,18 @@ mod tests {
 
     #[test]
     fn total_prefers_total_size_and_falls_back_to_size() {
-        let paginated = Listing {
+        let paginated = PageItems {
             size: Some(50),
             total_size: Some(168),
             ..Default::default()
         };
         assert_eq!(paginated.total(), 168);
 
-        let unpaginated = Listing {
+        let unpaginated = PageItems {
             size: Some(3),
             ..Default::default()
         };
         assert_eq!(unpaginated.total(), 3);
-        assert_eq!(Listing::default().total(), 0);
+        assert_eq!(PageItems::default().total(), 0);
     }
 }

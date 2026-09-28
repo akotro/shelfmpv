@@ -8,13 +8,13 @@ use crate::cast;
 use crate::config::Config;
 use crate::connect;
 use crate::details::{Detail, Details};
-use crate::event::{Epoch, Letter, Load, Msg, Narrowing, Playback, Refine, Sorting, Source};
-use crate::media::Item;
+use crate::event::{Epoch, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
+use crate::media::{Choice, Facet, Item, Letter, Listing, Sort};
 use crate::playback::{self, Kind};
 use crate::plex::events;
-use crate::plex::timeline::{self, Queued};
+use crate::plex::timeline::Slot;
 use crate::plex::Container;
-use crate::plex::{Http, Page, Server, PLAYLISTS, SESSIONS};
+use crate::plex::{Http, Page, Server};
 use crate::quality::{Quality, LADDER};
 use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
 use crate::ui::poster::{self, Posters};
@@ -248,7 +248,7 @@ impl App {
         let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
             return;
         };
-        let (Some(key), Some(art)) = (item.id.clone(), item.artwork().map(str::to_owned)) else {
+        let (Some(key), Some(art)) = (item.id.clone(), item.artwork().cloned()) else {
             return;
         };
         if !self.posters.claim(&key) {
@@ -329,7 +329,7 @@ impl App {
         };
         let paginated = matches!(
             screen.source,
-            Source::Section(_) | Source::Hub(_) | Source::Refined(_)
+            Source::Section(_) | Source::Listing(_) | Source::Refined(_)
         );
         let more_available = (screen.paged as i64) < screen.total;
 
@@ -385,7 +385,7 @@ impl App {
             Source::Section(section) => self.open_library(title, section),
             source @ (Source::Children(_)
             | Source::Search(_)
-            | Source::Hub(_)
+            | Source::Listing(_)
             | Source::Playlist(_)
             | Source::Refined(_)
             | Source::Sorts(_)
@@ -433,14 +433,7 @@ impl App {
 
     fn open(&mut self, title: String, source: Source) {
         self.status = None;
-        self.spawn(move |server| async move {
-            let container = fetch(&server, &source).await?;
-            Ok(Load::Screen {
-                title,
-                source,
-                container,
-            })
-        });
+        self.spawn(move |server| async move { fetch(&server, title, source).await });
     }
 
     fn spawn<F, Fut>(&mut self, build: F)
@@ -497,12 +490,38 @@ impl App {
                 let total = container.total();
                 let rows = match &source {
                     Source::Search(_) => search_rows(container),
-                    Source::Sorts(refine) => sort_rows(container, refine),
-                    Source::Filters(refine) => filter_rows(container, refine),
-                    Source::Letters(refine) => letter_rows(container, refine),
-                    Source::Values { refine, param, .. } => value_rows(container, refine, param),
                     _ => container.items.into_iter().map(Row::Item).collect(),
                 };
+                self.place(Screen::new(title, source, rows, total));
+            }
+            Load::Menu {
+                title,
+                source,
+                menu,
+            } => {
+                // A menu arrives whole, so what is on screen is all there is: the count is
+                // the list's own length rather than anything the server said about it, and
+                // nothing here ever pages.
+                let refine = match &source {
+                    Source::Sorts(refine)
+                    | Source::Filters(refine)
+                    | Source::Letters(refine)
+                    | Source::Values { refine, .. } => refine.clone(),
+                    other => {
+                        self.status = Some(format!("{other:?} is not a menu"));
+                        return;
+                    }
+                };
+                let rows = match menu {
+                    Menu::Sorts(sorts) => sort_rows(sorts, &refine),
+                    Menu::Facets(facets) => filter_rows(facets, &refine),
+                    Menu::Letters(letters) => letter_rows(letters, &refine),
+                    Menu::Values(choices) => match &source {
+                        Source::Values { param, .. } => value_rows(choices, &refine, param),
+                        _ => Vec::new(),
+                    },
+                };
+                let total = rows.len() as i64;
                 self.place(Screen::new(title, source, rows, total));
             }
             Load::Library {
@@ -515,7 +534,12 @@ impl App {
                 for hub in hubs.hubs {
                     let Some(hub_title) = hub.title else { continue };
                     // Only a shelf the server says it has more of is worth opening.
-                    let key = hub.more.unwrap_or(false).then_some(hub.key).flatten();
+                    let key = hub
+                        .more
+                        .unwrap_or(false)
+                        .then_some(hub.key)
+                        .flatten()
+                        .map(Listing::new);
                     push_group(&mut rows, &hub_title, key, hub.items);
                 }
 
@@ -535,12 +559,7 @@ impl App {
                     self.status = Some("that item is not on this server".into());
                     return;
                 };
-                match playback::Request::starting_at(
-                    &self.server,
-                    item,
-                    self.how.quality,
-                    offset_ms,
-                ) {
+                match playback::Request::starting_at(&self.server, item, offset_ms) {
                     Err(reason) => self.status = Some(reason),
                     Ok(request) => self.launch(request),
                 }
@@ -609,21 +628,38 @@ impl App {
 async fn page_of(server: &Server, source: &Source, page: Page) -> Result<Container> {
     match source {
         Source::Section(id) => server.section_items(id, page).await,
-        Source::Hub(key) => server.container(key, Some(page)).await,
+        Source::Listing(key) => server.listing(key, Some(page)).await,
         Source::Playlist(id) => server.playlist(id, Some(page)).await,
-        Source::Refined(refine) => server.container(&refine.path(), Some(page)).await,
+        Source::Refined(refine) => server.refined(refine, Some(page)).await,
         other => bail!("{other:?} is not a list that can be paged through"),
     }
 }
 
-/// Everything mpv and the timeline endpoint need for one item, or why it cannot be
-/// played. Kept separate from spawning so the decision is testable on its own.
-async fn fetch(server: &Server, source: &Source) -> Result<Container> {
-    match source {
-        Source::Section(_) | Source::Hub(_) | Source::Playlist(_) | Source::Refined(_) => {
+/// Whatever one screen is made of, fetched. A menu comes back typed rather than as a
+/// response to be picked over, so which of the two a source produces is settled here and
+/// nowhere else.
+async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
+    // The menus are short lists the server hands over whole.
+    let menu = match &source {
+        Source::Sorts(refine) => Some(Menu::Sorts(server.sorts(&refine.section).await?)),
+        Source::Filters(refine) => Some(Menu::Facets(server.filters(&refine.section).await?)),
+        Source::Letters(refine) => Some(Menu::Letters(server.letters(&refine.section).await?)),
+        Source::Values { key, .. } => Some(Menu::Values(server.values(key).await?)),
+        _ => None,
+    };
+    if let Some(menu) = menu {
+        return Ok(Load::Menu {
+            title,
+            source,
+            menu,
+        });
+    }
+
+    let container = match &source {
+        Source::Section(_) | Source::Listing(_) | Source::Playlist(_) | Source::Refined(_) => {
             page_of(
                 server,
-                source,
+                &source,
                 Page {
                     start: 0,
                     size: PAGE_SIZE,
@@ -633,25 +669,26 @@ async fn fetch(server: &Server, source: &Source) -> Result<Container> {
         }
         Source::Children(rating_key) => server.children(rating_key).await,
         Source::Search(query) => server.search(query).await,
-        // The menus are short lists the server hands over whole.
-        Source::Sorts(refine) => server.sorts(&refine.section).await,
-        Source::Filters(refine) => server.filters(&refine.section).await,
-        Source::Letters(refine) => server.letters(&refine.section).await,
-        Source::Values { key, .. } => server.container(key, None).await,
         Source::Sessions => server.sessions().await,
         Source::Home => bail!("home is not fetched through this path"),
         Source::Servers => bail!("the server list does not come from a server"),
         Source::Quality => bail!("the quality ladder does not come from a server"),
-    }
+        other => bail!("{other:?} is a menu, not a list"),
+    }?;
+    Ok(Load::Screen {
+        title,
+        source,
+        container,
+    })
 }
 
-fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<String>, items: Vec<Item>) {
+fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<Listing>, items: Vec<Item>) {
     rows.extend(group(title, key, items));
 }
 
 /// A heading plus its items, or nothing at all: an empty group must not leave a heading
 /// stranded on screen.
-fn group(title: &str, key: Option<String>, items: Vec<Item>) -> Vec<Row> {
+fn group(title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
     if items.is_empty() {
         return Vec::new();
     }
@@ -776,7 +813,7 @@ mod tests {
             paused: false,
         }));
 
-        app.handle(Msg::Playback(Playback::Queued(Some(Queued {
+        app.handle(Msg::Playback(Playback::Queued(Some(Slot {
             queue_id: 1684,
             version: 1,
             item_id: 22_277,
@@ -1274,7 +1311,7 @@ mod tests {
         assert_eq!(screen.title, "Recently Added");
         assert_eq!(
             screen.source,
-            Source::Hub("/library/sections/1/all?sort=addedAt:desc".into())
+            Source::Listing(Listing::new("/library/sections/1/all?sort=addedAt:desc"))
         );
         assert_eq!(labels(&app), ["Solaris (1972)", "Stalker (1979)"]);
     }
@@ -1604,7 +1641,7 @@ mod tests {
         let (mut app, _rx) = app_against(&mock);
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Continue Watching".into(),
-            source: Source::Hub("/hubs/continueWatching".into()),
+            source: Source::Listing(Listing::new("/hubs/continueWatching")),
             container: container(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"episode","title":"Cautionary Tale","ratingKey":"31000",

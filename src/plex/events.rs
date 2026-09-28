@@ -9,15 +9,13 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::event::Msg;
+use crate::media::events::{Debounce, News};
 use crate::plex::Server;
 
 /// The server also streams per-file scan progress, which arrives in the thousands and
 /// says nothing about what we show. Asking for less is a hint rather than a promise, so
 /// the dispatch below still decides for itself.
 const PATH: &str = "/:/eventsource/notifications?filters=playing,activity";
-
-/// A scan finishes in a burst, and one refresh covers the lot of it.
-const QUIET: Duration = Duration::from_secs(2);
 
 /// Keepalives arrive about every ten seconds, so a stream this silent has died in a
 /// way that never reached us as an error.
@@ -66,17 +64,17 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
 
         while let Some(end) = buffer.find("\n\n") {
             let frame: String = buffer.drain(..end + 2).collect();
-            let Some(change) = changed(&frame) else {
+            let Some(news) = changed(&frame) else {
                 continue;
             };
-            let Some(msg) = debounce.admit(change, Instant::now()) else {
+            let Some(news) = debounce.admit(news, Instant::now()) else {
                 continue;
             };
             tracing::debug!(
                 event = field(&frame, "event").unwrap_or("?"),
                 "the server says something we show has changed"
             );
-            if tx.send(msg).await.is_err() {
+            if tx.send(news.into()).await.is_err() {
                 return Ok(());
             }
         }
@@ -87,47 +85,8 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
     }
 }
 
-/// The quiet window, kept per kind of news rather than shared.
-///
-/// A session reports itself every few seconds, so one shared window would let heartbeats
-/// swallow the stop that follows them - and the stop is the one every other screen is
-/// waiting for, because it is what settles a view offset.
-#[derive(Default)]
-struct Debounce {
-    settled: Option<Instant>,
-    playing: Option<Instant>,
-}
-
-impl Debounce {
-    /// What to send for this change, or nothing where news of the same kind went out too
-    /// recently to be worth repeating. `now` is passed in so the rule can be tested
-    /// without waiting for it.
-    fn admit(&mut self, change: Change, now: Instant) -> Option<Msg> {
-        let (last, msg) = match change {
-            Change::Settled => (&mut self.settled, Msg::Refresh),
-            Change::Playing => (&mut self.playing, Msg::Sessions),
-        };
-        if last.is_some_and(|at| now.duration_since(at) < QUIET) {
-            return None;
-        }
-        *last = Some(now);
-        Some(msg)
-    }
-}
-
-/// What a frame says has moved on, where it says anything at all.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Change {
-    /// Something we show has settled on a new value - a stop, or a finished scan. Every
-    /// screen may be showing it, so every screen is refreshed.
-    Settled,
-    /// A session is part way through. Only the sessions screen shows this, and it arrives
-    /// for as long as anybody is watching anything.
-    Playing,
-}
-
 /// Whether a frame is the server telling us that something we show has moved on.
-fn changed(frame: &str) -> Option<Change> {
+fn changed(frame: &str) -> Option<News> {
     let (Some(kind), Some(data)) = (field(frame, "event"), field(frame, "data")) else {
         return None;
     };
@@ -147,8 +106,8 @@ fn changed(frame: &str) -> Option<Change> {
         // instance's too. Letting ours through costs one extra refresh at the moment we
         // were about to refresh anyway.
         "playing" => match data["PlaySessionStateNotification"]["state"] == "stopped" {
-            true => Some(Change::Settled),
-            false => Some(Change::Playing),
+            true => Some(News::Settled),
+            false => Some(News::Playing),
         },
         // A scan finished. The thousands of per-file updates leading up to it say
         // nothing that is still true by the end.
@@ -158,7 +117,7 @@ fn changed(frame: &str) -> Option<Change> {
                 && activity["Activity"]["type"]
                     .as_str()
                     .is_some_and(|kind| kind.starts_with("library.update."));
-            ended.then_some(Change::Settled)
+            ended.then_some(News::Settled)
         }
         _ => None,
     }
@@ -201,10 +160,7 @@ mod tests {
     /// be showing that item, so it is news everywhere.
     #[test]
     fn anyone_finishing_with_something_is_news_everywhere() {
-        assert_eq!(
-            changed(&playing("a-phone", "stopped")),
-            Some(Change::Settled)
-        );
+        assert_eq!(changed(&playing("a-phone", "stopped")), Some(News::Settled));
     }
 
     /// A session part way through changes the list of what is playing and nothing else, so
@@ -214,7 +170,7 @@ mod tests {
         for state in ["playing", "paused", "buffering"] {
             assert_eq!(
                 changed(&playing("a-phone", state)),
-                Some(Change::Playing),
+                Some(News::Playing),
                 "{state}"
             );
         }
@@ -224,49 +180,18 @@ mod tests {
     /// instance sharing that config is indistinguishable from us here. Both are news.
     #[test]
     fn a_session_wearing_our_own_identity_is_still_news() {
-        assert_eq!(changed(&playing(US, "stopped")), Some(Change::Settled));
-        assert_eq!(changed(&playing(US, "playing")), Some(Change::Playing));
+        assert_eq!(changed(&playing(US, "stopped")), Some(News::Settled));
+        assert_eq!(changed(&playing(US, "playing")), Some(News::Playing));
     }
 
     #[test]
     fn a_finished_scan_is_news_but_the_running_commentary_is_not() {
         assert_eq!(
             changed(&activity("ended", "library.update.section")),
-            Some(Change::Settled)
+            Some(News::Settled)
         );
         assert!(changed(&activity("started", "library.update.section")).is_none());
         assert!(changed(&activity("updated", "library.update.section")).is_none());
-    }
-
-    /// The two quiet windows are separate. A session reports itself every few seconds, and
-    /// with one shared window the heartbeat arriving just before a stop would swallow it -
-    /// losing the only notification that tells every other screen its offsets have moved.
-    #[test]
-    fn a_heartbeat_does_not_swallow_the_stop_that_follows_it() {
-        let mut debounce = Debounce::default();
-        let now = Instant::now();
-
-        assert!(matches!(
-            debounce.admit(Change::Playing, now),
-            Some(Msg::Sessions)
-        ));
-        // Well inside the quiet window, and still admitted, because it is other news.
-        assert!(matches!(
-            debounce.admit(Change::Settled, now),
-            Some(Msg::Refresh)
-        ));
-    }
-
-    /// Within its own window, news of a kind already sent is dropped - that is what keeps a
-    /// session's few-second heartbeat from redrawing the screen at that rate.
-    #[test]
-    fn news_of_a_kind_already_sent_waits_for_the_quiet_window_to_pass() {
-        let mut debounce = Debounce::default();
-        let now = Instant::now();
-
-        assert!(debounce.admit(Change::Playing, now).is_some());
-        assert!(debounce.admit(Change::Playing, now + QUIET / 2).is_none());
-        assert!(debounce.admit(Change::Playing, now + QUIET).is_some());
     }
 
     #[test]

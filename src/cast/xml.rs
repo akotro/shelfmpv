@@ -245,7 +245,7 @@ mod tests {
 #[cfg(test)]
 mod document {
     use super::*;
-    use crate::plex::timeline::Queued;
+    use crate::plex::timeline::Slot;
 
     fn target() -> Target {
         Target::new("server-1", "https://pms.example.com:32400")
@@ -302,7 +302,7 @@ mod document {
     #[test]
     fn a_queued_item_points_the_controller_at_the_queue_and_not_at_itself() {
         let mut snapshot = now(Kind::Video);
-        snapshot.queued = Some(Queued {
+        snapshot.queued = Some(Slot {
             queue_id: 1684,
             version: 1,
             item_id: 22277,

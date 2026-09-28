@@ -2,11 +2,15 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method as Verb, RequestBuilder};
 use serde::Deserialize;
 
 use super::wire::{Container, Envelope};
-use crate::media::Listing;
+use crate::event::Refine;
+use crate::media::{
+    Art, Built, Change, Choice, Facet, Follow, Letter, Listing, Method, PageItems, Playable, Queue,
+    Queued, Session, Sort,
+};
 use crate::quality::Quality;
 
 pub const PLEX_TV: &str = "https://plex.tv";
@@ -20,12 +24,11 @@ const MARKERS: &str = "?includeMarkers=1";
 /// Where every playlist is listed. This is the server's own key for the "see all"
 /// behind its Recent Playlists shelf, rather than a path of our choosing, so home
 /// reaches playlists the same way the shelf would have.
-pub const PLAYLISTS: &str =
-    "/playlists/all?type=15&sort=lastViewedAt:desc&playlistType=video,audio";
+const PLAYLISTS: &str = "/playlists/all?type=15&sort=lastViewedAt:desc&playlistType=video,audio";
 
 /// Everything playing on the server. Doubles as the key on home's way in to it, the way
 /// `PLAYLISTS` does, so that one path names the list wherever it is reached from.
-pub const SESSIONS: &str = "/status/sessions";
+const SESSIONS: &str = "/status/sessions";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// A LAN address either answers at once or is not there at all, so waiting the full probe
@@ -120,7 +123,7 @@ impl Http {
         &self.plex_tv
     }
 
-    pub fn request(&self, method: Method, url: &str) -> RequestBuilder {
+    pub fn request(&self, method: Verb, url: &str) -> RequestBuilder {
         self.client.request(method, url)
     }
 
@@ -294,8 +297,8 @@ async fn read(request: RequestBuilder, verb: &str, path: &str) -> Result<Contain
         .text()
         .await?;
 
-    let envelope: Envelope =
-        serde_json::from_str(&body).with_context(|| format!("parsing MediaContainer from {path}"))?;
+    let envelope: Envelope = serde_json::from_str(&body)
+        .with_context(|| format!("parsing MediaContainer from {path}"))?;
     Ok(envelope.media_container)
 }
 
@@ -305,25 +308,28 @@ fn encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-/// What kind of thing a play queue holds. Plex wants this stated up front rather than
-/// inferring it from the item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Queue {
-    Audio,
-    Video,
-}
-
-impl Queue {
-    fn as_str(self) -> &'static str {
-        match self {
-            Queue::Audio => "audio",
-            Queue::Video => "video",
-        }
+/// A created queue, said in the words the playlist wants it in. The naming is claimed
+/// only where the server offered one, which is every queue it built itself.
+fn queued(container: Container) -> Queued {
+    Queued {
+        named: container.play_queue_id.map(|id| Built {
+            id,
+            // Every queue observed so far starts at one, and a queue with no version is
+            // still a queue worth naming.
+            version: container.play_queue_version.unwrap_or(1),
+        }),
+        items: container.page().items,
     }
 }
 
-/// What the server made of opening a file as it stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Plex wants the kind of queue stated up front rather than inferring it from the item.
+fn queue_name(queue: Queue) -> &'static str {
+    match queue {
+        Queue::Audio => "audio",
+        Queue::Video => "video",
+    }
+}
+
 /// Which file is wanted and how much of it, as both questions about a file need told.
 ///
 /// An item can hold more than one version of the same thing and a version more than one
@@ -337,6 +343,10 @@ pub struct Wanted<'a> {
     pub media_index: usize,
     pub part_index: usize,
     pub quality: Quality,
+    /// Where the file itself is, for playing it as it stands. Plex names a file by a
+    /// path of its own that nothing derives from the indices, so the caller carries it
+    /// here rather than the backend working it back out.
+    pub file: &'a str,
     /// A subtitle to burn into the picture, where one is wanted and mpv cannot lay it over
     /// the top itself. Only ever a stream of the file being converted.
     pub subtitle: Option<String>,
@@ -388,7 +398,8 @@ impl Wanted<'_> {
     }
 }
 
-pub struct Decision {
+/// What the server made of opening a file as it stands.
+struct Decision {
     code: Option<i64>,
     text: Option<String>,
 }
@@ -418,14 +429,14 @@ impl Decision {
     /// only "it plays as it is" will do. Where a ceiling was named, a conversion is the
     /// point - and so is being told none is needed, which is what a file already under the
     /// ceiling gets.
-    pub fn allows(&self, quality: &Quality) -> bool {
+    fn allows(&self, quality: &Quality) -> bool {
         self.code.is_none_or(|code| {
             code == DIRECT_PLAY_OK || (quality.converts() && code == CONVERSION_OK)
         })
     }
 
     /// Why not, in the server's own words wherever it gave any.
-    pub fn refusal(&self) -> String {
+    fn refusal(&self) -> String {
         match (&self.text, self.code) {
             (Some(text), _) => text.clone(),
             (None, Some(code)) => format!("the server would not play this (code {code})"),
@@ -479,14 +490,32 @@ impl Server {
         &self.http
     }
 
-    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub fn request(&self, method: Verb, path: &str) -> RequestBuilder {
         self.http
             .request(method, &format!("{}{}", self.base, path))
             .header("X-Plex-Token", &self.token)
     }
 
     pub fn get(&self, path: &str) -> RequestBuilder {
-        self.request(Method::GET, path)
+        self.request(Verb::GET, path)
+    }
+
+    /// Open a list the server itself named. What is inside the handle is one of our own
+    /// paths, because this is the backend that put it there.
+    pub async fn listing(&self, listing: &Listing, page: Option<Page>) -> Result<Container> {
+        self.container(listing.as_str(), page).await
+    }
+
+    /// Where every playlist is listed, as a handle home can hang on a heading. A method
+    /// rather than a constant because the answer is the backend's to give.
+    pub fn playlists_listing(&self) -> Listing {
+        Listing::new(PLAYLISTS)
+    }
+
+    /// Where everything playing is listed. Home puts this on a heading and
+    /// `src/app/keys.rs` compares against it, which is why it has to be sayable twice.
+    pub fn sessions_listing(&self) -> Listing {
+        Listing::new(SESSIONS)
     }
 
     pub async fn container(&self, path: &str, page: Option<Page>) -> Result<Container> {
@@ -501,7 +530,7 @@ impl Server {
     }
 
     /// The same as `container`, for the endpoints that are not a GET.
-    async fn send(&self, method: Method, path: &str) -> Result<Container> {
+    async fn send(&self, method: Verb, path: &str) -> Result<Container> {
         let verb = method.to_string();
         read(self.request(method, path), &verb, path).await
     }
@@ -526,26 +555,75 @@ impl Server {
             .await
     }
 
-    /// The orderings a section offers. Each one names its key and which way round it is
-    /// normally wanted, and the set differs by library type: films can sort by resolution,
-    /// music by play count.
-    pub async fn sorts(&self, section: &str) -> Result<Container> {
-        self.container(&format!("/library/sections/{section}/sorts"), None)
-            .await
+    /// The orderings a section offers. The set differs by library type: films can sort by
+    /// resolution, music by play count.
+    pub async fn sorts(&self, section: &str) -> Result<Vec<Sort>> {
+        Ok(self
+            .container(&format!("/library/sections/{section}/sorts"), None)
+            .await?
+            .sorts())
     }
 
     /// What a section can be narrowed by. A facet names the parameter it sets and, unless
     /// it is a plain yes-or-no, where its possible values are listed.
-    pub async fn filters(&self, section: &str) -> Result<Container> {
-        self.container(&format!("/library/sections/{section}/filters"), None)
-            .await
+    pub async fn filters(&self, section: &str) -> Result<Vec<Facet>> {
+        Ok(self
+            .container(&format!("/library/sections/{section}/filters"), None)
+            .await?
+            .facets())
     }
 
     /// The letters a section's titles start with. Each one is a path segment rather than
     /// a query parameter: the items behind `A` live at `.../firstCharacter/A`.
-    pub async fn letters(&self, section: &str) -> Result<Container> {
-        self.container(&format!("/library/sections/{section}/firstCharacter"), None)
-            .await
+    pub async fn letters(&self, section: &str) -> Result<Vec<Letter>> {
+        Ok(self
+            .container(&format!("/library/sections/{section}/firstCharacter"), None)
+            .await?
+            .letters())
+    }
+
+    /// The values one facet can be narrowed to, from wherever the facet said they were.
+    pub async fn values(&self, values: &Listing) -> Result<Vec<Choice>> {
+        Ok(self.listing(values, None).await?.choices())
+    }
+
+    /// A section's list as a refinement now describes it. Spelling the query is the
+    /// backend's job, which is why the refinement travels here in pieces.
+    pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<Container> {
+        self.container(&refined_path(refine), page).await
+    }
+
+    /// Everything that follows the chosen item, the item itself among it and in place.
+    ///
+    /// Working out where a season ends and the next one begins is the server's job rather
+    /// than ours, so this is one question instead of a walk up the show. A queue also
+    /// arrives with its `Stream` and `Marker` elements already on it, unlike a listing, so
+    /// there is nothing further to fetch for the tracks or the intro markers.
+    pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
+        let created = match follow {
+            Follow::Item(kind) => self.create_queue(*kind, id).await,
+            // The starting item is named, so the server centres its window on it rather
+            // than handing back the top of the playlist.
+            Follow::Playlist {
+                id: playlist,
+                queue,
+            } => self.create_playlist_queue(*queue, playlist, id).await,
+        }?;
+
+        let entire =
+            created.play_queue_total_count.unwrap_or_default() <= created.items.len() as i64;
+        let Some(queue_id) = created.play_queue_id.filter(|_| !entire) else {
+            return Ok(queued(created));
+        };
+
+        match self.play_queue(queue_id).await {
+            Ok(whole) => Ok(queued(whole)),
+            Err(e) => {
+                // The window we already have is a shorter playlist, not a broken one.
+                tracing::warn!("could not read the whole play queue: {e:#}");
+                Ok(queued(created))
+            }
+        }
     }
 
     /// Hand the server an item and let it work out what follows: the rest of the season,
@@ -556,7 +634,7 @@ impl Server {
     /// than an error - a missing machine identifier, a wrong one, and a bare
     /// `/library/metadata/...` in place of the `server://` URI - so an empty result is
     /// treated as the failure it is.
-    pub async fn create_queue(&self, kind: Queue, id: &str) -> Result<Container> {
+    async fn create_queue(&self, kind: Queue, id: &str) -> Result<Container> {
         let machine = self
             .machine_id
             .as_deref()
@@ -565,11 +643,11 @@ impl Server {
         let uri = format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{id}");
         let path = format!(
             "/playQueues?type={}&continuous=1&includeMarkers=1&uri={}",
-            kind.as_str(),
+            queue_name(kind),
             encode(&uri),
         );
 
-        self.queue(&path, id).await
+        self.create(&path, id).await
     }
 
     /// Queue a playlist rather than the item's own surroundings. A track picked out of a
@@ -578,7 +656,7 @@ impl Server {
     /// `key` says where in the playlist to start; without it the server begins at the top
     /// whatever was chosen. `type` is the one parameter that cannot be left out - the
     /// server answers `400` rather than guessing it from the playlist.
-    pub async fn create_playlist_queue(
+    async fn create_playlist_queue(
         &self,
         kind: Queue,
         playlist: &str,
@@ -586,15 +664,15 @@ impl Server {
     ) -> Result<Container> {
         let path = format!(
             "/playQueues?type={}&playlistID={playlist}&key={}&includeMarkers=1",
-            kind.as_str(),
+            queue_name(kind),
             encode(&format!("/library/metadata/{id}")),
         );
 
-        self.queue(&path, id).await
+        self.create(&path, id).await
     }
 
-    async fn queue(&self, path: &str, id: &str) -> Result<Container> {
-        let container = self.send(Method::POST, path).await?;
+    async fn create(&self, path: &str, id: &str) -> Result<Container> {
+        let container = self.send(Verb::POST, path).await?;
         if container.items.is_empty() {
             bail!("the server built an empty play queue for {id}");
         }
@@ -608,7 +686,7 @@ impl Server {
     /// to: a 4K HEVC mkv comes back as "no direct play video profile exists" even though
     /// it plays perfectly. With it, and with the version named exactly, the question
     /// becomes the one actually being asked - can this file be served as it is.
-    pub async fn decide(&self, wanted: &Wanted<'_>) -> Result<Decision> {
+    async fn decide(&self, wanted: &Wanted<'_>) -> Result<Decision> {
         let path = format!(
             "/{}/:/transcode/universal/decision?hasMDE=1&{}",
             wanted.kind,
@@ -622,16 +700,66 @@ impl Server {
         Ok(Decision::of(&container))
     }
 
-    /// Where to point mpv for a converted stream, and the name the session will go by.
+    /// Settle how to play a file, having first asked the server whether it is willing.
     ///
-    /// Naming the session ourselves is what makes it ours to end: the server takes the
-    /// name from the request rather than inventing one, so it can be stopped later without
-    /// having to find it again.
+    /// Asking is what turns "this player cannot open that" into a sentence, instead of
+    /// into an mpv that appears and dies a second later. Only a stated refusal stops
+    /// anything: a server that cannot be asked at all - an older one, or an answer in a
+    /// shape we do not recognise - is no reason not to play, because opening the file
+    /// without asking first is what this has always done and it usually works.
     ///
-    /// Building this does not start anything. The server registers the session when mpv
-    /// fetches this url and only begins converting when mpv asks for the playlist behind
-    /// it, so a queue of these costs nothing until mpv reaches each one.
-    pub fn transcode_url(&self, wanted: &Wanted<'_>, session: &str) -> String {
+    /// Two requests go out where Jellyfin would make one, and that is this backend's
+    /// business rather than the caller's. The judgement and the url answer the same
+    /// question and so arrive together.
+    pub async fn resolve(&self, wanted: &Wanted<'_>) -> Result<Playable> {
+        match self.decide(wanted).await {
+            Ok(decision) if !decision.allows(&wanted.quality) => bail!("{}", decision.refusal()),
+            Ok(_) => {}
+            Err(e) => tracing::debug!(id = wanted.id, "could not ask whether this plays: {e:#}"),
+        }
+        Ok(self.settle(wanted))
+    }
+
+    /// The same, for something queued up behind whatever was chosen.
+    ///
+    /// Nothing is asked. A season is queued in full the moment one episode of it starts
+    /// and most of it is never reached, so a question apiece would be a round trip each
+    /// to settle something that usually never comes up. What is playing now is the only
+    /// thing worth refusing, and that goes through `resolve`.
+    pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
+        Ok(self.settle(wanted))
+    }
+
+    /// Where to point mpv, and what it has to say for itself once it gets there.
+    ///
+    /// Building this starts nothing. The server hears about a conversion when mpv fetches
+    /// the url and only begins converting when mpv asks for the playlist behind it, which
+    /// is what makes a queue of these cheap until mpv reaches each one.
+    fn settle(&self, wanted: &Wanted<'_>) -> Playable {
+        let mut headers = vec![self.auth_header()];
+        if !wanted.quality.converts() {
+            return Playable {
+                url: self.part_url(wanted.file),
+                headers,
+                session: None,
+                method: Method::Direct,
+            };
+        }
+
+        // Naming the conversion ourselves is what makes it ours to end: the server takes
+        // the name from the request rather than inventing one, so it can be stopped again
+        // later without having to go and find it.
+        let session = Session::new(uuid::Uuid::new_v4().to_string(), wanted.kind);
+        headers.push(self.profile_header());
+        Playable {
+            url: self.transcode_url(wanted, session.id()),
+            headers,
+            session: Some(session),
+            method: Method::Transcode,
+        }
+    }
+
+    fn transcode_url(&self, wanted: &Wanted<'_>, session: &str) -> String {
         format!(
             "{}/{}/:/transcode/universal/start.m3u8?session={}&offset=0&\
              segmentDuration={SEGMENT_SECS}&{}",
@@ -647,10 +775,11 @@ impl Server {
     ///
     /// A session mpv never reached was never registered, so stopping one is a no-op rather
     /// than an error, which is what makes stopping all of them at the end safe.
-    pub async fn stop_transcode(&self, kind: &str, session: &str) -> Result<()> {
+    pub async fn stop(&self, session: &Session) -> Result<()> {
         let path = format!(
-            "/{kind}/:/transcode/universal/stop?session={}",
-            encode(session)
+            "/{}/:/transcode/universal/stop?session={}",
+            session.kind(),
+            encode(session.id())
         );
         let response = self.get(&path).send().await?;
         response.error_for_status()?;
@@ -660,16 +789,16 @@ impl Server {
     /// The header mpv has to send for itself. It fetches the playlist and every segment,
     /// and the server answers those as whatever profile the request claims to be, so the
     /// claim has to travel with mpv rather than only with our own decision call.
-    pub fn profile_header(&self) -> String {
+    fn profile_header(&self) -> String {
         format!("X-Plex-Client-Profile-Name: {CONVERTING_PROFILE}")
     }
 
     /// Read a queue back in full. Creating one only answers with a window onto it - 21 of
     /// 24 episodes, in the case that prompted this - and `window` is the only lever that
     /// widens it. The container headers that page every other endpoint are ignored here.
-    pub async fn play_queue(&self, id: i64) -> Result<Container> {
+    async fn play_queue(&self, id: i64) -> Result<Container> {
         self.send(
-            Method::GET,
+            Verb::GET,
             &format!("/playQueues/{id}?window={QUEUE_WINDOW}&includeMarkers=1"),
         )
         .await
@@ -682,23 +811,23 @@ impl Server {
             .await
     }
 
-    pub async fn metadata(&self, id: &str) -> Result<Listing> {
+    pub async fn metadata(&self, id: &str) -> Result<PageItems> {
         Ok(self
             .container(&format!("/library/metadata/{id}{MARKERS}"), None)
             .await?
-            .listing())
+            .page())
     }
 
     /// Plex takes a comma-separated list here, so a whole season's worth of detail costs
     /// one request rather than one per episode.
-    pub async fn metadata_many(&self, rating_keys: &[&str]) -> Result<Listing> {
+    pub async fn metadata_many(&self, rating_keys: &[&str]) -> Result<PageItems> {
         Ok(self
             .container(
                 &format!("/library/metadata/{}{MARKERS}", rating_keys.join(",")),
                 None,
             )
             .await?
-            .listing())
+            .page())
     }
 
     /// Seasons of a show, or episodes of a season. Plex does not describe this path,
@@ -719,14 +848,14 @@ impl Server {
     /// The same call, asked to include the `Stream` records it otherwise leaves out. Worth
     /// the extra payload only for a handful of children at a time - which is what an album
     /// is, and why it is not how whole pages of a library are fetched.
-    pub async fn children_described(&self, id: &str) -> Result<Listing> {
+    pub async fn children_described(&self, id: &str) -> Result<PageItems> {
         Ok(self
             .container(
                 &format!("/library/metadata/{id}/children?includeElements=Stream"),
                 None,
             )
             .await?
-            .listing())
+            .page())
     }
 
     /// Everything playing on the server right now, ours included. The whole list arrives
@@ -778,11 +907,11 @@ impl Server {
     }
 
     /// Artwork, scaled by the server so we transfer a poster rather than a still frame.
-    /// `art` is a `thumb`/`art` path out of a `Item`.
-    pub async fn photo(&self, art: &str, width: u32, height: u32) -> Result<Vec<u8>> {
+    /// The handle came from this server's own parser, so what is inside it is a path.
+    pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
         let path = format!(
             "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={}",
-            url::form_urlencoded::byte_serialize(art.as_bytes()).collect::<String>()
+            url::form_urlencoded::byte_serialize(art.as_str().as_bytes()).collect::<String>()
         );
         let bytes = self
             .get(&path)
@@ -795,21 +924,26 @@ impl Server {
         Ok(bytes.to_vec())
     }
 
-    /// Direct play URL for a `Part.key`, ready to hand to mpv.
     /// Remember a track choice against the file, so every other Plex client opens on it
     /// too. `allParts` covers multi-part files, which is what the Plex apps send.
-    pub async fn select_streams(
-        &self,
-        part_id: &str,
-        audio_stream_id: Option<&str>,
-        subtitle_stream_id: Option<&str>,
-    ) -> Result<()> {
+    pub async fn select_streams(&self, change: &Change) -> Result<()> {
+        let part_id = change.part_id.as_str();
         let mut query = vec![("allParts", "1")];
-        query.extend(audio_stream_id.map(|id| ("audioStreamID", id)));
-        query.extend(subtitle_stream_id.map(|id| ("subtitleStreamID", id)));
+        query.extend(
+            change
+                .audio_stream_id
+                .as_deref()
+                .map(|id| ("audioStreamID", id)),
+        );
+        query.extend(
+            change
+                .subtitle_stream_id
+                .as_deref()
+                .map(|id| ("subtitleStreamID", id)),
+        );
         tracing::debug!(part_id, ?query, "select streams");
 
-        self.request(Method::PUT, &format!("/library/parts/{part_id}"))
+        self.request(Verb::PUT, &format!("/library/parts/{part_id}"))
             .query(&query)
             .send()
             .await?
@@ -817,6 +951,7 @@ impl Server {
         Ok(())
     }
 
+    /// Direct play URL for a `Part.key`, ready to hand to mpv.
     pub fn part_url(&self, part_key: &str) -> String {
         format!("{}{}", self.base, part_key)
     }
@@ -828,12 +963,198 @@ impl Server {
     }
 }
 
+/// Where a refined list lives, in Plex's spelling. Paging travels in headers, so the query
+/// string carries only the narrowing and the ordering.
+fn refined_path(refine: &Refine) -> String {
+    // A letter is not a query parameter. Passed as one it is quietly ignored and the
+    // whole section comes back, which reads like a working feature until counted.
+    let mut path = match &refine.letter {
+        Some(letter) => format!(
+            "/library/sections/{}/firstCharacter/{}",
+            refine.section, letter.key
+        ),
+        None => format!("/library/sections/{}/all", refine.section),
+    };
+    let mut separator = '?';
+    if let Some(filter) = &refine.filter {
+        path.push(separator);
+        separator = '&';
+        path.push_str(&filter.param);
+        path.push('=');
+        path.push_str(&filter.value);
+    }
+    if let Some(sort) = &refine.sort {
+        path.push(separator);
+        path.push_str("sort=");
+        path.push_str(&sort.key);
+        // Plex spells the descending form of an ordering as its own key with a suffix,
+        // which is how the two keys it hands out collapsed into one on the way in.
+        if sort.descending_by_default {
+            path.push_str(":desc");
+        }
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn movies() -> Refine {
+        Refine::new("1".into(), "Movies".into())
+    }
+
+    fn by_added() -> Sort {
+        Sort {
+            key: "addedAt".into(),
+            label: "Date Added".into(),
+            descending_by_default: true,
+        }
+    }
+
+    fn action() -> crate::event::Narrowing {
+        crate::event::Narrowing {
+            param: "genre".into(),
+            value: "13201".into(),
+            label: "Action".into(),
+        }
+    }
+
+    fn letter_a() -> Letter {
+        Letter {
+            key: "A".into(),
+            label: "A".into(),
+        }
+    }
+
+    #[test]
+    fn an_untouched_section_is_just_its_own_list() {
+        assert_eq!(refined_path(&movies()), "/library/sections/1/all");
+    }
+
+    #[test]
+    fn a_sort_and_a_filter_both_fit_in_the_one_query() {
+        let refine = Refine {
+            sort: Some(by_added()),
+            filter: Some(action()),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/all?genre=13201&sort=addedAt:desc"
+        );
+    }
+
+    #[test]
+    fn either_one_alone_still_opens_the_query_properly() {
+        let sorted = Refine {
+            sort: Some(by_added()),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&sorted),
+            "/library/sections/1/all?sort=addedAt:desc"
+        );
+
+        let narrowed = Refine {
+            filter: Some(action()),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&narrowed),
+            "/library/sections/1/all?genre=13201"
+        );
+    }
+
+    /// An ordering wanted A to Z is the bare key. Only the ones normally wanted the other
+    /// way round get the suffix, which is what makes "Date Added" mean newest first.
+    #[test]
+    fn an_ascending_ordering_goes_out_without_a_direction() {
+        let refine = Refine {
+            sort: Some(Sort {
+                key: "titleSort".into(),
+                label: "Title".into(),
+                descending_by_default: false,
+            }),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/all?sort=titleSort"
+        );
+    }
+
+    /// Changing one must not disturb the other: that is the whole reason the refinement
+    /// is held in pieces rather than as the path it ends up as.
+    #[test]
+    fn replacing_the_filter_leaves_the_sort_where_it_was() {
+        let mut refine = Refine {
+            sort: Some(by_added()),
+            filter: Some(action()),
+            ..movies()
+        };
+        refine.filter = Some(crate::event::Narrowing {
+            param: "genre".into(),
+            value: "9".into(),
+            label: "Horror".into(),
+        });
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/all?genre=9&sort=addedAt:desc"
+        );
+
+        refine.filter = None;
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/all?sort=addedAt:desc"
+        );
+    }
+
+    /// A letter is a different list, not a narrowing of `/all`. Appending it as a query
+    /// parameter returns the whole section, which counts as working until it is counted.
+    #[test]
+    fn a_letter_moves_the_list_rather_than_adding_to_the_query() {
+        let refine = Refine {
+            letter: Some(letter_a()),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/firstCharacter/A"
+        );
+    }
+
+    #[test]
+    fn the_numerals_bucket_keeps_the_escape_the_server_gave_it() {
+        let refine = Refine {
+            letter: Some(Letter {
+                key: "%23".into(),
+                label: "#".into(),
+            }),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/firstCharacter/%23"
+        );
+    }
+
+    #[test]
+    fn a_letter_still_takes_a_filter_and_a_sort_after_it() {
+        let refine = Refine {
+            letter: Some(letter_a()),
+            filter: Some(action()),
+            sort: Some(by_added()),
+            ..movies()
+        };
+        assert_eq!(
+            refined_path(&refine),
+            "/library/sections/1/firstCharacter/A?genre=13201&sort=addedAt:desc"
+        );
+    }
 
     /// A question about one file, which is what both halves of a decision need told.
     fn asking<'a>(
@@ -849,6 +1170,7 @@ mod tests {
             media_index,
             part_index,
             quality,
+            file: "/library/parts/2/file.mkv",
             subtitle: None,
         }
     }
@@ -875,6 +1197,186 @@ mod tests {
 
     fn verdict(body: serde_json::Value) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    /// A queue arrives already carrying the parts and streams a listing leaves out, and
+    /// numbers every slot in it.
+    fn queued_json(key: &str, index: i64) -> serde_json::Value {
+        json!({
+            "ratingKey": key,
+            "type": "episode",
+            "title": format!("Episode {index}"),
+            "index": index,
+            "playQueueItemID": 22_000 + index,
+            "Media": [{ "Part": [{ "key": format!("/library/parts/{key}/file.mkv") }] }],
+        })
+    }
+
+    fn keys_of(items: &[crate::media::Item]) -> Vec<&str> {
+        items.iter().filter_map(|i| i.id.as_deref()).collect()
+    }
+
+    /// The queue is addressed by a URI naming the server, and naming it wrongly is
+    /// answered with an empty queue rather than an error, so the address is worth
+    /// pinning. `continuous` is what carries the queue past the end of a season.
+    #[tokio::test]
+    async fn a_queue_is_asked_for_by_naming_both_the_server_and_the_item() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .and(query_param("type", "video"))
+            .and(query_param("continuous", "1"))
+            .and(query_param(
+                "uri",
+                "server://test-machine/com.plexapp.plugins.library/library/metadata/102",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 3,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2), queued_json("103", 3)],
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        // Asking again for a queue we were already given in full is a wasted round trip.
+        Mock::given(method("GET"))
+            .and(path("/playQueues/7"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&plex)
+            .await;
+
+        let queue = against(&plex)
+            .queue(&Follow::Item(Queue::Video), "102")
+            .await
+            .expect("the server built a queue");
+        assert_eq!(queue.items.len(), 3);
+    }
+
+    /// Creating a queue answers with a window onto it rather than all of it - 21 of 24
+    /// episodes, on the show this was written against - and quietly playing only the
+    /// window looks exactly like a working playlist until the episodes are counted.
+    #[tokio::test]
+    async fn a_queue_longer_than_the_reply_is_read_back_in_full() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 4,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2)],
+                }
+            })))
+            .mount(&plex)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/playQueues/7"))
+            .and(query_param("window", "500"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 4,
+                    "Metadata": (1..=4)
+                        .map(|i| queued_json(&(100 + i).to_string(), i))
+                        .collect::<Vec<_>>(),
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let queue = against(&plex)
+            .queue(&Follow::Item(Queue::Video), "102")
+            .await
+            .expect("the server built a queue");
+        assert_eq!(keys_of(&queue.items), ["101", "102", "103", "104"]);
+    }
+
+    /// A track picked out of a mix is followed by the mix, not by its album. That is a
+    /// different request from the ordinary one: it names the playlist and where in it to
+    /// start, and sends no `server://` URI at all, which is what the server would
+    /// otherwise use to work out the surroundings we are trying not to get.
+    #[tokio::test]
+    async fn a_queue_out_of_a_playlist_names_the_playlist_and_not_the_item() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .and(query_param("type", "audio"))
+            .and(query_param("playlistID", "10681"))
+            // Sent encoded; wiremock matches what it decodes to.
+            .and(query_param("key", "/library/metadata/102"))
+            .and(query_param_is_missing("uri"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": {
+                    "playQueueID": 7,
+                    "playQueueTotalCount": 2,
+                    "Metadata": [queued_json("101", 1), queued_json("102", 2)],
+                }
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        let follow = Follow::Playlist {
+            id: "10681".into(),
+            queue: Queue::Audio,
+        };
+        let queue = against(&plex)
+            .queue(&follow, "102")
+            .await
+            .expect("the server built a queue");
+        assert_eq!(keys_of(&queue.items), ["101", "102"]);
+    }
+
+    /// Three separate mistakes - a missing machine identifier, a wrong one, and a bare
+    /// metadata path in place of the URI - are all answered with `200` and nothing in it.
+    /// An empty queue is the failure it looks like, not a playlist of length zero.
+    #[tokio::test]
+    async fn an_empty_queue_is_treated_as_the_failure_it_is() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "MediaContainer": { "playQueueID": 7, "playQueueTotalCount": 0 }
+            })))
+            .mount(&plex)
+            .await;
+
+        assert!(
+            against(&plex)
+                .queue(&Follow::Item(Queue::Video), "102")
+                .await
+                .is_err(),
+            "an empty queue means the item plays on its own, not that nothing plays"
+        );
+    }
+
+    /// Without a machine identifier there is no URI to ask with, and asking anyway is
+    /// answered with an empty queue, so it is refused before the round trip.
+    #[tokio::test]
+    async fn a_server_that_never_said_its_name_is_not_asked_for_a_queue() {
+        let plex = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/playQueues"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&plex)
+            .await;
+
+        let anonymous = Server::new(
+            Http::new("plexmpv-test").expect("client"),
+            plex.uri(),
+            "token".into(),
+            None,
+        );
+        assert!(anonymous
+            .queue(&Follow::Item(Queue::Video), "102")
+            .await
+            .is_err());
     }
 
     /// The two things that took longest to find out. A decision asked for a profile Plex
@@ -1057,9 +1559,128 @@ mod tests {
             .await;
 
         against(&plex)
-            .stop_transcode("video", "abc-123")
+            .stop(&Session::new("abc-123", "video"))
             .await
             .expect("the server took it");
+    }
+
+    /// Unless a ceiling was asked for, the file itself, by its own url, with no
+    /// conversion to clean up afterwards.
+    #[tokio::test]
+    async fn the_file_itself_is_fetched_directly_and_leaves_nothing_behind() {
+        let playable = somewhere()
+            .follower(&asking("video", "901", 0, 0, Quality::Original))
+            .await
+            .expect("nothing to ask about");
+
+        assert_eq!(playable.url, "http://server:32400/library/parts/2/file.mkv");
+        assert_eq!(playable.method, Method::Direct);
+        assert_eq!(
+            playable.session, None,
+            "nothing started, so nothing to stop"
+        );
+        assert_eq!(
+            playable.headers,
+            ["X-Plex-Token: token"],
+            "a file played as it is was never agreed as a profile at all"
+        );
+    }
+
+    /// A ceiling makes it a conversion, named up front so that it is ours to end, and
+    /// fetched under the profile it was agreed as: mpv fetches the playlist and every
+    /// segment itself, and the server answers those as whatever the request claims to be.
+    #[tokio::test]
+    async fn a_ceiling_turns_it_into_a_conversion_it_names_and_claims_a_profile_for() {
+        let playable = somewhere()
+            .follower(&asking("video", "901", 0, 0, "4 Mbps".parse().unwrap()))
+            .await
+            .expect("nothing to ask about");
+
+        let session = playable.session.clone().expect("a conversion is named");
+        assert_eq!(playable.method, Method::Transcode);
+        assert!(
+            playable
+                .url
+                .contains("/video/:/transcode/universal/start.m3u8"),
+            "{}",
+            playable.url
+        );
+        assert!(
+            playable.url.contains(&format!("session={}", session.id())),
+            "{}",
+            playable.url
+        );
+        assert!(
+            playable.url.contains("maxVideoBitrate=4000"),
+            "{}",
+            playable.url
+        );
+        assert_eq!(
+            playable.headers,
+            [
+                "X-Plex-Token: token",
+                "X-Plex-Client-Profile-Name: Plex Home Theater"
+            ]
+        );
+    }
+
+    /// mpv is handed the whole queue at once and each item is its own conversion, so two
+    /// of them sharing a name would have one stopping the other's stream.
+    #[tokio::test]
+    async fn every_conversion_is_named_separately() {
+        let server = somewhere();
+        let four: Quality = "4 Mbps".parse().unwrap();
+        let one = server
+            .follower(&asking("video", "901", 0, 0, four))
+            .await
+            .expect("nothing to ask about");
+        let two = server
+            .follower(&asking("video", "901", 0, 0, four))
+            .await
+            .expect("nothing to ask about");
+
+        assert_ne!(one.session, two.session);
+        assert_ne!(one.url, two.url);
+    }
+
+    /// The whole point of asking first: something that cannot be played says so, instead
+    /// of being found out by an mpv that appears and dies a second later.
+    #[tokio::test]
+    async fn a_file_the_server_refuses_is_never_settled_on() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .respond_with(verdict(json!({
+                "MediaContainer": {
+                    "mdeDecisionCode": 3000,
+                    "mdeDecisionText": "App cannot direct play this item."
+                }
+            })))
+            .mount(&plex)
+            .await;
+
+        let error = against(&plex)
+            .resolve(&asking("video", "901", 0, 0, Quality::Original))
+            .await
+            .expect_err("a stated refusal should stop playback");
+        assert_eq!(error.to_string(), "App cannot direct play this item.");
+    }
+
+    /// A server too old to answer, or answering in a shape we cannot read, is no reason
+    /// to refuse: opening the file without asking at all is what this always used to do.
+    #[tokio::test]
+    async fn a_server_that_cannot_be_asked_is_still_played_from() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/decision"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&plex)
+            .await;
+
+        against(&plex)
+            .resolve(&asking("video", "901", 0, 0, Quality::Original))
+            .await
+            .expect("a server that cannot answer must not block playback");
     }
 
     /// Which shelves home has is the server's to say. How much of each one to put on

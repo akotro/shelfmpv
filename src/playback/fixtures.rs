@@ -2,13 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::media::{Item, Media, Part, Stream, Track};
+use crate::media::{Item, Media, Method, Part, Playable, Session, Stream, Track};
 use crate::mpv;
 
 use super::{Entry, Kind, Selection, StreamIds, Subtitle, Tracks};
-use crate::plex::timeline::Playing;
+use crate::media::progress::Playing;
 use crate::plex::{Http, Server};
-use crate::quality::Quality;
 
 use wiremock::MockServer;
 
@@ -34,7 +33,7 @@ pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
 
 pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
     Entry {
-        url: "http://server/part".into(),
+        file: "/library/parts/1/file.mkv".into(),
         title: "Andor - S01E01".into(),
         item: Playing::new("1".into(), "/library/metadata/1".into()),
         start_ms: 0,
@@ -46,7 +45,18 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
         part_index: 0,
         segments: Vec::new(),
         queue_item_id: None,
-        session: None,
+        playable: None,
+    }
+}
+
+/// An entry mpv was handed a conversion of, and so one there is something to tidy up
+/// after.
+pub(crate) fn conversion(session: &str) -> Playable {
+    Playable {
+        url: format!("http://server/video/:/transcode/universal/start.m3u8?session={session}"),
+        headers: Vec::new(),
+        session: Some(Session::new(session, "video")),
+        method: Method::Transcode,
     }
 }
 
@@ -101,7 +111,7 @@ pub(crate) fn episode(id: &str, index: i64) -> Item {
 }
 
 pub(crate) fn entry(id: &str) -> Entry {
-    Entry::from_metadata(&test_server(), &episode(id, 1), Quality::Original).expect("playable")
+    Entry::from_metadata(&test_server(), &episode(id, 1)).expect("playable")
 }
 
 pub(crate) fn keys(entries: &[Entry]) -> Vec<&str> {

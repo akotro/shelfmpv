@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use plexmpv::media::Change;
 use plexmpv::plex::client::{Connection, Resource};
 use plexmpv::plex::{auth, Http, Page};
 use wiremock::matchers::{header, method, path, query_param};
@@ -559,7 +560,11 @@ async fn a_track_choice_is_remembered_against_the_file() {
         .await;
 
     server
-        .select_streams("77", Some("102"), None)
+        .select_streams(&Change {
+            part_id: "77".into(),
+            audio_stream_id: Some("102".into()),
+            subtitle_stream_id: None,
+        })
         .await
         .expect("the audio choice is saved");
 }
@@ -573,7 +578,14 @@ async fn a_rejected_track_choice_is_reported_rather_than_swallowed() {
         .mount(&mock)
         .await;
 
-    assert!(server.select_streams("77", None, Some("0")).await.is_err());
+    assert!(server
+        .select_streams(&Change {
+            part_id: "77".into(),
+            audio_stream_id: None,
+            subtitle_stream_id: Some("0".into()),
+        })
+        .await
+        .is_err());
 }
 
 #[tokio::test]

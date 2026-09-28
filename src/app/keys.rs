@@ -196,10 +196,10 @@ impl App {
                 // Every other heading's key is a hub to be paged through. This one names a
                 // list the server hands over whole and reports changes to, so it is worth
                 // telling apart here rather than everywhere downstream.
-                let source = if key == SESSIONS {
+                let source = if key == self.server.sessions_listing() {
                     Source::Sessions
                 } else {
-                    Source::Hub(key)
+                    Source::Listing(key)
                 };
                 self.open(title, source);
             }

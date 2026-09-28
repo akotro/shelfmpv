@@ -3,9 +3,8 @@
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::plex::timeline::{self, Playing, Report};
-
-use super::Change;
+use crate::media::progress::{Playing, Report};
+use crate::media::Change;
 use crate::plex::Server;
 
 /// A write to Plex, queued rather than awaited: the event loop is the only thing
@@ -22,16 +21,13 @@ pub(super) fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, Joi
     let task = tokio::spawn(async move {
         while let Some(write) = rx.recv().await {
             let failed = match &write {
-                Write::Timeline(item, report) => timeline::post(&server, item, *report)
+                Write::Timeline(item, report) => server
+                    .report(item, *report)
                     .await
                     .err()
                     .map(|e| format!("timeline post failed: {e:#}")),
                 Write::Streams(change) => server
-                    .select_streams(
-                        &change.part_id,
-                        change.audio_stream_id.as_deref(),
-                        change.subtitle_stream_id.as_deref(),
-                    )
+                    .select_streams(change)
                     .await
                     .err()
                     .map(|e| format!("could not save the track choice: {e:#}")),
@@ -48,7 +44,7 @@ pub(super) fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, Joi
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::plex::timeline::State;
+    use crate::media::progress::State;
 
     use super::*;
 

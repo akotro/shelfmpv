@@ -89,8 +89,8 @@ impl Container {
     }
 
     /// The page of items, in the words the rest of the program uses.
-    pub fn listing(self) -> media::Listing {
-        media::Listing {
+    pub fn page(self) -> media::PageItems {
+        media::PageItems {
             items: self.items,
             size: self.size,
             total_size: self.total_size,
@@ -104,6 +104,74 @@ impl Container {
     /// `totalSize` (it only appears on paginated endpoints).
     pub fn total(&self) -> i64 {
         self.total_size.or(self.size).unwrap_or(0)
+    }
+
+    /// The orderings from `/library/sections/{id}/sorts`.
+    ///
+    /// Plex describes an ordering as a pair of keys, one for each direction, plus which of
+    /// the two it is normally wanted in. The descending one of the pair is always the
+    /// other with `:desc` on the end, so the pair collapses to a single key and a
+    /// direction here and `refined` spells the suffix back on.
+    pub fn sorts(self) -> Vec<media::Sort> {
+        self.directories
+            .into_iter()
+            .filter_map(|dir| {
+                Some(media::Sort {
+                    key: dir.key?,
+                    label: dir.title?,
+                    descending_by_default: dir.default_direction.as_deref() == Some("desc"),
+                })
+            })
+            .collect()
+    }
+
+    /// What a section can be narrowed by, from `/library/sections/{id}/filters`.
+    ///
+    /// A `boolean` facet has no list of values behind it: there is only the one choice, so
+    /// picking the facet is picking it. Everything else lists its values at its own key.
+    pub fn facets(self) -> Vec<media::Facet> {
+        self.directories
+            .into_iter()
+            .filter_map(|dir| {
+                let values = match dir.filter_type.as_deref() {
+                    Some("boolean") => None,
+                    _ => Some(media::Listing::new(dir.key?)),
+                };
+                Some(media::Facet {
+                    param: dir.filter?,
+                    label: dir.title?,
+                    values,
+                })
+            })
+            .collect()
+    }
+
+    /// The letters from `/library/sections/{id}/firstCharacter`. The server's key is
+    /// already escaped for a path segment, so it is carried as given rather than rebuilt
+    /// from the label.
+    pub fn letters(self) -> Vec<media::Letter> {
+        self.directories
+            .into_iter()
+            .filter_map(|dir| {
+                Some(media::Letter {
+                    key: dir.key?,
+                    label: dir.title?,
+                })
+            })
+            .collect()
+    }
+
+    /// One facet's values, from wherever the facet said they were listed.
+    pub fn choices(self) -> Vec<media::Choice> {
+        self.directories
+            .into_iter()
+            .filter_map(|dir| {
+                Some(media::Choice {
+                    value: dir.key?,
+                    label: dir.title?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -139,9 +207,6 @@ pub struct Directory {
     /// has no list: there is only the one choice, so picking the facet is picking it.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub filter_type: Option<String>,
-    /// On `/library/sections/{id}/sorts`, the same ordering the other way round.
-    #[serde(default, deserialize_with = "de::opt_string")]
-    pub desc_key: Option<String>,
     /// Which way round a sort is normally wanted: newest first, but titles A to Z.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub default_direction: Option<String>,
@@ -309,9 +374,10 @@ impl From<Metadata> for media::Item {
             smart: wire.smart,
             last_played_at: wire.last_viewed_at,
             added_at: wire.added_at,
-            poster: wire.thumb,
-            backdrop: wire.art,
-            mosaic: wire.composite,
+            // Plex addresses artwork by path, so the path is the whole handle.
+            poster: wire.thumb.map(media::Art::new),
+            backdrop: wire.art.map(media::Art::new),
+            mosaic: wire.composite.map(media::Art::new),
             media: wire.media.into_iter().map(media::Media::from).collect(),
             markers: wire.marker.into_iter().map(media::Marker::from).collect(),
             user: wire.user.map(media::User::from),
@@ -742,7 +808,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(paginated.total(), 168);
-        assert_eq!(paginated.listing().total(), 168);
+        assert_eq!(paginated.page().total(), 168);
 
         let unpaginated = Container {
             size: Some(3),
@@ -784,7 +850,7 @@ mod tests {
 
         let listing = Container::parse(json)
             .expect("envelope should parse")
-            .listing();
+            .page();
 
         assert_eq!(listing.total(), 168);
         let item = &listing.items[0];

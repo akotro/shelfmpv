@@ -2,17 +2,16 @@
 
 use std::time::Instant;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::event::{Epoch, Msg, Playback};
+use crate::media::progress::{Playing, Report};
 use crate::mpv::{self, Ipc, Mpv, Open};
-use crate::plex::timeline::{Playing, Report};
 
 use super::{
-    spawn_writes, Action, Entry, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought,
-    Write,
+    spawn_writes, Action, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought, Write,
 };
 use crate::plex::Server;
 use crate::quality::Quality;
@@ -122,29 +121,6 @@ pub fn play(
     }
 }
 
-/// Ask the server whether a file can be played before starting mpv on it, so that
-/// something this player cannot open says so, rather than being found out by an mpv that
-/// appears and dies a second later.
-///
-/// Only a stated refusal stops anything. A server that cannot be asked at all - an older
-/// one, or an answer in a shape we do not recognise - is no reason not to play: opening
-/// the file without asking first is what this has always done, and it usually works.
-async fn permitted(server: &Server, entry: &Entry, quality: Quality) -> Result<()> {
-    let decision = server.decide(&entry.wanted(quality)).await;
-
-    match decision {
-        Ok(decision) if !decision.allows(&quality) => bail!("{}", decision.refusal()),
-        Ok(_) => Ok(()),
-        Err(e) => {
-            tracing::debug!(
-                title = entry.title,
-                "could not ask whether this plays: {e:#}"
-            );
-            Ok(())
-        }
-    }
-}
-
 /// Carry out one remote command. A failed write means mpv has gone, which the loop is
 /// about to notice by itself, so it is logged rather than propagated.
 async fn obey(ipc: &mut Ipc, command: Command, paused: bool) {
@@ -183,23 +159,20 @@ async fn session(
 ) -> Result<(Report, Playing)> {
     let Request { mut entry, follow } = request;
     with_tracks(&server, &mut entry).await;
-    permitted(&server, &entry, how.quality).await?;
-    let profile = server.profile_header();
+    let playable = server.resolve(&entry.wanted(how.quality)).await?;
     let (mut mpv, mut ipc) = Mpv::spawn(
         &how.mpv,
-        &server.auth_header(),
+        &playable.headers,
         Open {
-            url: &entry.url,
+            url: &playable.url,
             title: &entry.title,
             start_secs: entry.start_secs(),
             tracks: entry.tracks.as_ref(),
             kind: entry.kind,
-            // Only a converted stream needs it, and claiming it for a file being played
-            // as it is would be claiming limits mpv does not have.
-            profile: entry.profile(&profile),
         },
     )
     .await?;
+    entry.playable = Some(playable);
 
     let (writes, writer) = spawn_writes(server.clone());
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
@@ -330,10 +303,14 @@ async fn session(
 /// further, and the server times a stray session out on its own.
 async fn end_conversions(server: &Server, playlist: &Playlist) {
     for entry in playlist.entries() {
-        let Some(session) = &entry.session else {
+        let Some(session) = entry
+            .playable
+            .as_ref()
+            .and_then(|playable| playable.session.as_ref())
+        else {
             continue;
         };
-        if let Err(e) = server.stop_transcode(entry.kind.as_plex(), session).await {
+        if let Err(e) = server.stop(session).await {
             tracing::warn!("could not stop converting {}: {e:#}", entry.title);
         }
     }
@@ -360,9 +337,9 @@ mod tests {
 
         let server = fixtures::stub_server(&plex);
         let mut converted = fixtures::playing(None);
-        converted.session = Some("first".into());
+        converted.playable = Some(fixtures::conversion("first"));
         let mut also = fixtures::playing(None);
-        also.session = Some("second".into());
+        also.playable = Some(fixtures::conversion("second"));
         // An entry played as the file itself started nothing, so there is nothing to stop.
         let direct = fixtures::playing(None);
 
@@ -386,51 +363,5 @@ mod tests {
             })
             .collect();
         assert_eq!(stopped, ["first", "second"]);
-    }
-
-    /// The whole point of asking first: something that cannot be played says so, instead of
-    /// being found out by an mpv that appears and dies a second later.
-    #[tokio::test]
-    async fn a_file_the_server_refuses_never_reaches_mpv() {
-        let plex = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/video/:/transcode/universal/decision"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "MediaContainer": {
-                    "mdeDecisionCode": 3000,
-                    "mdeDecisionText": "App cannot direct play this item."
-                }
-            })))
-            .mount(&plex)
-            .await;
-
-        let error = permitted(
-            &fixtures::stub_server(&plex),
-            &fixtures::playing(None),
-            Quality::Original,
-        )
-        .await
-        .expect_err("a stated refusal should stop playback");
-        assert_eq!(error.to_string(), "App cannot direct play this item.");
-    }
-
-    /// A server too old to answer, or answering in a shape we cannot read, is no reason to
-    /// refuse: opening the file without asking at all is what this always used to do.
-    #[tokio::test]
-    async fn a_server_that_cannot_be_asked_is_still_played_from() {
-        let plex = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/video/:/transcode/universal/decision"))
-            .respond_with(ResponseTemplate::new(400))
-            .mount(&plex)
-            .await;
-
-        permitted(
-            &fixtures::stub_server(&plex),
-            &fixtures::playing(None),
-            Quality::Original,
-        )
-        .await
-        .expect("a server that cannot answer must not block playback");
     }
 }

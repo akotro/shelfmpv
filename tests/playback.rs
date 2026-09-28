@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use plexmpv::media::progress::{Playing, Report, State};
 use plexmpv::mpv::{Event, Ipc, Mpv, Open, Track};
 use plexmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
-use plexmpv::plex::timeline::{self, Playing, Report, State};
 use plexmpv::plex::{Http, Server};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -282,14 +282,13 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
         Duration::from_secs(5),
         Mpv::spawn(
             &player("false"),
-            "X-Plex-Token: SECRET",
+            &["X-Plex-Token: SECRET".to_string()],
             Open {
                 url: "http://server/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
-                profile: None,
             },
         ),
     )
@@ -309,14 +308,13 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
 async fn a_missing_player_says_so() {
     let spawned = Mpv::spawn(
         &player("plexmpv-no-such-player"),
-        "X-Plex-Token: SECRET",
+        &["X-Plex-Token: SECRET".to_string()],
         Open {
             url: "http://server/file.mkv",
             title: "Stalker",
             start_secs: 0.0,
             tracks: None,
             kind: Kind::Video,
-            profile: None,
         },
     )
     .await;
@@ -356,17 +354,17 @@ async fn a_progress_ping_carries_everything_plex_needs_to_resume() {
     let server = test_server(stub.uri());
     let item = Playing::new("901".into(), "/library/metadata/901".into());
 
-    timeline::post(
-        &server,
-        &item,
-        Report {
-            state: State::Playing,
-            time_ms: 120_500,
-            duration_ms: 9_660_000,
-        },
-    )
-    .await
-    .expect("post");
+    server
+        .report(
+            &item,
+            Report {
+                state: State::Playing,
+                time_ms: 120_500,
+                duration_ms: 9_660_000,
+            },
+        )
+        .await
+        .expect("post");
 
     let requests = stub.received_requests().await.expect("recorded");
     let session = requests[0]
@@ -389,17 +387,17 @@ async fn the_stopped_ping_is_what_records_the_watch() {
         .mount(&stub)
         .await;
 
-    timeline::post(
-        &test_server(stub.uri()),
-        &Playing::new("901".into(), "/library/metadata/901".into()),
-        Report {
-            state: State::Stopped,
-            time_ms: 9_000_000,
-            duration_ms: 9_660_000,
-        },
-    )
-    .await
-    .expect("post");
+    test_server(stub.uri())
+        .report(
+            &Playing::new("901".into(), "/library/metadata/901".into()),
+            Report {
+                state: State::Stopped,
+                time_ms: 9_000_000,
+                duration_ms: 9_660_000,
+            },
+        )
+        .await
+        .expect("post");
 }
 
 #[tokio::test]
@@ -411,17 +409,17 @@ async fn a_rejected_ping_is_reported_rather_than_swallowed() {
         .mount(&stub)
         .await;
 
-    let error = timeline::post(
-        &test_server(stub.uri()),
-        &Playing::new("901".into(), "/library/metadata/901".into()),
-        Report {
-            state: State::Playing,
-            time_ms: 0,
-            duration_ms: 1,
-        },
-    )
-    .await
-    .expect_err("401 is a failure");
+    let error = test_server(stub.uri())
+        .report(
+            &Playing::new("901".into(), "/library/metadata/901".into()),
+            Report {
+                state: State::Playing,
+                time_ms: 0,
+                duration_ms: 1,
+            },
+        )
+        .await
+        .expect_err("401 is a failure");
 
     assert!(format!("{error:#}").contains("401"), "{error:#}");
 }
@@ -446,12 +444,8 @@ async fn scrobbling_marks_watched_and_unwatched_on_different_endpoints() {
         .await;
 
     let server = test_server(stub.uri());
-    timeline::scrobble(&server, "901", true)
-        .await
-        .expect("watched");
-    timeline::scrobble(&server, "901", false)
-        .await
-        .expect("unwatched");
+    server.mark("901", true).await.expect("watched");
+    server.mark("901", false).await.expect("unwatched");
 }
 
 /// Pressing `w` and quitting immediately is the natural way to use the key, and the

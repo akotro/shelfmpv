@@ -1,16 +1,9 @@
 //! Which tracks mpv actually settled on, and what of that is worth telling Plex.
 
+use crate::media::Change;
 use crate::mpv;
 
 use super::{Entry, StreamIds, Subtitle};
-
-/// A track the viewer picked in mpv, in the form Plex wants it back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change {
-    pub part_id: String,
-    pub audio_stream_id: Option<String>,
-    pub subtitle_stream_id: Option<String>,
-}
 
 /// Follows the tracks mpv actually has selected, so a change made in the player can be
 /// remembered against the file the way the Plex apps do.

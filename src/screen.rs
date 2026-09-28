@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ratatui::widgets::ListState;
 
 use crate::event::Source;
-use crate::media::Item;
+use crate::media::{Item, Letter, Listing, Sort};
 use crate::quality::Quality;
 
 // Most rows are items, so boxing the big variant would not buy anything.
@@ -19,7 +19,7 @@ pub enum Row {
         title: String,
         /// Set when the shelf is a window onto a longer list. A heading with nothing
         /// here is a label rather than a place.
-        key: Option<String>,
+        key: Option<Listing>,
     },
     Section {
         key: String,
@@ -47,19 +47,19 @@ pub enum Row {
 /// What picking a line on a menu does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// Order the list by this sort key, direction included.
-    Sort(String),
+    /// Order the list by this ordering, in whichever direction it is normally wanted.
+    Sort(Sort),
     /// Open the list of values behind a facet.
     Facet {
         param: String,
         /// Where the values are listed.
-        key: String,
+        key: Listing,
     },
     /// Narrow by one value. A yes-or-no facet arrives here directly, since picking the
     /// facet is the whole of the choice.
     Value { param: String, value: String },
     /// Jump to a letter of the index.
-    Letter(String),
+    Letter(Letter),
     /// Go back to whatever order the server lists the section in.
     ClearSort,
     /// Drop the narrowing and list the whole section again.
@@ -107,9 +107,9 @@ impl Row {
     }
 
     /// The list this row opens onto, for rows that are a way somewhere.
-    pub fn shelf(&self) -> Option<&str> {
+    pub fn shelf(&self) -> Option<&Listing> {
         match self {
-            Row::Header { key, .. } => key.as_deref(),
+            Row::Header { key, .. } => key.as_ref(),
             _ => None,
         }
     }

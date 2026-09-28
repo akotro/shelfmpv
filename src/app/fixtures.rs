@@ -188,7 +188,7 @@ pub(crate) fn children_load() -> Msg {
 pub(crate) fn shelf_load() -> Msg {
     Msg::Loaded(Box::new(Load::Screen {
         title: "Recently Added".into(),
-        source: Source::Hub("/library/sections/1/all?sort=addedAt:desc".into()),
+        source: Source::Listing(Listing::new("/library/sections/1/all?sort=addedAt:desc")),
         container: container(
             r#"{"MediaContainer":{"size":2,"totalSize":40,"Metadata":[
                 {"type":"movie","title":"Solaris","year":1972,"ratingKey":"11"},
@@ -238,7 +238,7 @@ pub(crate) fn switched_to(name: &str, id: &str, base: &str) -> Msg {
 pub(crate) fn partial_load() -> Msg {
     Msg::Loaded(Box::new(Load::Screen {
         title: "Recently Added".into(),
-        source: Source::Hub("/library/sections/1/all?sort=addedAt:desc".into()),
+        source: Source::Listing(Listing::new("/library/sections/1/all?sort=addedAt:desc")),
         container: container(
             r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                 {"type":"movie","title":"Tony","year":2026,"ratingKey":"21192",

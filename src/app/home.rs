@@ -53,7 +53,7 @@ impl App {
                 let title = hub.title.clone()?;
                 // `key` is the query the shelf's items were taken from, so a heading opens
                 // the whole of what it is a window onto without us knowing how.
-                let rows = group(&title, hub.key.clone(), hub.items);
+                let rows = group(&title, hub.key.clone().map(Listing::new), hub.items);
                 (!rows.is_empty()).then_some(Shelf::Rows(rows))
             })
             .collect()
@@ -69,7 +69,7 @@ impl App {
         // it safe to rebuild the list behind it as often as the server reports it.
         let mut rows: Vec<Row> = vec![Row::Header {
             title: "Now Playing".into(),
-            key: Some(SESSIONS.into()),
+            key: Some(self.server.sessions_listing()),
         }];
         if self.home.shelves.is_empty() {
             // No shelf list yet, or a server that would not give one. Whatever else has
@@ -90,7 +90,7 @@ impl App {
         // hidden or missing entirely. This is the way in that does not depend on it.
         rows.push(Row::Header {
             title: "Playlists".into(),
-            key: Some(PLAYLISTS.into()),
+            key: Some(self.server.playlists_listing()),
         });
 
         let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
@@ -247,7 +247,7 @@ mod tests {
             .expect("the shelf has a heading");
 
         assert_eq!(
-            key.as_deref(),
+            key.as_ref().map(Listing::as_str),
             Some("/library/sections/1/all?sort=addedAt:desc")
         );
     }
@@ -334,7 +334,7 @@ mod tests {
             .rows
             .iter()
             .filter(|row| matches!(row, Row::Header { .. }))
-            .map(Row::shelf)
+            .map(|row| row.shelf().map(Listing::as_str))
             .collect();
 
         assert_eq!(

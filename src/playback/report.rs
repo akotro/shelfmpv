@@ -2,8 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::media::progress::{Report, State};
 use crate::mpv;
-use crate::plex::timeline::{Report, State};
 
 /// How often Plex is told about an unchanged, still-playing session.
 const HEARTBEAT: Duration = Duration::from_secs(10);
