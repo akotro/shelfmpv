@@ -2,9 +2,10 @@
 
 use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use plexmpv::connect::{reach, Reached};
+use plexmpv::event::{Narrowing, Refine};
 use plexmpv::jellyfin::{auth, Http, Server};
 use plexmpv::media::progress::{Playing, Report, State};
-use plexmpv::media::{Art, Follow, Kind, Method, Page, Queue, Wanted};
+use plexmpv::media::{Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Queue, Wanted};
 use plexmpv::quality::Quality;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -980,4 +981,293 @@ async fn marked_stretches_are_asked_for_on_their_own() {
             ("credits", Some(2_145_000), Some(2_352_000))
         ]
     );
+}
+
+// The menus over a library.
+
+const MOVIES: &str = "movies:lib";
+const SHOWS: &str = "tvshows:lib";
+
+async fn empty_filters(stub: &MockServer) {
+    answer(stub, "GET", "/Items/Filters", json!({})).await;
+    answer(stub, "GET", "/Items/Filters2", json!({})).await;
+}
+
+/// A show grows after it arrives, so when it came and when it last grew are both on the
+/// menu, and told apart.
+#[tokio::test]
+async fn a_show_library_orders_by_arrival_and_by_its_latest_episode_separately() {
+    let stub = MockServer::start().await;
+    let keys: Vec<String> = server(&stub)
+        .sorts(SHOWS)
+        .await
+        .expect("sorts")
+        .into_iter()
+        .map(|sort| sort.key)
+        .collect();
+    assert!(keys.contains(&"DateCreated".to_string()), "{keys:?}");
+    assert!(
+        keys.contains(&"DateLastContentAdded".to_string()),
+        "{keys:?}"
+    );
+    assert!(keys.contains(&"SeriesDatePlayed".to_string()), "{keys:?}");
+    assert!(stub.received_requests().await.unwrap().is_empty());
+}
+
+/// Both routes are asked, each for what only it has, and a facet with no values is not
+/// offered. The flags are only the positive halves: a show has no resolution.
+#[tokio::test]
+async fn facets_come_from_both_filter_routes_and_empty_ones_are_left_off() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/Items/Filters",
+        json!({ "Years": [1999, 2024], "OfficialRatings": [], "Tags": null }),
+    )
+    .await;
+    answer(
+        &stub,
+        "GET",
+        "/Items/Filters2",
+        json!({
+            "Genres": [{ "Name": "Drama", "Id": "g1" }],
+            "AudioLanguages": [{ "Name": "Japanese (jpn)", "Value": "jpn" }],
+            "SubtitleLanguages": []
+        }),
+    )
+    .await;
+
+    let facets = server(&stub).filters(SHOWS).await.expect("facets");
+
+    let params: Vec<&str> = facets.iter().map(|facet| facet.param.as_str()).collect();
+    assert_eq!(
+        params,
+        [
+            "unplayed",
+            "played",
+            "resumable",
+            "favorite",
+            "genreIds",
+            "years",
+            "seriesStatus",
+            "audioLanguages"
+        ]
+    );
+    let requests = stub.received_requests().await.unwrap();
+    for request in &requests {
+        assert_eq!(query(request, "parentId").as_deref(), Some("lib"));
+        assert_eq!(
+            query(request, "includeItemTypes").as_deref(),
+            Some("Series")
+        );
+    }
+}
+
+/// A facet's values are fetched when it is opened, genres by id and years newest first.
+#[tokio::test]
+async fn a_facet_s_values_are_what_the_server_is_told_and_what_is_shown() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/Items/Filters",
+        json!({ "Years": [1999, 2024] }),
+    )
+    .await;
+    answer(
+        &stub,
+        "GET",
+        "/Items/Filters2",
+        json!({ "Genres": [{ "Name": "Drama", "Id": "g1" }] }),
+    )
+    .await;
+    let server = server(&stub);
+    let facets = server.filters(MOVIES).await.expect("facets");
+    let listing = |param: &str| {
+        facets
+            .iter()
+            .find(|facet| facet.param == param)
+            .and_then(|facet| facet.values.clone())
+            .expect("has values")
+    };
+
+    let genres = server.values(&listing("genreIds")).await.expect("genres");
+    let years = server.values(&listing("years")).await.expect("years");
+
+    let read = |choices: Vec<Choice>| -> Vec<(String, String)> {
+        choices.into_iter().map(|c| (c.value, c.label)).collect()
+    };
+    assert_eq!(read(genres), [("g1".into(), "Drama".into())]);
+    assert_eq!(
+        read(years),
+        [
+            ("2024".into(), "2024".into()),
+            ("1999".into(), "1999".into())
+        ]
+    );
+}
+
+/// The whole refinement in one query: the ordering with the title breaking ties, the
+/// narrowing spelled as the server's own parameter, and the letter.
+#[tokio::test]
+async fn a_refinement_is_one_query_with_the_title_breaking_ties() {
+    let stub = MockServer::start().await;
+    answer(&stub, "GET", "/Items", json!({ "Items": [] })).await;
+    let server = server(&stub);
+    let sort = server
+        .sorts(MOVIES)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|sort| sort.key == "ProductionYear")
+        .unwrap();
+    let mut refine = Refine::new(MOVIES.into(), "Movies".into());
+    refine.sort = Some(sort);
+    refine.filter = Some(Narrowing {
+        param: "unplayed".into(),
+        value: "1".into(),
+        label: "Unplayed".into(),
+    });
+    refine.letter = server.letters(MOVIES).await.unwrap().into_iter().next();
+
+    server.refined(&refine, None).await.expect("listed");
+
+    let request = only_request(&stub).await;
+    assert_eq!(
+        query(&request, "sortBy").as_deref(),
+        Some("ProductionYear,SortName")
+    );
+    assert_eq!(
+        query(&request, "sortOrder").as_deref(),
+        Some("Descending,Ascending")
+    );
+    assert_eq!(query(&request, "isPlayed").as_deref(), Some("false"));
+    // `#` is everything before `A`: numerals and punctuation.
+    assert_eq!(query(&request, "nameLessThan").as_deref(), Some("A"));
+    assert_eq!(
+        query(&request, "includeItemTypes").as_deref(),
+        Some("Movie")
+    );
+}
+
+/// A facet with values sets the server's own parameter to the value picked.
+#[tokio::test]
+async fn a_picked_value_is_sent_as_it_was_listed() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/Artists/AlbumArtists",
+        json!({ "Items": [] }),
+    )
+    .await;
+    let mut refine = Refine::new("music:lib".into(), "Music".into());
+    refine.filter = Some(Narrowing {
+        param: "genreIds".into(),
+        value: "g1".into(),
+        label: "Rock".into(),
+    });
+    refine.letter = Some(Letter {
+        key: "B".into(),
+        label: "B".into(),
+    });
+
+    server(&stub).refined(&refine, None).await.expect("listed");
+
+    let request = only_request(&stub).await;
+    assert_eq!(query(&request, "genreIds").as_deref(), Some("g1"));
+    assert_eq!(query(&request, "nameStartsWith").as_deref(), Some("B"));
+    assert_eq!(query(&request, "sortBy").as_deref(), Some("SortName"));
+}
+
+/// Each library is offered what makes sense of what it lists: nobody is part way through
+/// an artist, and neither shows nor artists have a resolution.
+#[tokio::test]
+async fn each_kind_of_library_is_offered_what_makes_sense_of_it() {
+    let stub = MockServer::start().await;
+    empty_filters(&stub).await;
+    let server = server(&stub);
+    let params = |facets: Vec<plexmpv::media::Facet>| -> Vec<String> {
+        facets.into_iter().map(|facet| facet.param).collect()
+    };
+
+    let music = params(server.filters("music:lib").await.expect("facets"));
+    let movies = params(server.filters(MOVIES).await.expect("facets"));
+
+    assert_eq!(music, ["unplayed", "played", "favorite"]);
+    assert_eq!(
+        movies,
+        ["unplayed", "played", "resumable", "favorite", "resolution"]
+    );
+    let asked: Vec<String> = stub
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|request| query(request, "includeItemTypes"))
+        .collect();
+    assert!(asked.contains(&"MusicArtist".to_string()), "{asked:?}");
+}
+
+/// A resolution is a range of widths, and the flags that claim to say it are not trusted:
+/// on 12.1 their `false` forms answer with nothing.
+#[tokio::test]
+async fn a_resolution_is_asked_as_the_widths_that_bound_it() {
+    let stub = MockServer::start().await;
+    answer(&stub, "GET", "/Items", json!({ "Items": [] })).await;
+    let server = server(&stub);
+    let listing = Listing::new(format!("resolution:{MOVIES}"));
+    let buckets: Vec<String> = server
+        .values(&listing)
+        .await
+        .expect("buckets")
+        .into_iter()
+        .map(|choice| choice.value)
+        .collect();
+    assert_eq!(buckets, ["4k", "hd", "sd"]);
+
+    for (bucket, min, max) in [
+        ("hd", Some("1200"), Some("3799")),
+        ("sd", None, Some("1199")),
+    ] {
+        let mut refine = Refine::new(MOVIES.into(), "Movies".into());
+        refine.filter = Some(Narrowing {
+            param: "resolution".into(),
+            value: bucket.into(),
+            label: bucket.into(),
+        });
+        server.refined(&refine, None).await.expect("listed");
+        let requests = stub.received_requests().await.unwrap();
+        let request = requests.last().unwrap();
+        assert_eq!(query(request, "minWidth").as_deref(), min, "{bucket}");
+        assert_eq!(query(request, "maxWidth").as_deref(), max, "{bucket}");
+        assert_eq!(query(request, "isHd"), None);
+    }
+}
+
+/// The artists route ignores `isPlayed` and answers with every artist, so played state is
+/// asked through `filters=` there.
+#[tokio::test]
+async fn played_artists_are_asked_for_in_the_words_their_route_knows() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/Artists/AlbumArtists",
+        json!({ "Items": [] }),
+    )
+    .await;
+    let mut refine = Refine::new("music:lib".into(), "Music".into());
+    refine.filter = Some(Narrowing {
+        param: "unplayed".into(),
+        value: "1".into(),
+        label: "Unplayed".into(),
+    });
+
+    server(&stub).refined(&refine, None).await.expect("listed");
+
+    let request = only_request(&stub).await;
+    assert_eq!(query(&request, "filters").as_deref(), Some("IsUnplayed"));
+    assert_eq!(query(&request, "isPlayed"), None);
 }

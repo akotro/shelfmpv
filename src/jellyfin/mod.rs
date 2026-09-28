@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod client;
 pub mod lan;
+mod menus;
 mod play;
 mod profile;
 mod wire;

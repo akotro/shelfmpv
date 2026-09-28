@@ -115,6 +115,41 @@ pub struct Named {
     pub name: Option<String>,
 }
 
+/// What `/Items/Filters` lists: the older of the two routes, and the only one with years
+/// and content ratings. Its genres are names, which the newer route supersedes with ids.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Filters {
+    #[serde(default, deserialize_with = "nullable")]
+    pub tags: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub official_ratings: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub years: Vec<i64>,
+}
+
+/// What `/Items/Filters2` lists: genres with their ids, and the languages spoken and
+/// subtitled, none of which the older route has.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Filters2 {
+    #[serde(default, deserialize_with = "nullable")]
+    pub genres: Vec<Named>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub audio_languages: Vec<Language>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub subtitle_languages: Vec<Language>,
+}
+
+/// A language as a filter names it: `Value` is the code the server is told, `Name` the
+/// words to show.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Language {
+    pub name: Option<String>,
+    pub value: Option<String>,
+}
+
 /// What this viewer has done with an item.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]

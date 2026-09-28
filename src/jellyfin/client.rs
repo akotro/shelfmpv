@@ -155,9 +155,9 @@ pub struct Server {
 /// server seconds - it builds a folder's user data by walking everything underneath. So
 /// the kind is learned once, from `/UserViews`, and travels in the id the app hands back
 /// rather than being asked for again on every page.
-struct Library<'a> {
-    collection: &'a str,
-    id: &'a str,
+pub(super) struct Library<'a> {
+    pub(super) collection: &'a str,
+    pub(super) id: &'a str,
 }
 
 impl<'a> Library<'a> {
@@ -165,7 +165,7 @@ impl<'a> Library<'a> {
         format!("{collection}:{id}")
     }
 
-    fn parse(section: &'a str) -> Self {
+    pub(super) fn parse(section: &'a str) -> Self {
         match section.split_once(':') {
             Some((collection, id)) => Self { collection, id },
             // An id somebody typed by hand, without the kind. Treated as a mixed library,
@@ -180,7 +180,7 @@ impl<'a> Library<'a> {
 
 /// How a library of a given kind is listed: by the one type it holds, or - for music,
 /// whose artists live outside any library folder - through the artists route.
-enum Shape {
+pub(super) enum Shape {
     Typed(&'static str),
     Artists,
 }
@@ -188,7 +188,7 @@ enum Shape {
 /// What a library holds, from its `CollectionType`. `None` for the kinds there is nothing
 /// to browse in here yet: playlists (home has its own way in), collections, live TV,
 /// books and photos.
-fn shape(collection: &str) -> Option<Shape> {
+pub(super) fn shape(collection: &str) -> Option<Shape> {
     Some(match collection {
         "movies" => Shape::Typed("Movie"),
         "tvshows" => Shape::Typed("Series"),
@@ -342,6 +342,19 @@ impl Server {
     }
 
     pub async fn section_items(&self, section: &str, page: Page) -> Result<PageItems> {
+        let request = self.library(section, Some(page), ("SortName", "Ascending"))?;
+        let result: QueryResult = Self::read(request, "/Items").await?;
+        Ok(result.page())
+    }
+
+    /// A library's items in the order named, as `sortBy` and `sortOrder` spell it, ready
+    /// for a narrowing to be added.
+    pub(super) fn library(
+        &self,
+        section: &str,
+        page: Option<Page>,
+        (sort_by, sort_order): (&str, &str),
+    ) -> Result<RequestBuilder> {
         let library = Library::parse(section);
         let Some(shape) = shape(library.collection) else {
             bail!(
@@ -349,23 +362,23 @@ impl Server {
                 library.collection
             );
         };
-        let request = match shape {
+        let sort = [("sortBy", sort_by), ("sortOrder", sort_order)];
+        Ok(match shape {
             // Recursive only ever with a type: without one, a TV library answers with every
             // episode it holds.
             Shape::Typed(types) => self
-                .listing_request("/Items", LISTING_FIELDS, Some(page))
+                .listing_request("/Items", LISTING_FIELDS, page)
                 .query(&[
                     ("parentId", library.id),
                     ("includeItemTypes", types),
                     ("recursive", "true"),
-                    ("sortBy", "SortName"),
-                ]),
+                ])
+                .query(&sort),
             Shape::Artists => self
-                .listing_request("/Artists/AlbumArtists", LISTING_FIELDS, Some(page))
-                .query(&[("parentId", library.id), ("sortBy", "SortName")]),
-        };
-        let result: QueryResult = Self::read(request, "/Items").await?;
-        Ok(result.page())
+                .listing_request("/Artists/AlbumArtists", LISTING_FIELDS, page)
+                .query(&[("parentId", library.id)])
+                .query(&sort),
+        })
     }
 
     /// Jellyfin has no shelves of its own on a library, only the items. The library screen

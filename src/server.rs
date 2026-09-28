@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use tokio::sync::mpsc;
 
 use crate::event::{Msg, Refine};
@@ -206,45 +206,35 @@ impl Server {
     pub async fn sorts(&self, section: &str) -> Result<Vec<Sort>> {
         match self {
             Self::Plex(plex) => plex.sorts(section).await,
-            Self::Jellyfin(_) => {
-                bail!("sorting and filtering a Jellyfin library is not supported yet")
-            }
+            Self::Jellyfin(jellyfin) => jellyfin.sorts(section).await,
         }
     }
 
     pub async fn filters(&self, section: &str) -> Result<Vec<Facet>> {
         match self {
             Self::Plex(plex) => plex.filters(section).await,
-            Self::Jellyfin(_) => {
-                bail!("sorting and filtering a Jellyfin library is not supported yet")
-            }
+            Self::Jellyfin(jellyfin) => jellyfin.filters(section).await,
         }
     }
 
     pub async fn letters(&self, section: &str) -> Result<Vec<Letter>> {
         match self {
             Self::Plex(plex) => plex.letters(section).await,
-            Self::Jellyfin(_) => {
-                bail!("sorting and filtering a Jellyfin library is not supported yet")
-            }
+            Self::Jellyfin(jellyfin) => jellyfin.letters(section).await,
         }
     }
 
     pub async fn values(&self, values: &Listing) -> Result<Vec<Choice>> {
         match self {
             Self::Plex(plex) => plex.values(values).await,
-            Self::Jellyfin(_) => {
-                bail!("sorting and filtering a Jellyfin library is not supported yet")
-            }
+            Self::Jellyfin(jellyfin) => jellyfin.values(values).await,
         }
     }
 
     pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.refined(refine, page).await,
-            Self::Jellyfin(_) => {
-                bail!("sorting and filtering a Jellyfin library is not supported yet")
-            }
+            Self::Jellyfin(jellyfin) => jellyfin.refined(refine, page).await,
         }
     }
 
