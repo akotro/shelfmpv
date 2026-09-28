@@ -40,6 +40,8 @@ const COMMANDS: &[&str] = &[
     "Play",
     "PlayState",
     "PlayMediaSource",
+    // Play next and play last both: the one command stands for the pair.
+    "PlayNext",
 ];
 
 /// How far a controller's volume buttons move it, as Jellyfin's own players do.
@@ -83,6 +85,14 @@ fn play(data: &Value) -> Option<Remote> {
         .unwrap_or(0);
     match data["PlayCommand"].as_str().unwrap_or("PlayNow") {
         "PlayNow" => {}
+        // Everything in the list, not only from where it points: a list added to what
+        // is playing has nowhere to start from.
+        added @ ("PlayNext" | "PlayLast") => {
+            return (!ids.is_empty()).then(|| Remote::Add {
+                ids,
+                next: added == "PlayNext",
+            })
+        }
         other => {
             tracing::info!("a controller asked for {other}, which this player does not do");
             return None;
@@ -230,6 +240,27 @@ mod tests {
         assert_eq!(chosen.key, "a");
     }
 
+    /// Added to what is playing, the whole list goes in, wherever it pointed.
+    #[test]
+    fn a_list_played_next_or_last_is_added_whole() {
+        let added = |command: &str| {
+            heard(
+                "Play",
+                json!({ "ItemIds": ["a", "b"], "StartIndex": 1, "PlayCommand": command }),
+            )
+        };
+        let ids = vec!["a".to_string(), "b".into()];
+        assert_eq!(
+            added("PlayNext"),
+            Some(Remote::Add {
+                ids: ids.clone(),
+                next: true
+            })
+        );
+        assert_eq!(added("PlayLast"), Some(Remote::Add { ids, next: false }));
+        assert_eq!(added("PlayShuffle"), None);
+    }
+
     #[test]
     fn the_transport_buttons_are_the_players_own() {
         let state = |command: &str| heard("Playstate", json!({ "Command": command }));
@@ -317,7 +348,7 @@ mod tests {
         for &name in COMMANDS {
             let understood = match name {
                 // Whole messages of their own, rather than a named command.
-                "Play" | "PlayState" | "PlayMediaSource" => true,
+                "Play" | "PlayState" | "PlayMediaSource" | "PlayNext" => true,
                 _ => heard(
                     "GeneralCommand",
                     json!({ "Name": name, "Arguments": { "Volume": "1", "Index": "1" } }),

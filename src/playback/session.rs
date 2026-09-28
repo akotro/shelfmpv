@@ -49,6 +49,11 @@ pub enum Command {
         text: String,
         ms: i64,
     },
+    /// Put these in the playlist: straight after what is playing, or at the end.
+    Add {
+        ids: Vec<String>,
+        next: bool,
+    },
     /// Tracks by the server's own ids for them, which is all a controller knows them by.
     SetStreams {
         audio: Option<String>,
@@ -161,6 +166,8 @@ async fn obey(ipc: &mut Ipc, command: Command, paused: bool, current: &Entry) {
         Command::ToggleFullscreen => ipc.send(json!(["cycle", "fullscreen"])).await,
         Command::Screenshot => ipc.send(json!(["screenshot"])).await,
         Command::Say { text, ms } => ipc.show_text(text, *ms).await,
+        // The playlist's to carry out, which the session does before coming here.
+        Command::Add { .. } => Ok(()),
         Command::SetStreams { audio, subtitle } => {
             // mpv numbers the tracks of each kind in the file from one, and knows nothing
             // of the server's ids. A conversion has only the tracks the server put in it,
@@ -253,7 +260,10 @@ async fn session(
             _ = mpv.wait() => break,
             _ = &mut stop => break,
             Some(command) = commands.recv() => {
-                obey(&mut ipc, command, reporter.paused(), playlist.current()).await;
+                match command {
+                    Command::Add { ids, next } => playlist.add(&server, &mut ipc, ids, next).await,
+                    command => obey(&mut ipc, command, reporter.paused(), playlist.current()).await,
+                }
                 continue;
             }
         };

@@ -135,6 +135,11 @@ pub(crate) const STEP_MS: i64 = 30_000;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Remote {
     Play(Chosen),
+    /// Add these to what is playing: straight after it, or at the end.
+    Add {
+        ids: Vec<String>,
+        next: bool,
+    },
     Stop,
     Player(playback::Command),
     Navigate(Nav),

@@ -19,6 +19,20 @@ impl App {
                     })
                 });
             }
+            cast::Remote::Add { ids, next } => match self.player.as_ref() {
+                Some(player) => player.command(playback::Command::Add { ids, next }),
+                // With nothing playing there is nothing to go after, and the list is
+                // simply what to play.
+                None => {
+                    let Some(key) = ids.first().cloned() else {
+                        return;
+                    };
+                    self.on_cast(cast::Remote::Play(cast::Chosen {
+                        queue: Some((ids, 0)),
+                        ..cast::Chosen::new(key, 0)
+                    }));
+                }
+            },
             cast::Remote::Stop => self.stop_player(),
             cast::Remote::Player(command) => {
                 // mpv is never asked what its volume is, so the timeline only knows
@@ -95,6 +109,22 @@ mod tests {
             "/library/metadata/901",
             61_000,
         ))));
+        assert_eq!(app.pending, 1);
+    }
+
+    /// Added to nothing, a list is just what to play.
+    #[tokio::test]
+    async fn a_list_added_with_nothing_playing_is_played() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Cast(cast::Remote::Add {
+            ids: Vec::new(),
+            next: true,
+        }));
+        assert_eq!(app.pending, 0, "an empty list is nothing to look up");
+        app.handle(Msg::Cast(cast::Remote::Add {
+            ids: vec!["/library/metadata/901".into()],
+            next: true,
+        }));
         assert_eq!(app.pending, 1);
     }
 

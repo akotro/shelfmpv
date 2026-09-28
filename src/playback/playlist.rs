@@ -26,6 +26,9 @@ pub(super) struct Playlist {
     /// How much of each file to ask for. Everything queued behind the chosen item is
     /// fetched the same way it was, or stepping on would change quality by itself.
     quality: Quality,
+    /// How many slots have been named here rather than by the server, so each new one
+    /// has a name no other slot has.
+    named: usize,
 }
 
 impl Playlist {
@@ -36,6 +39,7 @@ impl Playlist {
             follow,
             built: None,
             quality,
+            named: 0,
         }
     }
 
@@ -160,6 +164,64 @@ impl Playlist {
         }
         self.entries = loaded;
         self.place();
+    }
+
+    /// Add to the playlist while it plays: straight after what is playing, in the order
+    /// given, or at the end. Only what mpv was handed goes in, as with filling it.
+    ///
+    /// Each addition gets a slot of its own, as does anything playing that was never in a
+    /// queue, so a controller is shown the whole of what is to come, including what is
+    /// on now.
+    pub(super) async fn add(
+        &mut self,
+        server: &Server,
+        ipc: &mut Ipc,
+        ids: Vec<String>,
+        next: bool,
+    ) {
+        let Some(first) = ids.first().cloned() else {
+            return;
+        };
+        let queue = match server.queue(&Follow::Given { ids, at: 0 }, &first).await {
+            Ok(queue) => queue,
+            Err(e) => {
+                tracing::warn!("could not add to the playlist: {e:#}");
+                return;
+            }
+        };
+        for index in 0..self.entries.len() {
+            if self.entries[index].queue_item_id.is_none() {
+                self.entries[index].queue_item_id = Some(self.name());
+            }
+        }
+
+        let mut at = self.pos + 1;
+        for item in &queue.items {
+            let Ok(mut entry) = Entry::from_metadata(server, item) else {
+                continue;
+            };
+            let index = next.then_some(at);
+            match self.send(server, ipc, &mut entry, index).await {
+                Sent::Loaded => {}
+                Sent::Skipped => continue,
+                Sent::Gone => break,
+            }
+            // The server's names for these are for the list it was handed, which is not
+            // this one, so they would clash with the names already here.
+            entry.queue_item_id = Some(self.name());
+            match index {
+                Some(index) => self.entries.insert(index, entry),
+                None => self.entries.push(entry),
+            }
+            at += 1;
+        }
+        self.place();
+    }
+
+    /// A slot name nothing in the playlist has. The server only ever hands it back.
+    fn name(&mut self) -> String {
+        self.named += 1;
+        format!("added{}", self.named)
     }
 
     /// Tell every entry the queue it is in, as it now stands: only what reached mpv, so
@@ -523,14 +585,7 @@ mod tests {
             })))
             .mount(&jellyfin)
             .await;
-        let server: Server = crate::jellyfin::Server::new(
-            crate::jellyfin::Http::new("plexmpv-test").expect("client"),
-            jellyfin.uri(),
-            "s".into(),
-            "u".into(),
-            "token".into(),
-        )
-        .into();
+        let server = jellyfin_at(&jellyfin);
 
         let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
         let mut ipc = Ipc::new(ours);
@@ -547,18 +602,120 @@ mod tests {
 
         assert_eq!(keys(&playlist.entries), ["b", "c", "d"]);
         assert_eq!(playlist.current().item.id, "c");
-        let mut sent = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(theirs), &mut sent)
-            .await
-            .expect("readable");
-        let loaded: Vec<(String, serde_json::Value)> = sent
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["command"].clone())
-            .map(|command| (command[1].as_str().unwrap().to_string(), command[3].clone()))
-            .collect();
+        let loaded = loaded(theirs).await;
         assert_eq!(loaded.len(), 2, "{loaded:?}");
         assert!(loaded[0].0.contains("/Videos/b/"), "{loaded:?}");
         assert_eq!(loaded[0].1, 0, "b is first, where a would have been");
         assert!(loaded[1].0.contains("/Videos/d/"), "{loaded:?}");
+    }
+
+    fn jellyfin_at(stub: &MockServer) -> Server {
+        crate::jellyfin::Server::new(
+            crate::jellyfin::Http::new("plexmpv-test").expect("client"),
+            stub.uri(),
+            "s".into(),
+            "u".into(),
+            "token".into(),
+        )
+        .into()
+    }
+
+    /// Every file mpv was handed, as the url and where it was to go.
+    async fn loaded(mpv: tokio::net::UnixStream) -> Vec<(String, serde_json::Value)> {
+        let mut sent = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(mpv), &mut sent)
+            .await
+            .expect("readable");
+        sent.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["command"].clone())
+            .map(|command| (command[1].as_str().unwrap().to_string(), command[3].clone()))
+            .collect()
+    }
+
+    async fn episodes(stub: &MockServer, ids: &[&str]) {
+        let items: Vec<_> = ids
+            .iter()
+            .map(|id| json!({ "Id": id, "Type": "Episode" }))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/Items"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
+            .mount(stub)
+            .await;
+    }
+
+    fn slots(playlist: &Playlist) -> Vec<&str> {
+        playlist
+            .entries
+            .iter()
+            .filter_map(|entry| entry.queue_item_id.as_deref())
+            .collect()
+    }
+
+    /// Played next goes straight after what is playing, in the order given; played last
+    /// goes at the end. mpv's playlist is changed in step with ours.
+    #[tokio::test]
+    async fn what_a_controller_adds_goes_next_or_last_in_both_playlists() {
+        let jellyfin = MockServer::start().await;
+        episodes(&jellyfin, &["p", "q"]).await;
+        let server = jellyfin_at(&jellyfin);
+        let slotted = |id: &str, n: usize| Entry {
+            queue_item_id: Some(format!("playlistItem{n}")),
+            ..Entry::from_metadata(&server, &episode(id, n as i64)).expect("playable")
+        };
+        let mut playlist = Playlist::new(slotted("x", 0), None, Quality::Original);
+        playlist.push_for_test(slotted("y", 1));
+
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        playlist
+            .add(&server, &mut ipc, vec!["p".into(), "q".into()], true)
+            .await;
+        playlist
+            .add(&server, &mut ipc, vec!["p".into(), "q".into()], false)
+            .await;
+        drop(ipc);
+
+        assert_eq!(keys(&playlist.entries), ["x", "p", "q", "y", "p", "q"]);
+        assert_eq!(playlist.current().item.id, "x");
+        let places: Vec<_> = loaded(theirs)
+            .await
+            .into_iter()
+            .map(|(_, place)| place)
+            .collect();
+        assert_eq!(places, [json!(1), json!(2), json!(-1), json!(-1)]);
+        // Each a slot of its own, however many times the item is in the list.
+        assert_eq!(
+            slots(&playlist),
+            [
+                "playlistItem0",
+                "added1",
+                "added2",
+                "playlistItem1",
+                "added3",
+                "added4"
+            ]
+        );
+        assert_eq!(playlist.current().item.queue.len(), 6, "the queue is told");
+    }
+
+    /// Something that was never in a queue is given a place in the one it now heads, or
+    /// a controller would list what comes after it but not what is on.
+    #[tokio::test]
+    async fn adding_to_a_lone_item_puts_it_in_the_queue_too() {
+        let jellyfin = MockServer::start().await;
+        episodes(&jellyfin, &["p"]).await;
+        let server = jellyfin_at(&jellyfin);
+        let lone = Entry::from_metadata(&server, &episode("x", 1)).expect("playable");
+        let mut playlist = Playlist::new(lone, None, Quality::Original);
+
+        let (ours, _theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        playlist
+            .add(&server, &mut ipc, vec!["p".into()], false)
+            .await;
+
+        assert_eq!(slots(&playlist), ["added1", "added2"]);
+        assert_eq!(playlist.current().item.slot.as_deref(), Some("added1"));
     }
 }
