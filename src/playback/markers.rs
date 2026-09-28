@@ -1,6 +1,14 @@
 //! Markers, and deciding what to do when playback reaches one.
 
+use std::time::{Duration, Instant};
+
 use crate::media::{Item, Marker};
+
+/// How long an offer to skip stands. A seek forward inside it is taken as "get past
+/// this"; after it, a seek is only a seek. Without a limit, every seek anywhere in a
+/// long stretch was taken as asking to leave it, long after the viewer had last been
+/// told that was what a seek would do.
+pub const OFFER: Duration = Duration::from_secs(10);
 
 /// Which stretch of an episode this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +86,11 @@ impl Skip {
 /// What reaching a marker calls for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Say it can be skipped, and leave it to the viewer.
-    Offer(Stretch),
+    /// Say it can be skipped, for this much longer, and leave it to the viewer. Said
+    /// again each time the seconds left tick down, so the notice can count them.
+    Offer { stretch: Stretch, left: Duration },
+    /// Take back an offer still standing: playback has left the stretch it was about.
+    Withdraw,
     /// Step over it, to this position in milliseconds.
     Skip { stretch: Stretch, to_ms: i64 },
 }
@@ -89,8 +100,8 @@ pub enum Action {
 pub enum Moved {
     /// Playback simply ran on.
     Onward,
-    /// The viewer asked to go forward. Inside a marker that is taken as "get past this",
-    /// which is how the same gesture behaves in other Plex players.
+    /// The viewer asked to go forward. While an offer to skip stands that is taken as
+    /// "get past this", which is how the same gesture behaves in other Plex players.
     Forward,
 }
 
@@ -153,7 +164,29 @@ struct Reached {
     /// A marker is stepped over once. Seeking back into one is a deliberate act, and
     /// dragging the viewer out again would make it impossible to watch.
     spent: bool,
-    offered: bool,
+    offer: Offer,
+}
+
+/// Where the offer to skip one marker has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// Not made since playback last came into the marker.
+    Unmade,
+    /// Standing until then, last said with this many whole seconds left.
+    Standing { until: Instant, said: u64 },
+    /// Made and run out. Not made again until playback leaves and comes back.
+    Lapsed,
+}
+
+impl Offer {
+    fn stands(self, now: Instant) -> bool {
+        matches!(self, Offer::Standing { until, .. } if now < until)
+    }
+}
+
+/// Whole seconds left, rounded up, so the count never reads 0 while the offer stands.
+fn seconds(left: Duration) -> u64 {
+    left.as_millis().div_ceil(1000) as u64
 }
 
 /// Watches the play position against an episode's markers. One per entry, because the
@@ -170,7 +203,7 @@ impl Skipper {
             .map(|segment| Reached {
                 segment,
                 spent: false,
-                offered: false,
+                offer: Offer::Unmade,
             })
             .collect();
         Self { parts, skip }
@@ -204,7 +237,7 @@ impl Skipper {
     }
 
     /// What this position calls for, if anything.
-    pub fn at(&mut self, position_ms: i64, moved: Moved) -> Option<Action> {
+    pub fn at(&mut self, position_ms: i64, moved: Moved, now: Instant) -> Option<Action> {
         let skip = self.skip;
         for part in &mut self.parts {
             let Segment {
@@ -213,26 +246,73 @@ impl Skipper {
                 end_ms,
             } = part.segment;
 
-            if position_ms >= end_ms {
-                // Leaving it arms the offer again, so seeking back in says so afresh.
-                part.offered = false;
+            if position_ms >= end_ms || position_ms < start_ms {
+                // Leaving it arms the offer again, so coming back in says so afresh, and
+                // takes back one that still stood so it does not outlive its stretch.
+                let stood = std::mem::replace(&mut part.offer, Offer::Unmade).stands(now);
+                if stood {
+                    return Some(Action::Withdraw);
+                }
                 continue;
             }
-            if part.spent || position_ms < start_ms || !skip.offers(stretch) {
+            if part.spent || !skip.offers(stretch) {
                 continue;
             }
-            if skip.always(stretch) || moved == Moved::Forward {
+            if skip.always(stretch) {
                 part.spent = true;
                 return Some(Action::Skip {
                     stretch,
                     to_ms: end_ms,
                 });
             }
-            // Only on the way in. mpv reports a position every frame, and repeating the
-            // notice over it would sit on screen for the whole stretch.
-            return (!std::mem::replace(&mut part.offered, true)).then_some(Action::Offer(stretch));
+            match part.offer {
+                // Arriving by a seek is still arriving: the viewer cannot have meant to
+                // get past something nobody had yet told them was there.
+                Offer::Unmade => {
+                    part.offer = Offer::Standing {
+                        until: now + OFFER,
+                        said: seconds(OFFER),
+                    };
+                    return Some(Action::Offer {
+                        stretch,
+                        left: OFFER,
+                    });
+                }
+                Offer::Standing { until, said } if now < until => {
+                    if moved == Moved::Forward {
+                        part.spent = true;
+                        part.offer = Offer::Unmade;
+                        return Some(Action::Skip {
+                            stretch,
+                            to_ms: end_ms,
+                        });
+                    }
+                    // mpv reports a position every frame; the notice is only said again
+                    // when the count it shows would change.
+                    let left = until - now;
+                    if seconds(left) != said {
+                        part.offer = Offer::Standing {
+                            until,
+                            said: seconds(left),
+                        };
+                        return Some(Action::Offer { stretch, left });
+                    }
+                    return None;
+                }
+                // mpv takes the notice down by itself when its time is up, so running out
+                // needs saying to nobody.
+                Offer::Standing { .. } => part.offer = Offer::Lapsed,
+                Offer::Lapsed => {}
+            }
+            return None;
         }
         None
+    }
+
+    /// Whether an offer still stands. Moving to the next file leaves the notice behind on
+    /// mpv's screen, and it would be about the wrong episode.
+    pub fn offering(&self, now: Instant) -> bool {
+        self.parts.iter().any(|part| part.offer.stands(now))
     }
 }
 
@@ -262,8 +342,18 @@ mod tests {
         )
     }
 
+    /// One moment every test's positions arrive at, unless it says otherwise, so the
+    /// offer's clock only moves when a test moves it.
+    fn now() -> Instant {
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        *START
+    }
+
     fn offer(stretch: Stretch) -> Option<Action> {
-        Some(Action::Offer(stretch))
+        Some(Action::Offer {
+            stretch,
+            left: OFFER,
+        })
     }
 
     fn skip(stretch: Stretch, to_ms: i64) -> Option<Action> {
@@ -273,32 +363,38 @@ mod tests {
     #[test]
     fn nothing_happens_between_the_markers() {
         let mut skipper = skipper(false);
-        assert_eq!(skipper.at(1_000, Moved::Onward), None);
-        assert_eq!(skipper.at(40_000, Moved::Onward), None);
-        assert_eq!(skipper.at(40_000, Moved::Forward), None);
+        assert_eq!(skipper.at(1_000, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(40_000, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(40_000, Moved::Forward, now()), None);
     }
 
     #[test]
     fn an_episode_without_markers_never_says_anything() {
         let mut skipper = Skipper::new(vec![], Skip::default());
-        assert_eq!(skipper.at(10_000, Moved::Onward), None);
-        assert_eq!(skipper.at(10_000, Moved::Forward), None);
+        assert_eq!(skipper.at(10_000, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(10_000, Moved::Forward, now()), None);
     }
 
     #[test]
     fn reaching_the_intro_offers_once_and_then_keeps_quiet() {
         let mut skipper = skipper(false);
-        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
-        assert_eq!(skipper.at(7_000, Moved::Onward), None);
-        assert_eq!(skipper.at(8_000, Moved::Onward), None);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
+        assert_eq!(skipper.at(7_000, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(8_000, Moved::Onward, now()), None);
     }
 
     #[test]
     fn seeking_forward_inside_the_intro_steps_over_it() {
         let mut skipper = skipper(false);
-        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
         assert_eq!(
-            skipper.at(9_000, Moved::Forward),
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
+        assert_eq!(
+            skipper.at(9_000, Moved::Forward, now()),
             skip(Stretch::Intro, 30_000)
         );
     }
@@ -307,21 +403,21 @@ mod tests {
     fn reaching_the_credits_offers_them_by_their_own_name() {
         let mut skipper = skipper(false);
         assert_eq!(
-            skipper.at(2_200_000, Moved::Onward),
+            skipper.at(2_200_000, Moved::Onward, now()),
             offer(Stretch::Credits)
         );
-        assert_eq!(skipper.at(2_201_000, Moved::Onward), None);
+        assert_eq!(skipper.at(2_201_000, Moved::Onward, now()), None);
     }
 
     #[test]
     fn seeking_forward_inside_the_credits_steps_over_them() {
         let mut skipper = skipper(false);
         assert_eq!(
-            skipper.at(2_200_000, Moved::Onward),
+            skipper.at(2_200_000, Moved::Onward, now()),
             offer(Stretch::Credits)
         );
         assert_eq!(
-            skipper.at(2_250_000, Moved::Forward),
+            skipper.at(2_250_000, Moved::Forward, now()),
             skip(Stretch::Credits, 2_352_000)
         );
     }
@@ -333,11 +429,11 @@ mod tests {
     fn credits_are_never_stepped_over_unasked() {
         let mut skipper = skipper(true);
         assert_eq!(
-            skipper.at(6_000, Moved::Onward),
+            skipper.at(6_000, Moved::Onward, now()),
             skip(Stretch::Intro, 30_000)
         );
         assert_eq!(
-            skipper.at(2_200_000, Moved::Onward),
+            skipper.at(2_200_000, Moved::Onward, now()),
             offer(Stretch::Credits)
         );
     }
@@ -352,10 +448,10 @@ mod tests {
                 credits: true,
             },
         );
-        assert_eq!(skipper.at(6_000, Moved::Onward), None);
-        assert_eq!(skipper.at(9_000, Moved::Forward), None);
+        assert_eq!(skipper.at(6_000, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(9_000, Moved::Forward, now()), None);
         assert_eq!(
-            skipper.at(2_200_000, Moved::Onward),
+            skipper.at(2_200_000, Moved::Onward, now()),
             offer(Stretch::Credits)
         );
     }
@@ -364,7 +460,7 @@ mod tests {
     fn always_steps_over_the_intro_without_being_asked() {
         let mut skipper = skipper(true);
         assert_eq!(
-            skipper.at(6_000, Moved::Onward),
+            skipper.at(6_000, Moved::Onward, now()),
             skip(Stretch::Intro, 30_000)
         );
     }
@@ -375,20 +471,20 @@ mod tests {
     fn once_stepped_over_it_stays_stepped_over() {
         let mut skipper = skipper(true);
         assert_eq!(
-            skipper.at(6_000, Moved::Onward),
+            skipper.at(6_000, Moved::Onward, now()),
             skip(Stretch::Intro, 30_000)
         );
-        assert_eq!(skipper.at(7_000, Moved::Onward), None);
-        assert_eq!(skipper.at(7_000, Moved::Forward), None);
+        assert_eq!(skipper.at(7_000, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(7_000, Moved::Forward, now()), None);
     }
 
     #[test]
     fn the_edges_belong_to_the_marker_at_the_start_and_not_at_the_end() {
         let mut skipper = skipper(true);
-        assert_eq!(skipper.at(4_999, Moved::Onward), None);
-        assert_eq!(skipper.at(30_000, Moved::Onward), None);
+        assert_eq!(skipper.at(4_999, Moved::Onward, now()), None);
+        assert_eq!(skipper.at(30_000, Moved::Onward, now()), None);
         assert_eq!(
-            skipper.at(5_000, Moved::Onward),
+            skipper.at(5_000, Moved::Onward, now()),
             skip(Stretch::Intro, 30_000)
         );
     }
@@ -398,15 +494,93 @@ mod tests {
     #[test]
     fn resuming_inside_the_intro_still_offers() {
         let mut skipper = skipper(false);
-        assert_eq!(skipper.at(20_000, Moved::Onward), offer(Stretch::Intro));
+        assert_eq!(
+            skipper.at(20_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
     }
 
     #[test]
     fn leaving_and_coming_back_offers_again() {
         let mut skipper = skipper(false);
-        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
-        assert_eq!(skipper.at(35_000, Moved::Onward), None);
-        assert_eq!(skipper.at(6_000, Moved::Onward), offer(Stretch::Intro));
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
+        assert_eq!(
+            skipper.at(35_000, Moved::Onward, now()),
+            Some(Action::Withdraw)
+        );
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
+    }
+
+    /// The offer counts down, and is said again only as the count changes.
+    #[test]
+    fn the_offer_counts_its_seconds_down() {
+        let mut skipper = skipper(false);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
+        let later = now() + Duration::from_millis(400);
+        assert_eq!(skipper.at(6_400, Moved::Onward, later), None, "still 10");
+        let later = now() + Duration::from_millis(1_000);
+        assert_eq!(
+            skipper.at(7_000, Moved::Onward, later),
+            Some(Action::Offer {
+                stretch: Stretch::Intro,
+                left: Duration::from_secs(9)
+            })
+        );
+    }
+
+    /// Once the offer has run out a seek is only a seek, however much of the stretch is
+    /// left - and it is not made again until playback leaves and comes back.
+    #[test]
+    fn a_seek_after_the_offer_has_run_out_is_only_a_seek() {
+        let mut skipper = skipper(false);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Intro)
+        );
+        let lapsed = now() + OFFER;
+        assert_eq!(skipper.at(16_000, Moved::Onward, lapsed), None);
+        assert_eq!(skipper.at(20_000, Moved::Forward, lapsed), None);
+        assert_eq!(skipper.at(21_000, Moved::Onward, lapsed), None);
+        // Nothing to take back either: mpv took the notice down itself.
+        assert_eq!(skipper.at(35_000, Moved::Onward, lapsed), None);
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, lapsed),
+            offer(Stretch::Intro)
+        );
+    }
+
+    /// Seeking into a stretch from outside it is arriving, not asking to leave: the
+    /// viewer was never told a seek would skip it.
+    #[test]
+    fn seeking_into_a_stretch_offers_rather_than_skips() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(1_000, Moved::Onward, now()), None);
+        assert_eq!(
+            skipper.at(9_000, Moved::Forward, now()),
+            offer(Stretch::Intro)
+        );
+        assert_eq!(
+            skipper.at(12_000, Moved::Forward, now()),
+            skip(Stretch::Intro, 30_000)
+        );
+    }
+
+    #[test]
+    fn a_standing_offer_is_known_to_be_standing() {
+        let mut skipper = skipper(false);
+        assert!(!skipper.offering(now()));
+        skipper.at(6_000, Moved::Onward, now());
+        assert!(skipper.offering(now()));
+        assert!(!skipper.offering(now() + OFFER));
     }
 
     /// Every file opens with a seek of mpv's own, to where it starts, and the position runs

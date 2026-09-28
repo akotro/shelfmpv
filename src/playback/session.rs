@@ -217,6 +217,9 @@ async fn session(
                 }))
                 .await;
 
+            if skipper.offering(Instant::now()) {
+                let _ = ipc.show_text("", 1).await;
+            }
             playlist.find_markers(&server).await;
             let current = playlist.current();
             reporter = Reporter::new(current.start_ms, current.duration_ms).every(heartbeat);
@@ -244,19 +247,26 @@ async fn session(
             // this position yet and would still be holding the one before it.
             let position_ms = to_ms(secs);
             let moved = sought.moved(position_ms);
-            match skipper.at(position_ms, moved) {
+            match skipper.at(position_ms, moved, Instant::now()) {
                 Some(Action::Skip { stretch, to_ms }) => {
                     let noun = stretch.noun();
                     tracing::debug!(from_ms = position_ms, to_ms, noun, "skipping");
                     let _ = ipc.seek_to(to_ms as f64 / 1000.0).await;
                     let _ = ipc.show_text(&format!("Skipped {noun}"), NOTICE_MS).await;
                 }
-                Some(Action::Offer(stretch)) => {
+                Some(Action::Offer { stretch, left }) => {
                     let noun = stretch.noun();
-                    tracing::debug!(position_ms, noun, "offering to skip");
-                    let _ = ipc
-                        .show_text(&format!("Seek forward to skip {noun}"), NOTICE_MS)
-                        .await;
+                    let secs = left.as_millis().div_ceil(1000);
+                    tracing::trace!(position_ms, noun, secs, "offering to skip");
+                    // Shown for exactly as long as the offer stands, so the notice goes
+                    // when the offer does even if nothing comes along to say so.
+                    let text = format!("Seek forward to skip {noun} ({secs})");
+                    let _ = ipc.show_text(&text, left.as_millis() as i64).await;
+                }
+                // An empty notice replaces the standing one, which is the only way to
+                // take a notice down over the socket.
+                Some(Action::Withdraw) => {
+                    let _ = ipc.show_text("", 1).await;
                 }
                 None => {}
             }
