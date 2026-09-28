@@ -24,7 +24,7 @@ const LISTING_FIELDS: &str =
 /// A listing that also says what each file is. `MediaSources` forces the server to resolve
 /// every item's files, which on a long list turns one query into hundreds - so this is only
 /// ever asked for a bounded list, never as the shape of a listing.
-const DESCRIBED_FIELDS: &str = "RecursiveItemCount,ChildCount,PrimaryImageAspectRatio,\
+pub(super) const DESCRIBED_FIELDS: &str = "RecursiveItemCount,ChildCount,PrimaryImageAspectRatio,\
      MediaSourceCount,DateCreated,MediaSources,MediaStreams";
 /// Everything the detail panel draws.
 const FULL_FIELDS: &str = "RecursiveItemCount,ChildCount,PrimaryImageAspectRatio,\
@@ -145,8 +145,8 @@ pub struct Server {
     pub base: String,
     /// The server's own id, from `/System/Info/Public`.
     pub id: String,
-    user_id: String,
-    token: String,
+    pub(super) user_id: String,
+    pub(super) token: String,
 }
 
 /// A library's id, carrying what the library holds.
@@ -260,12 +260,22 @@ impl Server {
             .request(method, &format!("{}{}", self.base, path), Some(&self.token))
     }
 
-    fn get(&self, path: &str) -> RequestBuilder {
+    pub(super) fn get(&self, path: &str) -> RequestBuilder {
         self.request(Verb::GET, path)
     }
 
+    /// The header every request is let in by, for handing to mpv.
+    pub(super) fn authorization(&self) -> String {
+        self.http.authorization(Some(&self.token))
+    }
+
     /// A GET scoped to this user, asking for what a listing row draws.
-    fn listing_request(&self, path: &str, fields: &str, page: Option<Page>) -> RequestBuilder {
+    pub(super) fn listing_request(
+        &self,
+        path: &str,
+        fields: &str,
+        page: Option<Page>,
+    ) -> RequestBuilder {
         let mut request = self.get(path).query(&[
             ("userId", self.user_id.as_str()),
             ("fields", fields),
@@ -279,7 +289,10 @@ impl Server {
         request
     }
 
-    async fn read<T: DeserializeOwned>(request: RequestBuilder, path: &str) -> Result<T> {
+    pub(super) async fn read<T: DeserializeOwned>(
+        request: RequestBuilder,
+        path: &str,
+    ) -> Result<T> {
         let body = request
             .send()
             .await
@@ -626,7 +639,12 @@ impl Server {
     }
 
     /// A url mpv can open for a file the server named. Jellyfin names them by path.
+    ///
+    /// A subtitle held on another server entirely is named by its whole url already.
     pub fn file_url(&self, path: &str) -> String {
+        if path.contains("://") {
+            return path.to_string();
+        }
         format!("{}{path}", self.base)
     }
 
@@ -667,7 +685,7 @@ impl Server {
 ///
 /// Spawned rather than merely created: a request is not sent until something polls it,
 /// so awaiting a list of them in turn would send them in turn.
-async fn join_all<T, F>(futures: impl IntoIterator<Item = F>) -> Vec<Result<T>>
+pub(super) async fn join_all<T, F>(futures: impl IntoIterator<Item = F>) -> Vec<Result<T>>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T>> + Send + 'static,

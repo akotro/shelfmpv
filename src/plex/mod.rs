@@ -6,7 +6,7 @@ pub mod events;
 pub mod timeline;
 mod wire;
 
-pub use client::{Http, Page, Server, Wanted};
+pub use client::{Http, Page, Server};
 
 /// One Plex answer, read by the same parser everything fetched goes through. For
 /// whoever starts from Plex's own JSON - the integration tests, chiefly - since the shape

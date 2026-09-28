@@ -164,15 +164,41 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
         subtitle: Subtitle::Off,
         ids: StreamIds::default(),
     };
-    ipc.load("http://s/1", "Andor - S01E01", 0.0, None, Some(0))
-        .await
-        .expect("insert");
-    ipc.load("http://s/2", "Andor - S01E02", 61.5, Some(&dubbed), None)
-        .await
-        .expect("append");
-    ipc.load("http://s/3", "Andor - S01E03", 0.0, Some(&silent), None)
-        .await
-        .expect("append");
+    let open = |url, title, start_secs, tracks, headers| Open {
+        url,
+        title,
+        start_secs,
+        tracks,
+        kind: Kind::Video,
+        headers,
+        sidecar: None,
+    };
+    // A header mpv was not launched with, commas and all, as Jellyfin's is.
+    let jellyfin = ["Authorization: MediaBrowser Client=\"plexmpv\", Token=\"T\"".to_string()];
+    ipc.load(
+        open("http://s/1", "Andor - S01E01", 0.0, None, &[]),
+        Some(0),
+    )
+    .await
+    .expect("insert");
+    ipc.load(
+        open("http://s/2", "Andor - S01E02", 61.5, Some(&dubbed), &[]),
+        None,
+    )
+    .await
+    .expect("append");
+    ipc.load(
+        open(
+            "http://s/3",
+            "Andor - S01E03",
+            0.0,
+            Some(&silent),
+            &jellyfin,
+        ),
+        None,
+    )
+    .await
+    .expect("append");
 
     let sent = mpv.await.expect("fake mpv");
     let sent: Vec<serde_json::Value> = sent
@@ -216,6 +242,10 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
     assert_eq!(
         sent[2]["command"][4]["sid"], "no",
         "an item with no subtitle chosen in Plex plays without subtitles"
+    );
+    assert_eq!(
+        sent[2]["command"][4]["http-header-fields-append"], jellyfin[0],
+        "a header one file needs is added for that file, whole"
     );
     assert_eq!(
         sent[2]["command"][4]["start"], "0",
@@ -282,8 +312,9 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
         Duration::from_secs(5),
         Mpv::spawn(
             &player("false"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: None,
                 url: "http://server/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
@@ -308,8 +339,9 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
 async fn a_missing_player_says_so() {
     let spawned = Mpv::spawn(
         &player("plexmpv-no-such-player"),
-        &["X-Plex-Token: SECRET".to_string()],
         Open {
+            headers: &["X-Plex-Token: SECRET".to_string()],
+            sidecar: None,
             url: "http://server/file.mkv",
             title: "Stalker",
             start_secs: 0.0,

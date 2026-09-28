@@ -6,6 +6,7 @@ use crate::mpv::Ipc;
 use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 
+use super::entry::with_markers;
 use super::{gone, Entry};
 use crate::server::Server;
 
@@ -60,6 +61,12 @@ impl Playlist {
 
     pub(super) fn current(&self) -> &Entry {
         &self.entries[self.pos]
+    }
+
+    /// Learn where the skippable stretches of what is now playing are, for a server that
+    /// does not say so in the listing it was queued from.
+    pub(super) async fn find_markers(&mut self, server: &Server) {
+        with_markers(server, &mut self.entries[self.pos]).await;
     }
 
     /// Everything mpv was handed, played or not. Only the tidying up needs all of them.
@@ -143,30 +150,20 @@ impl Playlist {
         entry: &mut Entry,
         index: Option<usize>,
     ) -> bool {
-        let url = match server.follower(&entry.wanted(self.quality)).await {
-            Ok(playable) => {
-                let url = playable.url.clone();
-                entry.playable = Some(playable);
-                url
-            }
+        match server.follower(&entry.wanted(self.quality)).await {
+            Ok(playable) => entry.settle(playable),
             Err(e) => {
                 tracing::warn!("could not work out how to play {}: {e:#}", entry.title);
                 // The rest of the season may still be fine, and one episode that cannot
                 // be settled is not a reason to stop offering the ones after it.
                 return true;
             }
+        }
+        let Some(open) = entry.opened() else {
+            return true;
         };
 
-        let Err(e) = ipc
-            .load(
-                &url,
-                &entry.title,
-                entry.start_secs(),
-                entry.tracks.as_ref(),
-                index,
-            )
-            .await
-        else {
+        let Err(e) = ipc.load(open, index).await else {
             return true;
         };
 

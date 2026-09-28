@@ -9,6 +9,8 @@
 //! Nothing here knows anything about any server. Each arm is the backend's own, and what
 //! crosses this file in either direction is `media`'s vocabulary.
 
+use std::time::Duration;
+
 use anyhow::{bail, Result};
 use tokio::sync::mpsc;
 
@@ -17,10 +19,10 @@ use crate::jellyfin;
 use crate::media::progress::{Playing, Report};
 use crate::media::Page;
 use crate::media::{
-    Art, Change, Choice, Facet, Follow, Letter, Listing, PageItems, Playable, Queued, Section,
-    Session, Shelf, Sort,
+    Art, Change, Choice, Facet, Follow, Letter, Listing, Marker, PageItems, Playable, Queued,
+    Section, Session, Shelf, Sort, Wanted,
 };
-use crate::plex::{self, Wanted};
+use crate::plex;
 
 /// A reachable server, bound to whatever it takes to be let in.
 #[derive(Debug, Clone)]
@@ -252,7 +254,7 @@ impl Server {
     pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
         match self {
             Self::Plex(plex) => plex.queue(follow, id).await,
-            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
+            Self::Jellyfin(jellyfin) => jellyfin.queue(follow, id).await,
         }
     }
 
@@ -260,7 +262,7 @@ impl Server {
     pub async fn resolve(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         match self {
             Self::Plex(plex) => plex.resolve(wanted).await,
-            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
+            Self::Jellyfin(jellyfin) => jellyfin.resolve(wanted).await,
         }
     }
 
@@ -268,14 +270,14 @@ impl Server {
     pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         match self {
             Self::Plex(plex) => plex.follower(wanted).await,
-            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
+            Self::Jellyfin(jellyfin) => jellyfin.follower(wanted).await,
         }
     }
 
     pub async fn stop(&self, session: &Session) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.stop(session).await,
-            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
+            Self::Jellyfin(jellyfin) => jellyfin.stop(session).await,
         }
     }
 
@@ -283,7 +285,26 @@ impl Server {
     pub async fn select_streams(&self, change: &Change) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.select_streams(change).await,
-            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
+            // Jellyfin remembers no track choice per viewer; the next play asks afresh.
+            Self::Jellyfin(_) => Ok(()),
+        }
+    }
+
+    /// The skippable stretches of a file, for a server that keeps them apart from the
+    /// item. `None` from one that already said, in the item itself.
+    pub async fn markers(&self, id: &str) -> Result<Option<Vec<Marker>>> {
+        match self {
+            Self::Plex(_) => Ok(None),
+            Self::Jellyfin(jellyfin) => jellyfin.markers(id).await.map(Some),
+        }
+    }
+
+    /// How often to tell the server about a play that has not changed. Jellyfin's own
+    /// clients say every few seconds, and its dashboard moves at the pace it is told.
+    pub fn heartbeat(&self) -> Duration {
+        match self {
+            Self::Plex(_) => Duration::from_secs(10),
+            Self::Jellyfin(_) => Duration::from_secs(5),
         }
     }
 
@@ -303,7 +324,7 @@ impl Server {
     pub async fn report(&self, item: &Playing, report: Report) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.report(item, report).await,
-            Self::Jellyfin(_) => bail!("playing from Jellyfin is not supported yet"),
+            Self::Jellyfin(jellyfin) => jellyfin.report(item, report).await,
         }
     }
 

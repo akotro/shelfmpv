@@ -61,7 +61,7 @@ impl Tracks {
         }
     }
 
-    /// The Plex id of the chosen subtitle, where it is a track inside the file.
+    /// The server's id for the chosen subtitle, where it is a track inside the file.
     ///
     /// What the server has to be told to burn one in, which is the only way to keep a
     /// subtitle through a conversion: `sid` counts tracks in the original file, and a
@@ -76,6 +76,12 @@ impl Tracks {
                 .map(String::as_str),
             _ => None,
         }
+    }
+
+    /// The sound track to play, by the server's id for it.
+    pub fn audio_id(&self) -> Option<&str> {
+        let position = usize::try_from(self.audio?).ok()?.checked_sub(1)?;
+        self.ids.audio.get(position).map(String::as_str)
     }
 
     pub fn sub_file(&self) -> Option<&str> {

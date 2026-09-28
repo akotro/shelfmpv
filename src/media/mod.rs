@@ -10,6 +10,8 @@
 pub mod events;
 pub mod progress;
 
+use crate::quality::Quality;
+
 /// Which picture, in enough detail for the backend that issued it to fetch it again.
 ///
 /// Opaque on purpose. Plex addresses artwork by path and Jellyfin by item, image type and
@@ -51,11 +53,12 @@ impl Listing {
     }
 }
 
-/// A conversion this playback owns and must stop afterwards.
+/// A play the server keeps track of, which this playback owns and must end afterwards.
 ///
-/// What names a conversion differs by backend - Plex a session it was told to use and
-/// which of its two transcoders that was, Jellyfin a play session it hands out - so the
-/// handle is the backend's own and travels back to it unread.
+/// What names one differs by backend - Plex a conversion it was told to call by a name we
+/// made up and which of its two transcoders that was, Jellyfin a play session it hands out
+/// for every play, converted or not - so the handle is the backend's own and travels back
+/// to it unread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     id: String,
@@ -96,6 +99,63 @@ pub enum Method {
     Transcode,
 }
 
+/// What is being played. Music is not video with a different icon: an album is meant to
+/// be heard end to end, so it is handed to mpv whole and decoded across track boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Video,
+    Music,
+}
+
+impl Kind {
+    pub fn of(item: &Item) -> Self {
+        match item.kind.as_deref() {
+            Some("track" | "album" | "artist") => Self::Music,
+            _ => Self::Video,
+        }
+    }
+
+    /// What Plex calls this in a timeline. Its vocabulary is narrower than ours.
+    pub fn as_plex(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Music => "music",
+        }
+    }
+}
+
+/// Which file is wanted and how, as the question of how to play it is put to a backend.
+///
+/// An item can hold more than one version of the same thing, so "this item" is not
+/// specific enough: the version travels too, by position for Plex, which names versions
+/// that way, and by id for Jellyfin, which does not. The quality rides along because
+/// whether a file can be played and how it should be sent are the same question.
+pub struct Wanted<'a> {
+    pub kind: Kind,
+    pub id: &'a str,
+    pub media_index: usize,
+    pub part_index: usize,
+    /// The version by the server's own id for it, where it has one.
+    pub source: Option<&'a str>,
+    pub quality: Quality,
+    /// Where the file itself is, for playing it as it stands, where the server named it.
+    /// Plex names a file by a path of its own that nothing derives from the indices, so
+    /// the caller carries it rather than the backend working it back out.
+    pub file: Option<&'a str>,
+    /// Where to start, so a conversion can begin there rather than at the top.
+    pub start_ms: i64,
+    /// Whether the tracks below are known at all. Without it, no subtitle to burn in
+    /// would read the same as nobody having said.
+    pub tracks_known: bool,
+    /// The sound track to play, by the server's id for it.
+    pub audio: Option<String>,
+    /// A subtitle to burn into the picture, where one is wanted and mpv cannot lay it over
+    /// the top itself. Only ever a stream of the file being converted.
+    pub subtitle: Option<String>,
+    /// A subtitle file to fetch alongside, already a url.
+    pub sidecar: Option<&'a str>,
+}
+
 /// Everything needed to open one file, as the backend settled it.
 ///
 /// Built by the backend rather than by the caller, because whether a file can be sent as
@@ -108,9 +168,15 @@ pub struct Playable {
     /// every segment of a conversion, so whatever the server answers those by has to
     /// travel with mpv and not only with the question we asked ourselves.
     pub headers: Vec<String>,
-    /// A conversion this playback owns, where one was started.
+    /// A play this playback owns, where the server started one.
     pub session: Option<Session>,
     pub method: Method,
+    /// Which version the server settled on, by its own id for it, where it chose one.
+    pub source: Option<String>,
+    /// A subtitle file for mpv to fetch alongside, as a url it can be let in at.
+    pub sidecar: Option<String>,
+    /// Why the file is not being sent as it stands, in the server's words, where it said.
+    pub reasons: Vec<String>,
 }
 
 /// One line on a section's sort menu.
@@ -352,6 +418,10 @@ pub struct Item {
     /// The versions of this item that exist. More than one means the same film at two
     /// qualities, not two films.
     pub media: Vec<Media>,
+    /// Whether `media` is empty because nobody said, rather than because there are none.
+    /// A Jellyfin listing leaves the files out unless asked, since describing them costs
+    /// the server a look at every one.
+    pub files_unknown: bool,
     /// Only present when the request asked for them.
     pub markers: Vec<Marker>,
 
@@ -498,7 +568,8 @@ pub struct Player {
 /// A stretch of an episode the server has recognised as skippable.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Marker {
-    /// `intro` or `credits`. Anything else is a kind we do not act on.
+    /// `intro`, `credits`, `recap`, `preview` or `commercial`. Anything else is a kind
+    /// we do not act on.
     pub kind: Option<String>,
     pub start_ms: Option<i64>,
     pub end_ms: Option<i64>,

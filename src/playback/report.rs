@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use crate::media::progress::{Report, State};
 use crate::mpv;
 
-/// How often Plex is told about an unchanged, still-playing session.
+/// How often the server is told about an unchanged, still-playing session, unless it
+/// asks for another pace.
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
 /// Turns a stream of mpv events into progress pings. Pure, so the pacing rules can be
@@ -15,6 +16,7 @@ pub struct Reporter {
     duration_ms: i64,
     paused: bool,
     last_post: Option<Instant>,
+    heartbeat: Duration,
 }
 
 impl Reporter {
@@ -24,7 +26,14 @@ impl Reporter {
             duration_ms,
             paused: false,
             last_post: None,
+            heartbeat: HEARTBEAT,
         }
+    }
+
+    /// Report an unchanged session this often instead.
+    pub fn every(mut self, heartbeat: Duration) -> Self {
+        self.heartbeat = heartbeat;
+        self
     }
 
     pub fn position_ms(&self) -> i64 {
@@ -48,11 +57,11 @@ impl Reporter {
             }
             mpv::Event::TimePos(secs) => {
                 self.position_ms = to_ms(secs);
-                let due = match self.last_post {
-                    Some(last) => now.duration_since(last) >= HEARTBEAT,
-                    None => true,
+                let (due, state) = match self.last_post {
+                    Some(last) => (now.duration_since(last) >= self.heartbeat, State::Playing),
+                    None => (true, State::Started),
                 };
-                (!self.paused && due).then(|| self.post(State::Playing, now))
+                (!self.paused && due).then(|| self.post(state, now))
             }
             // mpv repeats the current pause state on observe, so only edges report.
             mpv::Event::Pause(paused) if paused != self.paused => {
@@ -122,7 +131,7 @@ mod tests {
         assert_eq!(
             report,
             Some(Report {
-                state: State::Playing,
+                state: State::Started,
                 time_ms: 1000,
                 duration_ms: 0
             })

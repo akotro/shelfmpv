@@ -7,10 +7,15 @@
 /// What the player is doing, as far as the server needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
+    /// The first word about a file: it has begun. Jellyfin keeps this apart from the
+    /// ticks that follow, since it is what puts a play on everybody's Now Playing.
+    Started,
     Playing,
     Paused,
     Stopped,
 }
+
+use super::Method;
 
 /// One progress ping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +34,19 @@ pub struct Playing {
     pub id: String,
     pub key: String,
     pub session_id: String,
+    /// How the server settled the file, for a server that wants reminding of it in every
+    /// report. Empty until the file is settled.
+    pub settled: Settled,
+}
+
+/// What Jellyfin wants repeated back about a file each time it is told how it is going:
+/// the play it handed out, which version, and whether it is converting. Plex keeps all
+/// of this itself and reads none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settled {
+    pub play_session: Option<String>,
+    pub source: Option<String>,
+    pub method: Option<Method>,
 }
 
 impl Playing {
@@ -37,6 +55,7 @@ impl Playing {
             id,
             key,
             session_id: uuid::Uuid::new_v4().to_string(),
+            settled: Settled::default(),
         }
     }
 }

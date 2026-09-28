@@ -1,12 +1,18 @@
 //! Markers, and deciding what to do when playback reaches one.
 
-use crate::media::Item;
+use crate::media::{Item, Marker};
 
 /// Which stretch of an episode this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stretch {
     Intro,
     Credits,
+    /// "Previously on". Only Jellyfin marks these.
+    Recap,
+    /// Scenes from the next episode, after the credits. Only Jellyfin marks these.
+    Preview,
+    /// An advertisement cut into a recording. Only Jellyfin marks these.
+    Commercial,
 }
 
 impl Stretch {
@@ -15,6 +21,9 @@ impl Stretch {
         match self {
             Stretch::Intro => "intro",
             Stretch::Credits => "credits",
+            Stretch::Recap => "recap",
+            Stretch::Preview => "preview",
+            Stretch::Commercial => "commercial",
         }
     }
 }
@@ -47,17 +56,22 @@ impl Default for Skip {
 
 impl Skip {
     /// Whether this stretch is handled at all. Off means an ordinary seek stays one.
+    ///
+    /// The kinds only Jellyfin marks have no settings of their own; each goes with the
+    /// one it sits like. A recap is the same kind of thing to be past as an intro, and a
+    /// preview comes after the credits.
     fn offers(self, stretch: Stretch) -> bool {
         match stretch {
-            Stretch::Intro => self.intro,
-            Stretch::Credits => self.credits,
+            Stretch::Intro | Stretch::Recap | Stretch::Commercial => self.intro,
+            Stretch::Credits | Stretch::Preview => self.credits,
         }
     }
 
-    /// Credits are never stepped over unasked. They run to the end of the file, so
-    /// doing it without being asked would cut off anything after them.
+    /// Credits and previews are never stepped over unasked. They run to the end of the
+    /// file, so doing it without being asked would cut off anything after them. Nor is an
+    /// advertisement: marking one is a guess, and a wrong guess would skip the programme.
     fn always(self, stretch: Stretch) -> bool {
-        stretch == Stretch::Intro && self.intro_always
+        matches!(stretch, Stretch::Intro | Stretch::Recap) && self.intro_always
     }
 }
 
@@ -142,12 +156,20 @@ impl Skipper {
 
     /// The stretches of this episode the server found, in the order it listed them.
     pub fn segments_of(item: &Item) -> Vec<Segment> {
-        item.markers
+        Self::segments(&item.markers)
+    }
+
+    /// The same, for markers asked for on their own.
+    pub fn segments(markers: &[Marker]) -> Vec<Segment> {
+        markers
             .iter()
             .filter_map(|marker| {
                 let stretch = match marker.kind.as_deref()? {
                     "intro" => Stretch::Intro,
                     "credits" => Stretch::Credits,
+                    "recap" => Stretch::Recap,
+                    "preview" => Stretch::Preview,
+                    "commercial" => Stretch::Commercial,
                     _ => return None,
                 };
                 Some(Segment {
@@ -412,7 +434,7 @@ mod tests {
                 end_ms: Some(2_352_000),
             },
             crate::media::Marker {
-                kind: Some("commercial".into()),
+                kind: Some("chapter".into()),
                 start_ms: Some(1),
                 end_ms: Some(2),
             },
@@ -423,6 +445,39 @@ mod tests {
             },
         ];
         assert_eq!(Skipper::segments_of(&item), vec![CREDITS, INTRO]);
+    }
+
+    /// The kinds only Jellyfin marks each go with the setting of the one they sit like, and
+    /// only a recap is ever stepped over unasked.
+    #[test]
+    fn jellyfin_s_extra_kinds_follow_the_setting_they_sit_like() {
+        let skip = Skip {
+            intro: true,
+            intro_always: true,
+            credits: false,
+        };
+        assert!(skip.offers(Stretch::Recap) && skip.always(Stretch::Recap));
+        assert!(skip.offers(Stretch::Commercial) && !skip.always(Stretch::Commercial));
+        assert!(!skip.offers(Stretch::Preview));
+
+        let item = Item {
+            markers: ["recap", "preview", "commercial"]
+                .map(|kind| crate::media::Marker {
+                    kind: Some(kind.into()),
+                    start_ms: Some(0),
+                    end_ms: Some(1),
+                })
+                .to_vec(),
+            ..Item::default()
+        };
+        let stretches: Vec<Stretch> = Skipper::segments_of(&item)
+            .into_iter()
+            .map(|segment| segment.stretch)
+            .collect();
+        assert_eq!(
+            stretches,
+            [Stretch::Recap, Stretch::Preview, Stretch::Commercial]
+        );
     }
 
     /// A marker with no times at all must not become a stretch from 0 to 0.

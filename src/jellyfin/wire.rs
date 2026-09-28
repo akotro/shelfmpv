@@ -20,8 +20,6 @@ pub fn ms(ticks: i64) -> i64 {
     ticks / TICKS_PER_MS
 }
 
-// Reporting a position is the first thing to need it, and that comes with playing.
-#[allow(dead_code)]
 pub fn ticks(ms: i64) -> i64 {
     ms * TICKS_PER_MS
 }
@@ -106,8 +104,8 @@ pub struct Item {
     #[serde(default, deserialize_with = "nullable")]
     pub parent_backdrop_image_tags: Vec<String>,
 
-    #[serde(default, deserialize_with = "nullable")]
-    pub media_sources: Vec<MediaSource>,
+    /// Absent unless asked for, which is not the same as there being none.
+    pub media_sources: Option<Vec<MediaSource>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -143,6 +141,63 @@ pub struct MediaSource {
     pub run_time_ticks: Option<i64>,
     #[serde(default, deserialize_with = "nullable")]
     pub media_streams: Vec<MediaStream>,
+
+    // Only in a `PlaybackInfo` answer: what the server will do with the file for us.
+    pub supports_direct_play: Option<bool>,
+    pub supports_direct_stream: Option<bool>,
+    pub supports_transcoding: Option<bool>,
+    /// A path on the server, query and all, to fetch a conversion from.
+    pub transcoding_url: Option<String>,
+}
+
+/// What `PlaybackInfo` settled: the versions it will serve and how, and the name of the
+/// play every later report about it has to carry.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PlaybackInfo {
+    #[serde(default, deserialize_with = "nullable")]
+    pub media_sources: Vec<MediaSource>,
+    pub play_session_id: Option<String>,
+    /// Set when the server refused, and then usually with no sources at all.
+    pub error_code: Option<String>,
+}
+
+/// `/MediaSegments/{id}`: the marked stretches of one file.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Segments {
+    #[serde(default, deserialize_with = "nullable")]
+    pub items: Vec<Segment>,
+}
+
+/// One stretch of a file somebody marked: an intro, the credits.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Segment {
+    #[serde(rename = "Type")]
+    pub kind: Option<String>,
+    pub start_ticks: Option<i64>,
+    pub end_ticks: Option<i64>,
+}
+
+impl Segment {
+    /// As a marker, in the names Plex gives the two kinds it also has, so there is one
+    /// vocabulary to skip by. `None` for a kind nothing here skips.
+    pub fn marker(self) -> Option<media::Marker> {
+        let kind = match self.kind.as_deref()? {
+            "Intro" => "intro",
+            "Outro" => "credits",
+            "Recap" => "recap",
+            "Preview" => "preview",
+            "Commercial" => "commercial",
+            _ => return None,
+        };
+        Some(media::Marker {
+            kind: Some(kind.into()),
+            start_ms: self.start_ticks.map(ms),
+            end_ms: self.end_ticks.map(ms),
+        })
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -157,6 +212,10 @@ pub struct MediaStream {
     pub is_default: Option<bool>,
     pub is_external: Option<bool>,
     pub delivery_url: Option<String>,
+    /// Where a sidecar lives. A url for a subtitle held somewhere else entirely, which is
+    /// what `IsExternalUrl` says.
+    pub path: Option<String>,
+    pub is_external_url: Option<bool>,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub aspect_ratio: Option<String>,
@@ -364,6 +423,15 @@ impl From<Item> for media::Item {
         let backdrop = wire.backdrop();
         let kind = wire.kind.as_deref().map(kind);
         let user = wire.user_data.unwrap_or_default();
+        let id = wire.id.clone().unwrap_or_default();
+        let audio = wire.media_type.as_deref() == Some("Audio");
+        let files_unknown = wire.media_sources.is_none();
+        let media: Vec<media::Media> = wire
+            .media_sources
+            .unwrap_or_default()
+            .into_iter()
+            .map(|source| version(source, &id, audio))
+            .collect();
         let artist_id = wire
             .album_artists
             .first()
@@ -397,9 +465,10 @@ impl From<Item> for media::Item {
         };
 
         Self {
+            // Somewhere `at` can open again, which is how a playback is restarted.
+            path: wire.id.as_ref().map(|id| format!("/Items?ids={id}")),
             id: wire.id,
             queue_id: None,
-            path: None,
             kind,
             title: wire.name,
             summary: wire.overview,
@@ -410,7 +479,12 @@ impl From<Item> for media::Item {
             grandparent_title,
             index: wire.index_number,
             year: wire.production_year,
-            duration_ms: wire.run_time_ticks.map(ms),
+            // The file's own length first. An item played from a `.strm` carries none of its
+            // own, and an alternate version's item says how long the main version is.
+            duration_ms: media
+                .iter()
+                .find_map(|media| media.duration_ms)
+                .or(wire.run_time_ticks.map(ms)),
             offset_ms: user.playback_position_ticks.filter(|&t| t > 0).map(ms),
             play_count,
             leaves: wire.recursive_item_count,
@@ -424,11 +498,8 @@ impl From<Item> for media::Item {
             poster,
             backdrop,
             mosaic: None,
-            media: wire
-                .media_sources
-                .into_iter()
-                .map(media::Media::from)
-                .collect(),
+            media,
+            files_unknown,
             markers: Vec::new(),
             user: None,
             player: None,
@@ -481,6 +552,63 @@ impl From<MediaSource> for media::Media {
             }],
         }
     }
+}
+
+/// One version, named for the item it belongs to - which it cannot do by itself, since a
+/// source does not say whose it is and both its file and its sidecars are fetched by the
+/// item's id.
+fn version(source: MediaSource, item: &str, audio: bool) -> media::Media {
+    let source_id = source.id.clone().unwrap_or_default();
+    let sidecars: HashMap<String, String> = source
+        .media_streams
+        .iter()
+        .filter_map(|stream| {
+            let url = sidecar(stream, item, &source_id)?;
+            Some((stream.index?.to_string(), url))
+        })
+        .collect();
+    let mut media = media::Media::from(source);
+    let route = if audio { "Audio" } else { "Videos" };
+    for part in &mut media.parts {
+        part.path = Some(format!(
+            "/{route}/{item}/stream?static=true&MediaSourceId={source_id}"
+        ));
+        // `streams` dropped the kinds nothing plays, so they are matched back up by id,
+        // which is the stream's index in the file.
+        for stream in &mut part.streams {
+            if stream.external.is_none() {
+                stream.external = stream.id.as_ref().and_then(|id| sidecars.get(id)).cloned();
+            }
+        }
+    }
+    media
+}
+
+/// Where to fetch a subtitle that is its own file, for a stream that is one.
+///
+/// A plain item answer leaves `DeliveryUrl` empty - only `PlaybackInfo` fills it in - so
+/// the route is built here. Left unset, a sidecar would read as a track inside the file and
+/// shift the count of every subtitle after it. One that lives on another server entirely is
+/// fetched from there, which is its own `Path`.
+fn sidecar(stream: &MediaStream, item: &str, source: &str) -> Option<String> {
+    if stream.kind.as_deref() != Some("Subtitle") || stream.is_external != Some(true) {
+        return None;
+    }
+    if let Some(url) = &stream.delivery_url {
+        return Some(url.clone());
+    }
+    if stream.is_external_url == Some(true) {
+        return stream.path.clone();
+    }
+    let format = match stream.codec.as_deref()?.to_ascii_lowercase().as_str() {
+        "subrip" => "srt".to_string(),
+        "webvtt" => "vtt".to_string(),
+        codec => codec.to_string(),
+    };
+    let index = stream.index?;
+    Some(format!(
+        "/Videos/{item}/{source}/Subtitles/{index}/0/Stream.{format}"
+    ))
 }
 
 /// `16:9` as a number, the way Plex sends it.
@@ -662,6 +790,51 @@ mod tests {
             item.poster.as_ref().map(media::Art::as_str),
             Some("/Items/a1/Images/Primary?tag=cover")
         );
+    }
+
+    /// A version's file is fetched by the item's id and the version's, and a sidecar the
+    /// item answer gave no url for is given the route the server serves it at. A listing
+    /// that left the files out says so, rather than reading as an item with none.
+    #[test]
+    fn a_version_is_named_where_it_can_be_fetched() {
+        let wire: Item = serde_json::from_value(serde_json::json!({
+            "Id": "m1", "Type": "Episode", "MediaType": "Video",
+            "MediaSources": [{
+                "Id": "src", "RunTimeTicks": 600_000_000,
+                "MediaStreams": [
+                    { "Type": "Subtitle", "Index": 2, "Codec": "subrip", "IsExternal": true },
+                    { "Type": "Subtitle", "Index": 3, "Codec": "ass", "IsExternal": true,
+                      "IsExternalUrl": true, "Path": "https://subs.example/one.ass" },
+                    { "Type": "Subtitle", "Index": 4, "Codec": "ass" }
+                ]
+            }]
+        }))
+        .expect("parses");
+        let item = media::Item::from(wire);
+        assert!(!item.files_unknown);
+        assert_eq!(item.duration_ms, Some(60_000));
+        let part = item.best_part().expect("one file");
+        assert_eq!(
+            part.path.as_deref(),
+            Some("/Videos/m1/stream?static=true&MediaSourceId=src")
+        );
+        let sidecars: Vec<Option<&str>> = part
+            .streams
+            .iter()
+            .map(|stream| stream.external.as_deref())
+            .collect();
+        assert_eq!(
+            sidecars,
+            [
+                Some("/Videos/m1/src/Subtitles/2/0/Stream.srt"),
+                Some("https://subs.example/one.ass"),
+                None
+            ]
+        );
+
+        let row: Item = serde_json::from_value(serde_json::json!({ "Id": "m2", "Type": "Movie" }))
+            .expect("parses");
+        assert!(media::Item::from(row).files_unknown);
     }
 
     /// One media source is both the version and its file, and its streams are named by

@@ -3,47 +3,25 @@
 use anyhow::Result;
 
 use crate::event::Playback;
-use crate::media::progress::Playing;
-use crate::media::{Follow, Item, Playable, Queue};
+use crate::media::progress::{Playing, Settled};
+pub use crate::media::Kind;
+use crate::media::{Follow, Item, Playable, Queue, Wanted};
 
 use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
+use crate::mpv::Open;
 use crate::plex::timeline::Slot;
-use crate::plex::Wanted;
 use crate::quality::Quality;
 use crate::server::Server;
-
-/// What is being played. Music is not video with a different icon: an album is meant to
-/// be heard end to end, so it is handed to mpv whole and decoded across track boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Video,
-    Music,
-}
-
-impl Kind {
-    pub fn of(item: &Item) -> Self {
-        match item.kind.as_deref() {
-            Some("track" | "album" | "artist") => Self::Music,
-            _ => Self::Video,
-        }
-    }
-
-    /// What Plex calls this in a timeline. Its vocabulary is narrower than ours.
-    pub fn as_plex(self) -> &'static str {
-        match self {
-            Self::Video => "video",
-            Self::Music => "music",
-        }
-    }
-}
 
 /// One file in mpv's playlist, with everything needed to play it and to report it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     /// Where the file is, as the server names it. Not a url: what to fetch is the
     /// server's to settle, and it settles it per entry at the moment mpv is handed one.
-    pub file: String,
+    /// `None` until known, for a row out of a listing that does not say what files an
+    /// item has - which is all of them, on Jellyfin.
+    pub file: Option<String>,
     pub title: String,
     pub item: Playing,
     pub start_ms: i64,
@@ -76,10 +54,13 @@ impl Entry {
             .id
             .clone()
             .ok_or_else(|| "item has no ratingKey".to_string())?;
-        let part_key = item
-            .best_part()
-            .and_then(|part| part.path.clone())
-            .ok_or_else(|| format!("no playable file for {title}"))?;
+        let part_key = item.best_part().and_then(|part| part.path.clone());
+        // Only something that plays, from a listing that did not say what files it has, is
+        // let through without one, to have it looked up before it is opened. Anything else
+        // is refused here, where saying so is cheap.
+        if part_key.is_none() && !(item.files_unknown && plays(item)) {
+            return Err(format!("no playable file for {title}"));
+        }
 
         let tracks = item
             .best_part()
@@ -88,11 +69,14 @@ impl Entry {
         let kind = Kind::of(item);
 
         Ok(Self {
-            file: part_key.clone(),
             item: Playing::new(
-                rating_key,
-                item.path.clone().unwrap_or_else(|| part_key.clone()),
+                rating_key.clone(),
+                item.path
+                    .clone()
+                    .or_else(|| part_key.clone())
+                    .unwrap_or(rating_key),
             ),
+            file: part_key,
             title,
             start_ms: item.offset_ms.unwrap_or(0),
             duration_ms: item.duration_ms.unwrap_or(0),
@@ -112,19 +96,57 @@ impl Entry {
     /// The same description the url was built from, so that what is asked about and what
     /// is then fetched are the same thing rather than two guesses that happen to agree.
     pub fn wanted(&self, quality: Quality) -> Wanted<'_> {
+        let tracks = self.tracks.as_ref();
         Wanted {
-            kind: self.kind.as_plex(),
+            kind: self.kind,
             id: &self.item.id,
             media_index: self.media_index,
             part_index: self.part_index,
+            source: self.part_id.as_deref(),
             quality: asked_of(self.kind, quality),
-            file: &self.file,
-            subtitle: self
-                .tracks
-                .as_ref()
-                .and_then(Tracks::burned)
-                .map(str::to_string),
+            file: self.file.as_deref(),
+            start_ms: self.start_ms,
+            tracks_known: tracks.is_some(),
+            audio: tracks.and_then(Tracks::audio_id).map(str::to_string),
+            subtitle: tracks.and_then(Tracks::burned).map(str::to_string),
+            sidecar: tracks.and_then(Tracks::sub_file),
         }
+    }
+
+    /// What mpv is handed for this entry, once the server has settled how.
+    pub fn opened(&self) -> Option<Open<'_>> {
+        let playable = self.playable.as_ref()?;
+        Some(Open {
+            url: &playable.url,
+            title: &self.title,
+            start_secs: self.start_secs(),
+            tracks: self.tracks.as_ref(),
+            kind: self.kind,
+            headers: &playable.headers,
+            sidecar: playable.sidecar.as_deref(),
+        })
+    }
+
+    /// Take on how the server settled this entry.
+    ///
+    /// A server that chose its own version may have chosen a different one from the one
+    /// the tracks were counted in. Their positions would then name tracks of another file,
+    /// so mpv is left to pick its own rather than be pointed at the wrong ones.
+    pub fn settle(&mut self, playable: Playable) {
+        let elsewhere = match (&playable.source, &self.part_id) {
+            (Some(chosen), Some(counted)) => chosen != counted,
+            _ => false,
+        };
+        if elsewhere && self.tracks.is_some() {
+            tracing::debug!(title = %self.title, "the server chose another version");
+            self.tracks = None;
+        }
+        self.item.settled = Settled {
+            play_session: playable.session.as_ref().map(|s| s.id().to_string()),
+            source: playable.source.clone().or_else(|| self.part_id.clone()),
+            method: Some(playable.method),
+        };
+        self.playable = Some(playable);
     }
 
     /// How this entry announces itself to the rest of the program.
@@ -142,6 +164,29 @@ impl Entry {
     pub(super) fn start_secs(&self) -> f64 {
         self.start_ms as f64 / 1000.0
     }
+}
+
+/// Learn where the skippable stretches are, where a server keeps them apart from the item.
+///
+/// Asked only of what is about to play: a queue of a whole season would otherwise cost a
+/// request per episode before the first had begun.
+pub(super) async fn with_markers(server: &Server, entry: &mut Entry) {
+    if !entry.segments.is_empty() || entry.kind != Kind::Video {
+        return;
+    }
+    match server.markers(&entry.item.id).await {
+        Ok(Some(markers)) => entry.segments = Skipper::segments(&markers),
+        Ok(None) => {}
+        Err(e) => tracing::debug!("could not load the markers for {}: {e:#}", entry.title),
+    }
+}
+
+/// Whether an item is a file that plays, as against something holding files.
+fn plays(item: &Item) -> bool {
+    matches!(
+        item.kind.as_deref(),
+        Some("movie" | "episode" | "track" | "clip")
+    )
 }
 
 /// What is actually asked for, given what is being played.
@@ -222,13 +267,26 @@ impl Request {
 
 /// The row we were handed came from a listing, so mpv would otherwise start on whichever
 /// tracks it picks for itself rather than the ones Plex remembers.
+///
+/// A row that did not even say which files the item has learns that here too, from the
+/// same answer.
 pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
-    if entry.tracks.is_some() {
+    if entry.tracks.is_some() && entry.file.is_some() {
         return;
     }
     match server.metadata(&entry.item.id).await {
         Ok(container) => {
             let item = container.items.first();
+            if entry.file.is_none() {
+                if let Some(item) = item {
+                    entry.file = item.best_part().and_then(|part| part.path.clone());
+                    entry.part_id = item.best_part().and_then(|part| part.id.clone());
+                    entry.media_index = item.best_media_index().unwrap_or(0);
+                    if entry.duration_ms == 0 {
+                        entry.duration_ms = item.duration_ms.unwrap_or(0);
+                    }
+                }
+            }
             entry.tracks = item
                 .and_then(Item::best_part)
                 .and_then(|part| Tracks::from_part(server, part));
@@ -324,7 +382,8 @@ mod tests {
             .entry;
 
         assert_eq!(
-            entry.file, "/library/parts/2/file.mkv",
+            entry.file.as_deref(),
+            Some("/library/parts/2/file.mkv"),
             "the highest-resolution media should be chosen"
         );
         assert_eq!(entry.title, "Stalker (1979)");
@@ -363,11 +422,11 @@ mod tests {
         let entry = Entry::from_metadata(&test_server(), &playable()).expect("playable");
         let wanted = entry.wanted(four);
 
-        assert_eq!(wanted.kind, "video");
+        assert_eq!(wanted.kind, Kind::Video);
         assert_eq!(wanted.id, "901");
         assert_eq!(wanted.media_index, entry.media_index);
         assert_eq!(wanted.quality, four);
-        assert_eq!(wanted.file, "/library/parts/2/file.mkv");
+        assert_eq!(wanted.file, Some("/library/parts/2/file.mkv"));
     }
 
     #[test]

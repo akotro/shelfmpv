@@ -2,13 +2,13 @@
 
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::event::{Epoch, Msg, Playback};
 use crate::media::progress::{Playing, Report};
-use crate::mpv::{self, Ipc, Mpv, Open};
+use crate::mpv::{self, Ipc, Mpv};
 
 use super::{
     spawn_writes, Action, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought, Write,
@@ -16,7 +16,7 @@ use super::{
 use crate::quality::Quality;
 use crate::server::Server;
 
-use super::entry::with_tracks;
+use super::entry::{with_markers, with_tracks};
 use super::report::to_ms;
 
 /// How long an intro notice sits on mpv's OSD.
@@ -159,23 +159,17 @@ async fn session(
 ) -> Result<(Report, Playing)> {
     let Request { mut entry, follow } = request;
     with_tracks(&server, &mut entry).await;
+    with_markers(&server, &mut entry).await;
     let playable = server.resolve(&entry.wanted(how.quality)).await?;
-    let (mut mpv, mut ipc) = Mpv::spawn(
-        &how.mpv,
-        &playable.headers,
-        Open {
-            url: &playable.url,
-            title: &entry.title,
-            start_secs: entry.start_secs(),
-            tracks: entry.tracks.as_ref(),
-            kind: entry.kind,
-        },
-    )
-    .await?;
-    entry.playable = Some(playable);
+    entry.settle(playable);
+    let open = entry
+        .opened()
+        .context("the server settled nothing to open")?;
+    let (mut mpv, mut ipc) = Mpv::spawn(&how.mpv, open).await?;
 
     let (writes, writer) = spawn_writes(server.clone());
-    let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms);
+    let heartbeat = server.heartbeat();
+    let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms).every(heartbeat);
     let mut skipper = Skipper::new(entry.segments.clone(), how.skip);
     let mut playlist = Playlist::new(entry, follow, how.quality);
     let _ = tx.send(Msg::Playback(playlist.started())).await;
@@ -223,8 +217,9 @@ async fn session(
                 }))
                 .await;
 
+            playlist.find_markers(&server).await;
             let current = playlist.current();
-            reporter = Reporter::new(current.start_ms, current.duration_ms);
+            reporter = Reporter::new(current.start_ms, current.duration_ms).every(heartbeat);
             skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
             let _ = tx.send(Msg::Playback(playlist.started())).await;

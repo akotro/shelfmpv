@@ -408,6 +408,8 @@ impl From<Metadata> for media::Item {
             backdrop: wire.art.map(media::Art::new),
             mosaic: wire.composite.map(media::Art::new),
             media: wire.media.into_iter().map(media::Media::from).collect(),
+            // Plex lists files with every item, so none listed is none there.
+            files_unknown: false,
             markers: wire.marker.into_iter().map(media::Marker::from).collect(),
             user: wire.user.map(media::User::from),
             player: wire.player.map(media::Player::from),

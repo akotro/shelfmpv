@@ -27,6 +27,9 @@ pub struct Slot {
 
 impl Server {
     /// Tell the server where the viewer has got to.
+    ///
+    /// How the file was settled is not needed: Plex knows its own conversions by the
+    /// session identifier, and the rest from the item.
     pub async fn report(&self, item: &Playing, report: Report) -> Result<()> {
         tracing::debug!(
             rating_key = %item.id,
@@ -70,7 +73,8 @@ impl Server {
 /// Plex's own words for what the player is doing.
 fn state_name(state: State) -> &'static str {
     match state {
-        State::Playing => "playing",
+        // Plex tells a start from a tick by the session id being new to it.
+        State::Started | State::Playing => "playing",
         State::Paused => "paused",
         State::Stopped => "stopped",
     }
@@ -82,6 +86,7 @@ mod tests {
 
     #[test]
     fn states_use_the_names_plex_expects() {
+        assert_eq!(state_name(State::Started), "playing");
         assert_eq!(state_name(State::Playing), "playing");
         assert_eq!(state_name(State::Paused), "paused");
         assert_eq!(state_name(State::Stopped), "stopped");

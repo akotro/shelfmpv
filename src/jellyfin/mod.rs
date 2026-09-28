@@ -6,6 +6,8 @@
 pub mod auth;
 pub mod client;
 pub mod lan;
+mod play;
+mod profile;
 mod wire;
 
 pub use client::{Http, Server};

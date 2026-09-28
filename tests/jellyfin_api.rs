@@ -3,7 +3,9 @@
 use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use plexmpv::connect::{reach, Reached};
 use plexmpv::jellyfin::{auth, Http, Server};
-use plexmpv::media::{Art, Page};
+use plexmpv::media::progress::{Playing, Report, State};
+use plexmpv::media::{Art, Follow, Kind, Method, Page, Queue, Wanted};
+use plexmpv::quality::Quality;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -653,4 +655,329 @@ async fn a_different_server_at_the_same_address_is_not_trusted_with_the_token() 
         Ok(_) => panic!("reached a server that is not the one signed in to"),
     };
     assert!(error.contains("different Jellyfin server"), "{error}");
+}
+
+// Playing.
+
+fn wanted(id: &str) -> Wanted<'_> {
+    Wanted {
+        kind: Kind::Video,
+        id,
+        media_index: 0,
+        part_index: 0,
+        source: Some("src"),
+        quality: Quality::Original,
+        file: None,
+        start_ms: 90_000,
+        tracks_known: true,
+        audio: None,
+        subtitle: None,
+        sidecar: None,
+    }
+}
+
+fn body(request: &Request) -> serde_json::Value {
+    serde_json::from_slice(&request.body).expect("a json body")
+}
+
+/// The question carries the profile and where to start, and a chosen track travels with
+/// the version it is a track of - alone, the server ignores it and plays its default.
+#[tokio::test]
+async fn playing_asks_with_the_profile_and_pins_a_track_with_its_version() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "POST",
+        "/Items/m1/PlaybackInfo",
+        json!({
+            "PlaySessionId": "ps-1",
+            "MediaSources": [{ "Id": "src", "SupportsDirectPlay": true, "Bitrate": 8_000_000 }]
+        }),
+    )
+    .await;
+
+    let playable = server(&stub)
+        .resolve(&Wanted {
+            audio: Some("2".into()),
+            ..wanted("m1")
+        })
+        .await
+        .expect("plays");
+
+    let sent = body(&only_request(&stub).await);
+    assert_eq!(sent["UserId"], "user-1");
+    assert_eq!(sent["StartTimeTicks"], 900_000_000i64);
+    assert_eq!(sent["MediaSourceId"], "src");
+    assert_eq!(sent["AudioStreamIndex"], 2);
+    assert!(sent["DeviceProfile"]["DirectPlayProfiles"].is_array());
+
+    assert_eq!(
+        playable.url,
+        format!(
+            "{}/Videos/m1/stream?static=true&MediaSourceId=src",
+            stub.uri()
+        )
+    );
+    assert_eq!(playable.method, Method::Direct);
+    assert_eq!(playable.source.as_deref(), Some("src"));
+    assert_eq!(playable.session.as_ref().map(|s| s.id()), Some("ps-1"));
+    assert!(
+        playable.headers[0].starts_with("Authorization: MediaBrowser "),
+        "{:?}",
+        playable.headers
+    );
+}
+
+/// A conversion's url is the server's, used as it came. Why, and what it does to each
+/// stream, is read off that url, which is the only place the server says.
+#[tokio::test]
+async fn a_conversion_is_played_from_the_url_the_server_handed_back() {
+    let stub = MockServer::start().await;
+    let path = "/videos/m1/master.m3u8?MediaSourceId=src&VideoCodec=h264&AudioCodec=aac\
+                &TranscodeReasons=ContainerBitrateExceedsLimit&ApiKey=TOKEN";
+    answer(
+        &stub,
+        "POST",
+        "/Items/m1/PlaybackInfo",
+        json!({
+            "PlaySessionId": "ps-2",
+            "MediaSources": [{
+                "Id": "src", "SupportsDirectPlay": false, "SupportsDirectStream": false,
+                "SupportsTranscoding": true, "TranscodingUrl": path,
+                "MediaStreams": [
+                    { "Type": "Video", "Index": 0, "Codec": "h264" },
+                    { "Type": "Audio", "Index": 1, "Codec": "aac" }
+                ]
+            }]
+        }),
+    )
+    .await;
+
+    let playable = server(&stub)
+        .resolve(&Wanted {
+            quality: "4 Mbps".parse().unwrap(),
+            ..wanted("m1")
+        })
+        .await
+        .expect("plays");
+
+    let sent = body(&only_request(&stub).await);
+    assert_eq!(sent["MaxStreamingBitrate"], 4_000_000);
+    assert_eq!(sent["SubtitleStreamIndex"], -1);
+    assert!(sent.get("MediaSourceId").is_none(), "{sent}");
+
+    assert_eq!(playable.url, format!("{}{path}", stub.uri()));
+    assert_eq!(playable.method, Method::Transcode);
+    assert_eq!(playable.reasons, ["ContainerBitrateExceedsLimit"]);
+}
+
+/// A refusal comes back as 200 with an empty list. Said as the refusal it is.
+#[tokio::test]
+async fn a_refusal_to_play_is_an_error_that_says_why() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "POST",
+        "/Items/m1/PlaybackInfo",
+        json!({ "MediaSources": [], "ErrorCode": "NotAllowed" }),
+    )
+    .await;
+
+    let error = server(&stub)
+        .resolve(&wanted("m1"))
+        .await
+        .expect_err("refused");
+    assert!(format!("{error:#}").contains("NotAllowed"), "{error:#}");
+}
+
+/// Something queued behind the first file plays as it stands without asking at all.
+#[tokio::test]
+async fn a_queued_file_played_as_it_stands_costs_no_request() {
+    let stub = MockServer::start().await;
+
+    let playable = server(&stub)
+        .follower(&Wanted {
+            kind: Kind::Music,
+            source: None,
+            ..wanted("t1")
+        })
+        .await
+        .expect("plays");
+
+    assert!(stub.received_requests().await.unwrap().is_empty());
+    assert_eq!(
+        playable.url,
+        format!("{}/Audio/t1/stream?static=true", stub.uri())
+    );
+    assert!(playable.session.is_none());
+}
+
+/// Three kinds of news, three routes, each a body - and the play session is the server's.
+#[tokio::test]
+async fn reports_go_to_one_route_per_kind_of_news() {
+    let stub = MockServer::start().await;
+    for route in [
+        "/Sessions/Playing",
+        "/Sessions/Playing/Progress",
+        "/Sessions/Playing/Stopped",
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&stub)
+            .await;
+    }
+    let server = server(&stub);
+    let mut item = Playing::new("m1".into(), "/Items?ids=m1".into());
+    item.settled.play_session = Some("ps-1".into());
+    item.settled.source = Some("src".into());
+    item.settled.method = Some(Method::Direct);
+
+    for (state, time_ms) in [
+        (State::Started, 0),
+        (State::Paused, 2_000),
+        (State::Stopped, 3_000),
+    ] {
+        let report = Report {
+            state,
+            time_ms,
+            duration_ms: 10_000,
+        };
+        server.report(&item, report).await.expect("reported");
+    }
+
+    let requests = stub.received_requests().await.unwrap();
+    let paused = body(&requests[1]);
+    assert_eq!(paused["IsPaused"], true);
+    assert_eq!(paused["PositionTicks"], 20_000_000);
+    assert_eq!(paused["PlaySessionId"], "ps-1");
+    assert_eq!(paused["MediaSourceId"], "src");
+    assert_eq!(paused["PlayMethod"], "DirectPlay");
+    assert!(requests[1].url.query().is_none(), "a body, not a query");
+}
+
+/// Jellyfin keeps no queue: the order is asked for bare, and only a window around the
+/// chosen item in full. `ids=` answers in its own order, so the order is put back.
+#[tokio::test]
+async fn a_queue_is_ours_in_the_server_s_order_around_the_chosen_item() {
+    let stub = MockServer::start().await;
+    let order: Vec<String> = (0..150).map(|n| format!("e{n:03}")).collect();
+    answer(
+        &stub,
+        "GET",
+        "/Shows/show/Episodes",
+        json!({ "Items": order.iter().map(|id| json!({ "Id": id })).collect::<Vec<_>>() }),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .respond_with(|request: &Request| {
+            let ids = query(request, "ids").unwrap_or_default();
+            let mut items: Vec<_> = ids
+                .split(',')
+                .map(|id| json!({ "Id": id, "Type": "Episode", "MediaSources": [] }))
+                .collect();
+            items.reverse();
+            ResponseTemplate::new(200).set_body_json(json!({ "Items": items }))
+        })
+        .mount(&stub)
+        .await;
+
+    let follow = Follow::Siblings {
+        id: "show".into(),
+        queue: Queue::Video,
+    };
+    let queued = server(&stub).queue(&follow, "e120").await.expect("queued");
+
+    let ids: Vec<&str> = queued
+        .items
+        .iter()
+        .filter_map(|item| item.id.as_deref())
+        .collect();
+    // A hundred before the chosen one, and everything after.
+    assert_eq!(ids.first(), Some(&"e020"));
+    assert_eq!(ids.last(), Some(&"e149"));
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "in order");
+    assert_eq!(queued.items[0].queue_id.as_deref(), Some("playlistItem0"));
+    assert!(queued.named.is_none());
+
+    let requests = stub.received_requests().await.unwrap();
+    let listing = &requests[0];
+    assert_eq!(query(listing, "isMissing").as_deref(), Some("false"));
+    for fill in &requests[1..] {
+        let named = query(fill, "ids").unwrap().split(',').count();
+        assert!(named <= 100, "{named} ids in one url");
+    }
+    assert_eq!(requests.len(), 1 + 2);
+}
+
+/// A playlist holding the same thing twice plays it twice, in the playlist's order.
+#[tokio::test]
+async fn a_playlist_is_never_resorted_and_keeps_its_repeats() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/Playlists/pl/Items",
+        json!({ "Items": [{ "Id": "c" }, { "Id": "a" }, { "Id": "c" }] }),
+    )
+    .await;
+    answer(
+        &stub,
+        "GET",
+        "/Items",
+        json!({ "Items": [{ "Id": "a", "Type": "Audio" }, { "Id": "c", "Type": "Audio" }] }),
+    )
+    .await;
+
+    let follow = Follow::Playlist {
+        id: "pl".into(),
+        queue: Queue::Audio,
+    };
+    let queued = server(&stub).queue(&follow, "a").await.expect("queued");
+
+    let ids: Vec<&str> = queued
+        .items
+        .iter()
+        .filter_map(|item| item.id.as_deref())
+        .collect();
+    assert_eq!(ids, ["c", "a", "c"]);
+    let places: Vec<&str> = queued
+        .items
+        .iter()
+        .filter_map(|item| item.queue_id.as_deref())
+        .collect();
+    assert_eq!(places, ["playlistItem0", "playlistItem1", "playlistItem2"]);
+}
+
+/// Marked stretches live apart from the item, in ticks, under names of their own.
+#[tokio::test]
+async fn marked_stretches_are_asked_for_on_their_own() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/MediaSegments/m1",
+        json!({ "Items": [
+            { "Type": "Intro", "StartTicks": 50_000_000, "EndTicks": 300_000_000 },
+            { "Type": "Outro", "StartTicks": 21_450_000_000i64, "EndTicks": 23_520_000_000i64 },
+            { "Type": "Unknown", "StartTicks": 0, "EndTicks": 1 }
+        ]}),
+    )
+    .await;
+
+    let markers = server(&stub).markers("m1").await.expect("read");
+
+    let read: Vec<(&str, Option<i64>, Option<i64>)> = markers
+        .iter()
+        .map(|m| (m.kind.as_deref().unwrap(), m.start_ms, m.end_ms))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("intro", Some(5_000), Some(30_000)),
+            ("credits", Some(2_145_000), Some(2_352_000))
+        ]
+    );
 }

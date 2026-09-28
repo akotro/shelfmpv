@@ -60,6 +60,9 @@ impl Track {
 pub struct Ipc {
     lines: Lines<BufReader<OwnedReadHalf>>,
     writer: OwnedWriteHalf,
+    /// The headers mpv was launched with, which every file it opens sends unless told
+    /// otherwise for that file.
+    headers: Vec<String>,
 }
 
 impl Ipc {
@@ -68,6 +71,7 @@ impl Ipc {
         Self {
             lines: BufReader::new(reader).lines(),
             writer,
+            headers: Vec::new(),
         }
     }
 
@@ -113,14 +117,16 @@ impl Ipc {
     }
 
     /// Put a file in the playlist: at `index`, or at the end when that is `None`.
-    pub async fn load(
-        &mut self,
-        url: &str,
-        title: &str,
-        start_secs: f64,
-        tracks: Option<&Tracks>,
-        index: Option<usize>,
-    ) -> Result<()> {
+    pub async fn load(&mut self, open: Open<'_>, index: Option<usize>) -> Result<()> {
+        let Open {
+            url,
+            title,
+            start_secs,
+            tracks,
+            headers,
+            sidecar,
+            kind: _,
+        } = open;
         // `start` is set even at zero: the first episode's resume point is a global
         // `--start` on mpv's command line, so without this every queued episode would
         // seek to wherever that one was left off.
@@ -137,8 +143,11 @@ impl Ipc {
             "sid".into(),
             json!(tracks.map_or("auto".into(), Tracks::subtitle_arg)),
         );
-        if let Some(url) = tracks.and_then(Tracks::sub_file) {
+        if let Some(url) = sidecar {
             options.insert("sub-files".into(), json!(url));
+        }
+        if let Some((option, value)) = per_file(&self.headers, headers) {
+            options.insert(option.into(), json!(value));
         }
         let (flag, index) = match index {
             Some(index) => ("insert-at", index as i64),
@@ -238,15 +247,11 @@ pub struct Mpv {
 }
 
 impl Mpv {
-    pub async fn spawn(
-        settings: &Settings,
-        headers: &[String],
-        open: Open<'_>,
-    ) -> Result<(Self, Ipc)> {
+    pub async fn spawn(settings: &Settings, open: Open<'_>) -> Result<(Self, Ipc)> {
         let socket = std::env::temp_dir().join(format!("plexmpv-{}.sock", uuid::Uuid::new_v4()));
         let mut command = Command::new(&settings.binary);
         command
-            .args(args(settings, &socket, headers, open))
+            .args(args(settings, &socket, open))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -260,13 +265,14 @@ impl Mpv {
         // A bad url or a broken install makes mpv exit at once; without this race the
         // connect retry would sit there for its full timeout instead.
         let socket = mpv.socket.clone();
-        let ipc = tokio::select! {
+        let mut ipc = tokio::select! {
             ipc = Ipc::connect(&socket) => ipc?,
             status = mpv.child.wait() => match status {
                 Ok(status) => bail!("mpv exited before it was ready ({status})"),
                 Err(e) => return Err(e).context("could not wait on mpv"),
             },
         };
+        ipc.headers = open.headers.to_vec();
         Ok((mpv, ipc))
     }
 
@@ -317,14 +323,39 @@ pub struct Open<'a> {
     pub start_secs: f64,
     pub tracks: Option<&'a Tracks>,
     pub kind: Kind,
+    /// Headers to fetch it with, already `Name: value`.
+    pub headers: &'a [String],
+    /// A subtitle file to fetch alongside it.
+    pub sidecar: Option<&'a str>,
 }
 
-fn args(
-    settings: &Settings,
-    socket: &std::path::Path,
-    headers: &[String],
-    open: Open<'_>,
-) -> Vec<String> {
+/// What one file has to say about headers, given the ones mpv was launched with.
+///
+/// Headers set at launch go with every file mpv opens afterwards, and the one server can
+/// hand out files that must not carry them - Jellyfin's, when a subtitle lives somewhere
+/// else and would be sent our token too. So a file that wants none clears them for itself,
+/// and a file that wants one more than the launch gave it adds it. Clearing is a separate
+/// option from adding, and a file can only name each once, which is why one extra header
+/// is as far as this goes; nothing asks for more.
+fn per_file(launched: &[String], wanted: &[String]) -> Option<(&'static str, String)> {
+    if wanted == launched {
+        return None;
+    }
+    if wanted.is_empty() {
+        return Some(("http-header-fields", String::new()));
+    }
+    match wanted.strip_prefix(launched) {
+        // Appending takes the value whole. Setting would split it at every comma, and a
+        // Jellyfin header is made of them.
+        Some([extra]) => Some(("http-header-fields-append", extra.clone())),
+        _ => {
+            tracing::warn!("mpv cannot be told these headers for one file alone");
+            None
+        }
+    }
+}
+
+fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         format!("--force-media-title={}", open.title),
@@ -356,9 +387,9 @@ fn args(
     if let Some(tracks) = open.tracks {
         args.push(format!("--aid={}", tracks.audio_arg()));
         args.push(format!("--sid={}", tracks.subtitle_arg()));
-        if let Some(url) = tracks.sub_file() {
-            args.push(format!("--sub-file={url}"));
-        }
+    }
+    if let Some(url) = open.sidecar {
+        args.push(format!("--sub-file={url}"));
     }
     // Last, so where they collide with ours the user's win, and before the url, which
     // mpv takes as the thing to play rather than as an option.
@@ -367,7 +398,7 @@ fn args(
     // preference to be overridden, and without it the server refuses to serve. mpv
     // fetches the file and every segment of a conversion itself, so whatever the server
     // answers those by has to travel with mpv and not only with our own asking.
-    for header in headers {
+    for header in open.headers {
         args.push(format!("--http-header-fields-append={header}"));
     }
     args.push(open.url.into());
@@ -377,6 +408,36 @@ fn args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which way each file is told about headers, against what mpv was launched with.
+    #[test]
+    fn a_file_says_only_how_its_headers_differ_from_the_launch() {
+        let token = || vec!["Authorization: MediaBrowser Client=\"p\", Token=\"T\"".to_string()];
+        let none: Vec<String> = Vec::new();
+        let profile = "X-Plex-Client-Profile-Name: Plex Home Theater".to_string();
+        let both = [token(), vec![profile.clone()]].concat();
+
+        // The same as the launch: nothing to say.
+        assert_eq!(per_file(&token(), &token()), None);
+        assert_eq!(per_file(&none, &none), None);
+        // Wanting none clears whatever the launch set, for this file only.
+        assert_eq!(
+            per_file(&token(), &none),
+            Some(("http-header-fields", String::new()))
+        );
+        // Launched with none, wanting one: added whole, commas and all.
+        assert_eq!(
+            per_file(&none, &token()),
+            Some(("http-header-fields-append", token()[0].clone()))
+        );
+        // One more than the launch: only the extra one.
+        assert_eq!(
+            per_file(&token(), &both),
+            Some(("http-header-fields-append", profile))
+        );
+        // Different altogether cannot be said per file, and is left as launched.
+        assert_eq!(per_file(&both, &token()), None);
+    }
 
     fn event(line: &str) -> Option<Event> {
         parse(&serde_json::from_str(line).expect("valid json"))
@@ -473,8 +534,9 @@ mod tests {
         let args = args(
             &settings,
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: None,
                 url: "http://server:32400/album.flac",
                 title: "Selected Ambient Works",
                 start_secs: 0.0,
@@ -508,8 +570,9 @@ mod tests {
         let args = args(
             &settings,
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: None,
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
@@ -539,8 +602,9 @@ mod tests {
         args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: None,
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
@@ -568,11 +632,12 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &[
-                "X-Plex-Token: SECRET".to_string(),
-                "X-Plex-Client-Profile-Name: Plex Home Theater".to_string(),
-            ],
             Open {
+                headers: &[
+                    "X-Plex-Token: SECRET".to_string(),
+                    "X-Plex-Client-Profile-Name: Plex Home Theater".to_string(),
+                ],
+                sidecar: None,
                 url: "http://server:32400/video/:/transcode/universal/start.m3u8?session=abc",
                 title: "Stalker",
                 start_secs: 0.0,
@@ -631,8 +696,9 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: None,
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 61.5,
@@ -648,8 +714,9 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: None,
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,
@@ -674,8 +741,9 @@ mod tests {
         let args = args(
             &Settings::default(),
             std::path::Path::new("/tmp/plexmpv.sock"),
-            &["X-Plex-Token: SECRET".to_string()],
             Open {
+                headers: &["X-Plex-Token: SECRET".to_string()],
+                sidecar: Some("http://server:32400/subs.srt"),
                 url: "http://server:32400/file.mkv",
                 title: "Stalker",
                 start_secs: 0.0,

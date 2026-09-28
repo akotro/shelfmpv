@@ -34,7 +34,7 @@ pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
 
 pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
     Entry {
-        file: "/library/parts/1/file.mkv".into(),
+        file: Some("/library/parts/1/file.mkv".into()),
         title: "Andor - S01E01".into(),
         item: Playing::new("1".into(), "/library/metadata/1".into()),
         start_ms: 0,
@@ -58,6 +58,9 @@ pub(crate) fn conversion(session: &str) -> Playable {
         headers: Vec::new(),
         session: Some(Session::new(session, "video")),
         method: Method::Transcode,
+        source: None,
+        sidecar: None,
+        reasons: Vec::new(),
     }
 }
 

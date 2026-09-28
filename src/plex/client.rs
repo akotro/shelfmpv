@@ -9,7 +9,7 @@ use super::wire::{Container, Envelope};
 use crate::event::Refine;
 use crate::media::{
     Art, Built, Change, Choice, Facet, Follow, Letter, Listing, Method, PageItems, Playable, Queue,
-    Queued, Section, Session, Shelf, Sort,
+    Queued, Section, Session, Shelf, Sort, Wanted,
 };
 use crate::quality::Quality;
 
@@ -330,28 +330,8 @@ fn queue_name(queue: Queue) -> &'static str {
     }
 }
 
-/// Which file is wanted and how much of it, as both questions about a file need told.
-///
-/// An item can hold more than one version of the same thing and a version more than one
-/// file, and Plex names them by position, so a question about "this item" is not specific
-/// enough to answer. The quality rides along because whether a file can be played and how
-/// it should be sent are the same question asked of the same file.
-pub struct Wanted<'a> {
-    /// `video` or `music`, in Plex's narrower vocabulary.
-    pub kind: &'a str,
-    pub id: &'a str,
-    pub media_index: usize,
-    pub part_index: usize,
-    pub quality: Quality,
-    /// Where the file itself is, for playing it as it stands. Plex names a file by a
-    /// path of its own that nothing derives from the indices, so the caller carries it
-    /// here rather than the backend working it back out.
-    pub file: &'a str,
-    /// A subtitle to burn into the picture, where one is wanted and mpv cannot lay it over
-    /// the top itself. Only ever a stream of the file being converted.
-    pub subtitle: Option<String>,
-}
-
+/// The Plex half of asking about a file. `Wanted` is shared with Jellyfin; what Plex makes
+/// of it - a query of positions and a profile to ask as - is Plex's own.
 impl Wanted<'_> {
     /// What both calls name the item by.
     fn path(&self) -> String {
@@ -699,7 +679,7 @@ impl Server {
     async fn decide(&self, wanted: &Wanted<'_>) -> Result<Decision> {
         let path = format!(
             "/{}/:/transcode/universal/decision?hasMDE=1&{}",
-            wanted.kind,
+            wanted.kind.as_plex(),
             wanted.query()
         );
 
@@ -727,7 +707,7 @@ impl Server {
             Ok(_) => {}
             Err(e) => tracing::debug!(id = wanted.id, "could not ask whether this plays: {e:#}"),
         }
-        Ok(self.settle(wanted))
+        self.settle(wanted)
     }
 
     /// The same, for something queued up behind whatever was chosen.
@@ -737,7 +717,7 @@ impl Server {
     /// to settle something that usually never comes up. What is playing now is the only
     /// thing worth refusing, and that goes through `resolve`.
     pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
-        Ok(self.settle(wanted))
+        self.settle(wanted)
     }
 
     /// Where to point mpv, and what it has to say for itself once it gets there.
@@ -745,28 +725,39 @@ impl Server {
     /// Building this starts nothing. The server hears about a conversion when mpv fetches
     /// the url and only begins converting when mpv asks for the playlist behind it, which
     /// is what makes a queue of these cheap until mpv reaches each one.
-    fn settle(&self, wanted: &Wanted<'_>) -> Playable {
+    fn settle(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         let mut headers = vec![self.auth_header()];
+        // Plex's subtitles are its own files, so they are fetched as mpv fetches the rest.
+        let sidecar = wanted.sidecar.map(str::to_string);
         if !wanted.quality.converts() {
-            return Playable {
-                url: self.part_url(wanted.file),
+            let file = wanted
+                .file
+                .with_context(|| format!("no playable file for {}", wanted.id))?;
+            return Ok(Playable {
+                url: self.part_url(file),
                 headers,
                 session: None,
                 method: Method::Direct,
-            };
+                source: None,
+                sidecar,
+                reasons: Vec::new(),
+            });
         }
 
         // Naming the conversion ourselves is what makes it ours to end: the server takes
         // the name from the request rather than inventing one, so it can be stopped again
         // later without having to go and find it.
-        let session = Session::new(uuid::Uuid::new_v4().to_string(), wanted.kind);
+        let session = Session::new(uuid::Uuid::new_v4().to_string(), wanted.kind.as_plex());
         headers.push(self.profile_header());
-        Playable {
+        Ok(Playable {
             url: self.transcode_url(wanted, session.id()),
             headers,
             session: Some(session),
             method: Method::Transcode,
-        }
+            source: None,
+            sidecar,
+            reasons: Vec::new(),
+        })
     }
 
     fn transcode_url(&self, wanted: &Wanted<'_>, session: &str) -> String {
@@ -774,7 +765,7 @@ impl Server {
             "{}/{}/:/transcode/universal/start.m3u8?session={}&offset=0&\
              segmentDuration={SEGMENT_SECS}&{}",
             self.base,
-            wanted.kind,
+            wanted.kind.as_plex(),
             encode(session),
             wanted.query(),
         )
@@ -1027,6 +1018,7 @@ fn refined_path(refine: &Refine) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::Kind;
     use serde_json::json;
     use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1193,13 +1185,21 @@ mod tests {
         quality: Quality,
     ) -> Wanted<'a> {
         Wanted {
-            kind,
+            kind: match kind {
+                "music" => Kind::Music,
+                _ => Kind::Video,
+            },
             id,
             media_index,
             part_index,
+            source: None,
             quality,
-            file: "/library/parts/2/file.mkv",
+            file: Some("/library/parts/2/file.mkv"),
+            start_ms: 0,
+            tracks_known: false,
+            audio: None,
             subtitle: None,
+            sidecar: None,
         }
     }
 
