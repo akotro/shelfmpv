@@ -167,12 +167,14 @@ pub enum Queue {
     Video,
 }
 
-/// What to queue up behind the chosen item.
+/// What to queue up behind the chosen item. Both kinds name a list rather than the item,
+/// because that is the only question a server can answer: asked to queue one file it
+/// builds a queue of one file, having no way to know the point was everything around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
-    /// Whatever the server says follows the item itself: the rest of the show and then
-    /// the next season, or the rest of the album.
-    Item(Queue),
+    /// The rest of what the item sits among, named by what they all belong to - the show
+    /// for an episode, the album for a track.
+    Siblings { id: String, queue: Queue },
     /// The rest of the playlist it was picked out of, which is a different list. A track
     /// in a mix is followed by the mix, not by its album.
     Playlist { id: String, queue: Queue },

@@ -158,14 +158,20 @@ fn asked_of(kind: Kind, quality: Quality) -> Quality {
 }
 
 /// An episode queues the rest of its show and a track the rest of its album; a film has
-/// nothing to step on to. The server works out what actually follows, so the only thing
-/// it needs told is which kind of queue to build.
-fn queue_of(item: &Item) -> Option<Queue> {
-    match item.kind.as_deref() {
-        Some("episode") => Some(Queue::Video),
-        Some("track") => Some(Queue::Audio),
-        _ => None,
-    }
+/// nothing to step on to.
+///
+/// The list is named by the show or the album, not by the episode or the track. A server
+/// asked to queue one file answers with a queue of that one file, having no way to know
+/// the point of the question was everything around it. Which one to start on is asked
+/// separately, and an item that never said what it belongs to is played on its own rather
+/// than queued around a guess.
+fn queue_of(item: &Item) -> Option<Follow> {
+    let (id, queue) = match item.kind.as_deref()? {
+        "episode" => (item.grandparent_id.clone()?, Queue::Video),
+        "track" => (item.parent_id.clone()?, Queue::Audio),
+        _ => return None,
+    };
+    Some(Follow::Siblings { id, queue })
 }
 
 /// A playlist is followed by the rest of itself whatever is on it, so anything picked out
@@ -188,7 +194,7 @@ impl Request {
     pub fn new(server: &Server, item: &Item) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item)?,
-            follow: queue_of(item).map(Follow::Item),
+            follow: queue_of(item),
         })
     }
 
@@ -260,10 +266,25 @@ mod tests {
         assert_eq!(Kind::Video.as_plex(), "video");
     }
 
+    /// The show and not the season: a season names only itself, and the queue is meant to
+    /// run on into the next one. The album and not the artist, for the same reason in
+    /// reverse - an album is where a listen ends.
     #[test]
-    fn an_episode_queues_video_and_a_track_queues_audio() {
-        assert_eq!(queue_of(&of_kind("episode")), Some(Queue::Video));
-        assert_eq!(queue_of(&of_kind("track")), Some(Queue::Audio));
+    fn an_episode_queues_its_show_and_a_track_queues_its_album() {
+        assert_eq!(
+            queue_of(&of_kind("episode")),
+            Some(Follow::Siblings {
+                id: "10135".into(),
+                queue: Queue::Video,
+            })
+        );
+        assert_eq!(
+            queue_of(&of_kind("track")),
+            Some(Follow::Siblings {
+                id: "500".into(),
+                queue: Queue::Audio,
+            })
+        );
     }
 
     #[test]
@@ -271,22 +292,28 @@ mod tests {
         assert_eq!(queue_of(&of_kind("movie")), None);
     }
 
-    /// Finding the season was once our job, so an item whose listing happened to carry no
-    /// parent key was played on its own. The server is asked directly now and works out
-    /// what follows from the item itself, so a gap in our copy of the listing costs
-    /// nothing.
+    /// Naming the item itself and letting the server work out the rest was tried, and is
+    /// answered literally: a track asked for that way comes back as a queue holding that
+    /// one track. So the list has to be named, and an item whose listing carried no parent
+    /// is played on its own rather than queued around a guess at what it belongs to.
     #[test]
-    fn a_missing_parent_no_longer_costs_an_item_its_queue() {
+    fn an_item_that_never_said_what_it_belongs_to_is_played_on_its_own() {
         let mut orphan = of_kind("track");
         orphan.parent_id = None;
-        assert_eq!(queue_of(&orphan), Some(Queue::Audio));
+        assert_eq!(queue_of(&orphan), None);
     }
 
     #[test]
     fn picking_a_track_asks_for_music_playback_of_the_whole_album() {
         let request = Request::new(&test_server(), &of_kind("track")).expect("playable");
         assert_eq!(request.entry.kind, Kind::Music);
-        assert_eq!(request.follow, Some(Follow::Item(Queue::Audio)));
+        assert_eq!(
+            request.follow,
+            Some(Follow::Siblings {
+                id: "500".into(),
+                queue: Queue::Audio,
+            })
+        );
     }
 
     #[test]
@@ -358,10 +385,16 @@ mod tests {
 
         let mut episode = playable();
         episode.kind = Some("episode".into());
-        episode.parent_id = Some("300".into());
+        episode.grandparent_id = Some("300".into());
 
         let request = Request::new(&test_server(), &episode).expect("playable");
-        assert_eq!(request.follow, Some(Follow::Item(Queue::Video)));
+        assert_eq!(
+            request.follow,
+            Some(Follow::Siblings {
+                id: "300".into(),
+                queue: Queue::Video,
+            })
+        );
     }
 
     /// A film has nothing to step on to, so on its own it queues nothing. Picked out of

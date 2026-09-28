@@ -601,7 +601,7 @@ impl Server {
     /// there is nothing further to fetch for the tracks or the intro markers.
     pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
         let created = match follow {
-            Follow::Item(kind) => self.create_queue(*kind, id).await,
+            Follow::Siblings { id: among, queue } => self.create_queue(*queue, among, id).await,
             // The starting item is named, so the server centres its window on it rather
             // than handing back the top of the playlist.
             Follow::Playlist {
@@ -626,25 +626,34 @@ impl Server {
         }
     }
 
-    /// Hand the server an item and let it work out what follows: the rest of the season,
-    /// then the next one, or the rest of the album. `continuous` is what turns a single
-    /// episode into a queue that runs on past the finale.
+    /// Queue the show or the album, starting on the one item that was chosen.
     ///
-    /// Three different mistakes here are answered with `200` and an empty queue rather
-    /// than an error - a missing machine identifier, a wrong one, and a bare
+    /// `uri` has to name the list and `key` the item within it. Naming the item in `uri`
+    /// instead is answered literally: a queue holding that one file, because the server
+    /// is being asked for a queue of the thing it was handed rather than for the thing
+    /// and its surroundings. A track named that way comes back alone and an episode comes
+    /// back with only what follows it, both of which the server considers a correct
+    /// answer to the question that was asked.
+    ///
+    /// `continuous` is what carries a show's queue on past the end of one season.
+    ///
+    /// Three further mistakes are answered with `200` and an empty queue rather than an
+    /// error - a missing machine identifier, a wrong one, and a bare
     /// `/library/metadata/...` in place of the `server://` URI - so an empty result is
     /// treated as the failure it is.
-    async fn create_queue(&self, kind: Queue, id: &str) -> Result<Container> {
+    async fn create_queue(&self, kind: Queue, among: &str, id: &str) -> Result<Container> {
         let machine = self
             .machine_id
             .as_deref()
             .context("this server never said what it is called, so it cannot be queued from")?;
 
-        let uri = format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{id}");
+        let uri =
+            format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{among}");
         let path = format!(
-            "/playQueues?type={}&continuous=1&includeMarkers=1&uri={}",
+            "/playQueues?type={}&continuous=1&includeMarkers=1&uri={}&key={}",
             queue_name(kind),
             encode(&uri),
+            encode(&format!("/library/metadata/{id}")),
         );
 
         self.create(&path, id).await
@@ -1216,11 +1225,15 @@ mod tests {
         items.iter().filter_map(|i| i.id.as_deref()).collect()
     }
 
-    /// The queue is addressed by a URI naming the server, and naming it wrongly is
-    /// answered with an empty queue rather than an error, so the address is worth
-    /// pinning. `continuous` is what carries the queue past the end of a season.
+    /// `uri` names the show and `key` names the episode within it. Naming the episode in
+    /// `uri` is answered literally - a queue running from that episode onwards, with
+    /// nothing before it - which is a correct answer to a question we did not mean to ask.
+    ///
+    /// The URI also names the server, and naming that wrongly is answered with an empty
+    /// queue rather than an error, so the whole address is worth pinning. `continuous` is
+    /// what carries the queue past the end of a season.
     #[tokio::test]
-    async fn a_queue_is_asked_for_by_naming_both_the_server_and_the_item() {
+    async fn a_queue_names_the_list_to_build_and_the_item_to_start_on() {
         let plex = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/playQueues"))
@@ -1228,8 +1241,9 @@ mod tests {
             .and(query_param("continuous", "1"))
             .and(query_param(
                 "uri",
-                "server://test-machine/com.plexapp.plugins.library/library/metadata/102",
+                "server://test-machine/com.plexapp.plugins.library/library/metadata/100",
             ))
+            .and(query_param("key", "/library/metadata/102"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "MediaContainer": {
                     "playQueueID": 7,
@@ -1250,7 +1264,13 @@ mod tests {
             .await;
 
         let queue = against(&plex)
-            .queue(&Follow::Item(Queue::Video), "102")
+            .queue(
+                &Follow::Siblings {
+                    id: "100".into(),
+                    queue: Queue::Video,
+                },
+                "102",
+            )
             .await
             .expect("the server built a queue");
         assert_eq!(queue.items.len(), 3);
@@ -1290,7 +1310,13 @@ mod tests {
             .await;
 
         let queue = against(&plex)
-            .queue(&Follow::Item(Queue::Video), "102")
+            .queue(
+                &Follow::Siblings {
+                    id: "100".into(),
+                    queue: Queue::Video,
+                },
+                "102",
+            )
             .await
             .expect("the server built a queue");
         assert_eq!(keys_of(&queue.items), ["101", "102", "103", "104"]);
@@ -1348,7 +1374,13 @@ mod tests {
 
         assert!(
             against(&plex)
-                .queue(&Follow::Item(Queue::Video), "102")
+                .queue(
+                    &Follow::Siblings {
+                        id: "100".into(),
+                        queue: Queue::Video,
+                    },
+                    "102",
+                )
                 .await
                 .is_err(),
             "an empty queue means the item plays on its own, not that nothing plays"
@@ -1374,7 +1406,13 @@ mod tests {
             None,
         );
         assert!(anonymous
-            .queue(&Follow::Item(Queue::Video), "102")
+            .queue(
+                &Follow::Siblings {
+                    id: "100".into(),
+                    queue: Queue::Video,
+                },
+                "102",
+            )
             .await
             .is_err());
     }

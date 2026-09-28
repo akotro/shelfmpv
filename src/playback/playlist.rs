@@ -354,7 +354,10 @@ mod tests {
 
         let mut playlist = Playlist::new(
             entry("102"),
-            Some(Follow::Item(Queue::Video)),
+            Some(Follow::Siblings {
+                id: "100".into(),
+                queue: Queue::Video,
+            }),
             Quality::Original,
         );
         playlist.fill(&against(&plex), &mut ipc).await;
