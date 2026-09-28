@@ -14,7 +14,7 @@ use poster::Posters;
 
 pub async fn run(
     server: Server,
-    castable: Option<cast::Setup>,
+    castable: Option<cast::plex::Setup>,
     settings: crate::settings::Settings,
     records: crate::logging::Records,
 ) -> Result<()> {
@@ -55,7 +55,7 @@ pub async fn run(
     // finds us, but a failure here only costs casting, never the UI.
     let cast = match castable.zip(http) {
         None => None,
-        Some((setup, http)) => match cast::start(setup, http, tx).await {
+        Some((setup, http)) => match cast::plex::start(setup, http, tx).await {
             Ok((cast, address)) => {
                 tracing::info!("listening for cast commands on {address}");
                 app.cast = Some(cast.shared.clone());

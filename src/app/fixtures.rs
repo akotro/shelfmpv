@@ -119,10 +119,10 @@ pub(crate) fn labels(app: &App) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn castable() -> std::sync::Arc<cast::Shared> {
-    cast::Shared::new(
-        cast::Player::new("player-1", "workshop", 3005),
-        cast::Target::new("server-1", "https://pms.example.com:32400"),
+pub(crate) fn castable() -> std::sync::Arc<cast::plex::Shared> {
+    cast::plex::Shared::new(
+        cast::plex::Player::new("player-1", "workshop", 3005),
+        cast::plex::Target::new("server-1", "https://pms.example.com:32400"),
     )
 }
 

@@ -33,7 +33,7 @@ impl App {
             } => {
                 self.status = None;
                 if let Some(cast) = self.cast.as_ref() {
-                    cast.started(cast::Snapshot {
+                    cast.started(cast::plex::Snapshot {
                         kind,
                         id: id.clone(),
                         key: key.clone(),

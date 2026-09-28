@@ -7,7 +7,7 @@ use plexmpv::plex::Http;
 use tokio::sync::mpsc;
 
 struct Castable {
-    cast: cast::Cast,
+    cast: cast::plex::Cast,
     address: std::net::SocketAddr,
     rx: mpsc::Receiver<Msg>,
 }
@@ -15,15 +15,17 @@ struct Castable {
 impl Castable {
     async fn start() -> Self {
         let (tx, rx) = mpsc::channel(16);
-        let setup = cast::Setup {
+        let setup = cast::plex::Setup {
             // Port zero so the test never fights whatever is already on the real one.
-            player: cast::Player::new("player-1", "workshop", 0),
-            target: cast::Target::new("server-1", "https://pms.example.com:32400"),
+            player: cast::plex::Player::new("player-1", "workshop", 0),
+            target: cast::plex::Target::new("server-1", "https://pms.example.com:32400"),
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             interface: std::net::Ipv4Addr::UNSPECIFIED,
         };
         let http = Http::new("test-client").expect("client builds");
-        let (cast, address) = cast::start(setup, http, tx).await.expect("cast starts");
+        let (cast, address) = cast::plex::start(setup, http, tx)
+            .await
+            .expect("cast starts");
 
         Self { cast, address, rx }
     }
@@ -84,7 +86,7 @@ async fn a_command_from_outside_reaches_the_app() {
 #[tokio::test]
 async fn what_the_player_is_doing_can_be_read_from_outside() {
     let castable = Castable::start().await;
-    castable.cast.shared.started(cast::Snapshot {
+    castable.cast.shared.started(cast::plex::Snapshot {
         kind: plexmpv::playback::Kind::Video,
         id: "20472".into(),
         key: "/library/metadata/20472".into(),
@@ -130,13 +132,13 @@ async fn a_port_already_in_use_is_reported_rather_than_papered_over() {
     let port = taken.local_addr().unwrap().port();
 
     let (tx, _rx) = mpsc::channel(16);
-    let setup = cast::Setup {
-        player: cast::Player::new("player-1", "workshop", port),
-        target: cast::Target::new("server-1", "https://pms.example.com:32400"),
+    let setup = cast::plex::Setup {
+        player: cast::plex::Player::new("player-1", "workshop", port),
+        target: cast::plex::Target::new("server-1", "https://pms.example.com:32400"),
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
         interface: std::net::Ipv4Addr::UNSPECIFIED,
     };
     let http = Http::new("test-client").expect("client builds");
 
-    assert!(cast::start(setup, http, tx).await.is_err());
+    assert!(cast::plex::start(setup, http, tx).await.is_err());
 }

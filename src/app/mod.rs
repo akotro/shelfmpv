@@ -59,7 +59,7 @@ pub struct App {
     pub details: Details,
     /// Set when plexmpv is castable. Everything that happens to playback is mirrored
     /// here so remote controllers see it.
-    pub cast: Option<std::sync::Arc<cast::Shared>>,
+    pub cast: Option<std::sync::Arc<cast::plex::Shared>>,
     /// Which playback is the current one. Bumped every time one is started, so that a
     /// replaced playback's parting messages can be told from its successor's.
     epoch: Epoch,
@@ -585,7 +585,7 @@ impl App {
                     self.watch_server();
                 }
                 if let Some(cast) = &self.cast {
-                    cast.retarget(cast::Target::new(&id, self.server.base()));
+                    cast.retarget(cast::plex::Target::new(&id, self.server.base()));
                 }
                 // Rating keys only mean anything on the server they came from.
                 self.posters.clear();

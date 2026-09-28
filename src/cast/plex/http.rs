@@ -339,8 +339,8 @@ async fn unknown(method: axum::http::Method, uri: axum::http::Uri) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use crate::cast::plex::{Player, Snapshot, Target};
     use super::*;
-    use crate::cast::{Player, Snapshot, Target};
     use crate::playback::Kind;
     use std::net::SocketAddr;
     use std::time::Duration;

@@ -786,7 +786,7 @@ fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Set
 
 /// How plexmpv presents itself as a cast target, with the command line beating the
 /// environment, and the environment beating the config file.
-fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::Setup>> {
+fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::plex::Setup>> {
     let cfg = Config::load()?;
     let settings = cfg
         .cast
@@ -805,9 +805,9 @@ fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::Setup>
         return Ok(None);
     };
 
-    Ok(Some(cast::Setup {
-        player: cast::Player::new(cfg.client_id, settings.name, settings.port),
-        target: cast::Target::new(server_id, server.base()),
+    Ok(Some(cast::plex::Setup {
+        player: cast::plex::Player::new(cfg.client_id, settings.name, settings.port),
+        target: cast::plex::Target::new(server_id, server.base()),
         bind: settings.bind,
         interface: settings.interface,
     }))

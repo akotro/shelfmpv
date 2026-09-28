@@ -14,7 +14,7 @@ use crate::server::Server;
 
 pub async fn run(
     server: Server,
-    castable: cast::Setup,
+    castable: cast::plex::Setup,
     settings: crate::settings::Settings,
 ) -> Result<()> {
     // Before the work of starting up, not after: a service manager that gives up on a
@@ -43,7 +43,7 @@ pub async fn run(
 
     // Fatal, unlike in the TUI: casting is the whole of what this mode does, so a
     // player nobody can reach would just sit there looking like it was working.
-    let (cast, address) = cast::start(castable, http, tx)
+    let (cast, address) = cast::plex::start(castable, http, tx)
         .await
         .context("could not start the cast player")?;
     app.cast = Some(cast.shared.clone());
