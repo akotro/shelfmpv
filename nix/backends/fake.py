@@ -1,0 +1,34 @@
+# The stub, behind the same interface the real backends answer.
+#
+# It declares itself unreal, which is not modesty: the suite reads that flag and skips
+# every subtest that would ask a server whether we got a request right. A stub answers
+# `200` to anything, so a passing assertion against it says only that we sent what we
+# decided to send. What it can still show is that the player works - and it can show that
+# without an unfree package or a scanner.
+
+
+class Server(Backend):
+    real = False
+    base = "http://127.0.0.1:32400"
+
+    def boot(self):
+        self.machine.wait_for_unit("stub-plex.service")
+        self.machine.wait_for_open_port(32400)
+
+    def config(self):
+        return {
+            "client_id": "11111111-2222-3333-4444-555555555555",
+            "token": "stub-token",
+            "server_id": "stub-server",
+            "server_uri": self.base,
+            "server_token": "stub-token",
+        }
+
+    def film(self, title: str) -> str:
+        # The stub holds exactly one item and answers for it under any name, so there is
+        # nothing to look up.
+        return "1"
+
+    def reports(self) -> list | None:
+        written = self.machine.succeed(f"cat {RECORD}").splitlines()
+        return [json.loads(line) for line in written]

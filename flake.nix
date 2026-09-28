@@ -77,19 +77,27 @@
       checks = forAllSystems (pkgs: {
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.plexmpv;
 
-        # A stub server that records what it is sent, so the exact contents of a
-        # timeline report can be asserted.
-        cast = import ./nix/test.nix { inherit self pkgs; };
+        # One suite, run once per backend. The subtests about plexmpv itself hold
+        # everywhere; the ones that ask a server to arbitrate are skipped where the
+        # server is a stub and would only ever agree.
 
-        # The same session against Plex Media Server itself, which only shows its
-        # side effects but does reject anything malformed. It is unfree, so it gets its
-        # own nixpkgs rather than letting the package and devshell inherit that.
-        plex = import ./nix/test-plex.nix {
+        # Against a stub: no unfree package, no scanner, no waiting. Worth running on
+        # every change, and worth nothing as evidence about any real server.
+        player = import ./nix/suite.nix {
+          inherit self pkgs;
+          backend = ./nix/backends/fake.nix;
+        };
+
+        # Against Plex Media Server itself, which only shows its side effects but does
+        # reject anything malformed. It is unfree, so it gets its own nixpkgs rather than
+        # letting the package and devshell inherit that.
+        plex = import ./nix/suite.nix {
           inherit self;
           pkgs = import nixpkgs {
             inherit (pkgs.stdenv.hostPlatform) system;
             config.allowUnfree = true;
           };
+          backend = ./nix/backends/plex.nix;
         };
       });
 
