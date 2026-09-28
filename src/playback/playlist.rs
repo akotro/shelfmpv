@@ -116,7 +116,7 @@ impl Playlist {
             }
         };
         let chosen = queue.chosen.as_deref();
-        let Some((mut before, mut after)) = arrange(server, &queue.items, &playing, chosen) else {
+        let Some((before, after)) = arrange(server, &queue.items, &playing, chosen) else {
             return;
         };
 
@@ -131,20 +131,34 @@ impl Playlist {
                 .and_then(|item| item.queue_id.clone())
         });
 
-        for (index, entry) in before.iter_mut().enumerate() {
-            if !self.send(server, ipc, entry, Some(index)).await {
-                return;
+        // Only what mpv was handed is kept, so the two playlists stay the same length and
+        // a position in mpv's still names the entry it is in ours. Each one before the
+        // playing entry goes in at the count handed over so far, which is its place now
+        // that anything skipped is not there to count.
+        let mut loaded = Vec::new();
+        let mut open = true;
+        for mut entry in before {
+            match self.send(server, ipc, &mut entry, Some(loaded.len())).await {
+                Sent::Loaded => loaded.push(entry),
+                Sent::Skipped => {}
+                Sent::Gone => {
+                    open = false;
+                    break;
+                }
             }
         }
-        for entry in &mut after {
-            if !self.send(server, ipc, entry, None).await {
-                return;
+        self.pos = loaded.len();
+        loaded.append(&mut self.entries);
+        if open {
+            for mut entry in after {
+                match self.send(server, ipc, &mut entry, None).await {
+                    Sent::Loaded => loaded.push(entry),
+                    Sent::Skipped => {}
+                    Sent::Gone => break,
+                }
             }
         }
-
-        self.pos = before.len();
-        let playing = std::mem::take(&mut self.entries);
-        self.entries = before.into_iter().chain(playing).chain(after).collect();
+        self.entries = loaded;
         self.place();
     }
 
@@ -167,30 +181,29 @@ impl Playlist {
         }
     }
 
-    /// `false` once the player has stopped listening, which means there is no point
-    /// offering it the rest of the season.
-    pub(super) async fn send(
+    /// Hand mpv an entry, at `index` or at the end.
+    async fn send(
         &self,
         server: &Server,
         ipc: &mut Ipc,
         entry: &mut Entry,
         index: Option<usize>,
-    ) -> bool {
+    ) -> Sent {
         match server.follower(&entry.wanted(self.quality)).await {
             Ok(playable) => entry.settle(playable),
             Err(e) => {
                 tracing::warn!("could not work out how to play {}: {e:#}", entry.title);
                 // The rest of the season may still be fine, and one episode that cannot
                 // be settled is not a reason to stop offering the ones after it.
-                return true;
+                return Sent::Skipped;
             }
         }
         let Some(open) = entry.opened() else {
-            return true;
+            return Sent::Skipped;
         };
 
         let Err(e) = ipc.load(open, index).await else {
-            return true;
+            return Sent::Loaded;
         };
 
         // Quitting mpv part way through a season is an ordinary thing to do, and is not
@@ -200,8 +213,17 @@ impl Playlist {
         } else {
             tracing::warn!("could not add {} to the playlist: {e:#}", entry.title);
         }
-        false
+        Sent::Gone
     }
+}
+
+/// What became of an entry offered to mpv.
+enum Sent {
+    Loaded,
+    /// Not handed over, and the rest may still be.
+    Skipped,
+    /// The player has stopped listening, so there is no point offering it the rest.
+    Gone,
 }
 
 /// Split a season into the episodes before and after the one already playing.
@@ -471,5 +493,72 @@ mod tests {
             "the entry that was already playing stays the one playing"
         );
         mpv.abort();
+    }
+
+    /// An episode the server cannot say how to play never reaches mpv, so it is not in
+    /// the playlist either: kept, it would put every position after it one out, and the
+    /// ones before the playing episode would go in behind it.
+    #[tokio::test]
+    async fn an_episode_that_could_not_be_handed_to_mpv_is_not_kept() {
+        use wiremock::matchers::path_regex;
+
+        let jellyfin = MockServer::start().await;
+        let items = ["a", "b", "c", "d", "e"].map(|id| json!({ "Id": id, "Type": "Episode" }));
+        Mock::given(method("GET"))
+            .and(path("/Items"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
+            .mount(&jellyfin)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex("^/Items/[ae]/PlaybackInfo$"))
+            .respond_with(ResponseTemplate::new(500))
+            .with_priority(1)
+            .mount(&jellyfin)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex("^/Items/[^/]+/PlaybackInfo$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "PlaySessionId": "ps",
+                "MediaSources": [{ "Id": "src", "SupportsDirectPlay": true }],
+            })))
+            .mount(&jellyfin)
+            .await;
+        let server: Server = crate::jellyfin::Server::new(
+            crate::jellyfin::Http::new("plexmpv-test").expect("client"),
+            jellyfin.uri(),
+            "s".into(),
+            "u".into(),
+            "token".into(),
+        )
+        .into();
+
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        let mut playlist = Playlist::new(
+            Entry::from_metadata(&server, &episode("c", 3)).expect("playable"),
+            Some(Follow::Given {
+                ids: ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
+                at: 2,
+            }),
+            Quality::Capped(crate::quality::LADDER[0]),
+        );
+        playlist.fill(&server, &mut ipc).await;
+        drop(ipc);
+
+        assert_eq!(keys(&playlist.entries), ["b", "c", "d"]);
+        assert_eq!(playlist.current().item.id, "c");
+        let mut sent = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(theirs), &mut sent)
+            .await
+            .expect("readable");
+        let loaded: Vec<(String, serde_json::Value)> = sent
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["command"].clone())
+            .map(|command| (command[1].as_str().unwrap().to_string(), command[3].clone()))
+            .collect();
+        assert_eq!(loaded.len(), 2, "{loaded:?}");
+        assert!(loaded[0].0.contains("/Videos/b/"), "{loaded:?}");
+        assert_eq!(loaded[0].1, 0, "b is first, where a would have been");
+        assert!(loaded[1].0.contains("/Videos/d/"), "{loaded:?}");
     }
 }
