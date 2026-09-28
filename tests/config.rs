@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use plexmpv::config::Config;
+use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use plexmpv::connect;
 
 static ENV: Mutex<()> = Mutex::new(());
@@ -30,8 +30,8 @@ fn a_first_run_writes_a_config_with_a_fresh_client_id() {
         let config = Config::load().expect("first load should create a config");
 
         assert!(path.exists(), "the config should be written to disk");
-        assert!(config.token.is_none());
-        assert!(config.server_id.is_none());
+        assert!(config.plex.token.is_none());
+        assert!(config.plex.server_id.is_none());
         uuid::Uuid::parse_str(&config.client_id).expect("client_id should be a uuid");
     });
 }
@@ -49,13 +49,13 @@ fn the_client_id_survives_across_runs() {
 fn saved_credentials_round_trip() {
     with_config_dir(|_| {
         let mut config = Config::load().expect("load");
-        config.token = Some("SECRET".into());
-        config.server_id = Some("server-1".into());
+        config.plex.token = Some("SECRET".into());
+        config.plex.server_id = Some("server-1".into());
         config.save().expect("save");
 
         let reloaded = Config::load().expect("reload");
-        assert_eq!(reloaded.token.as_deref(), Some("SECRET"));
-        assert_eq!(reloaded.server_id.as_deref(), Some("server-1"));
+        assert_eq!(reloaded.plex.token.as_deref(), Some("SECRET"));
+        assert_eq!(reloaded.plex.server_id.as_deref(), Some("server-1"));
         assert_eq!(reloaded.client_id, config.client_id);
     });
 }
@@ -90,15 +90,19 @@ fn a_corrupt_config_names_the_file_instead_of_being_silently_replaced() {
 fn asking_for_a_token_before_signing_in_points_at_the_login_command() {
     let config = Config {
         client_id: "id".into(),
-        token: None,
-        server_id: None,
-        server_uri: None,
-        server_token: None,
+        server: None,
+        plex: PlexAccount {
+            token: None,
+            server_id: None,
+            server_uri: None,
+            server_token: None,
+        },
+        jellyfin: Vec::new(),
         cast: Default::default(),
         settings: Default::default(),
     };
 
-    let error = config.token().expect_err("no token yet");
+    let error = config.plex.token().expect_err("no token yet");
     assert!(format!("{error:#}").contains("plexmpv login"));
 }
 
@@ -106,22 +110,28 @@ fn asking_for_a_token_before_signing_in_points_at_the_login_command() {
 fn a_remembered_address_is_only_offered_with_its_token() {
     let mut config = Config {
         client_id: "id".into(),
-        token: None,
-        server_id: None,
-        server_uri: Some("http://server:32400".into()),
-        server_token: None,
+        server: None,
+        plex: PlexAccount {
+            token: None,
+            server_id: None,
+            server_uri: Some("http://server:32400".into()),
+            server_token: None,
+        },
+        jellyfin: Vec::new(),
         cast: Default::default(),
         settings: Default::default(),
     };
     assert!(
-        config.connection().is_none(),
+        config.plex.connection().is_none(),
         "an address without its token cannot be used"
     );
 
-    config.cache_connection("http://server:32400", "SERVER_TOKEN");
+    config
+        .plex
+        .cache_connection("http://server:32400", "SERVER_TOKEN");
 
     assert_eq!(
-        config.connection(),
+        config.plex.connection(),
         Some(("http://server:32400", "SERVER_TOKEN"))
     );
 }
@@ -130,19 +140,23 @@ fn a_remembered_address_is_only_offered_with_its_token() {
 fn pointing_at_a_different_server_forgets_the_old_address() {
     let mut config = Config {
         client_id: "id".into(),
-        token: None,
-        server_id: Some("first".into()),
-        server_uri: Some("http://first:32400".into()),
-        server_token: Some("FIRST_TOKEN".into()),
+        server: None,
+        plex: PlexAccount {
+            token: None,
+            server_id: Some("first".into()),
+            server_uri: Some("http://first:32400".into()),
+            server_token: Some("FIRST_TOKEN".into()),
+        },
+        jellyfin: Vec::new(),
         cast: Default::default(),
         settings: Default::default(),
     };
 
-    config.select_server("second");
+    config.choose_plex("second");
 
-    assert_eq!(config.server_id.as_deref(), Some("second"));
+    assert_eq!(config.plex.server_id.as_deref(), Some("second"));
     assert!(
-        config.connection().is_none(),
+        config.plex.connection().is_none(),
         "the cached address belonged to the previous server"
     );
 }
@@ -151,18 +165,22 @@ fn pointing_at_a_different_server_forgets_the_old_address() {
 fn reselecting_the_same_server_keeps_its_address() {
     let mut config = Config {
         client_id: "id".into(),
-        token: None,
-        server_id: Some("first".into()),
-        server_uri: Some("http://first:32400".into()),
-        server_token: Some("FIRST_TOKEN".into()),
+        server: None,
+        plex: PlexAccount {
+            token: None,
+            server_id: Some("first".into()),
+            server_uri: Some("http://first:32400".into()),
+            server_token: Some("FIRST_TOKEN".into()),
+        },
+        jellyfin: Vec::new(),
         cast: Default::default(),
         settings: Default::default(),
     };
 
-    config.select_server("first");
+    config.choose_plex("first");
 
     assert_eq!(
-        config.connection(),
+        config.plex.connection(),
         Some(("http://first:32400", "FIRST_TOKEN")),
         "nothing changed, so the shortcut should survive"
     );
@@ -174,15 +192,15 @@ fn reselecting_the_same_server_keeps_its_address() {
 fn a_refreshed_address_is_written_down() {
     with_config_dir(|_| {
         let mut started_with = Config::load().expect("loads");
-        started_with.token = Some("ACCOUNT".into());
-        started_with.select_server("server-id");
+        started_with.plex.token = Some("ACCOUNT".into());
+        started_with.choose_plex("server-id");
         started_with.save().expect("saves");
 
         connect::remember(&started_with, "http://new", "SERVER").expect("remembers");
 
         let reloaded = Config::load().expect("reloads");
-        assert_eq!(reloaded.connection(), Some(("http://new", "SERVER")));
-        assert_eq!(reloaded.token.as_deref(), Some("ACCOUNT"));
+        assert_eq!(reloaded.plex.connection(), Some(("http://new", "SERVER")));
+        assert_eq!(reloaded.plex.token.as_deref(), Some("ACCOUNT"));
     });
 }
 
@@ -190,24 +208,24 @@ fn a_refreshed_address_is_written_down() {
 fn a_refresh_that_finishes_after_a_server_switch_is_dropped() {
     with_config_dir(|_| {
         let mut started_with = Config::load().expect("loads");
-        started_with.select_server("old-server");
+        started_with.choose_plex("old-server");
         started_with.save().expect("saves");
 
         // The user picks a different server while the rediscovery is still in flight.
         let mut switched = Config::load().expect("loads");
-        switched.select_server("new-server");
-        switched.cache_connection("http://chosen", "CHOSEN");
+        switched.choose_plex("new-server");
+        switched.plex.cache_connection("http://chosen", "CHOSEN");
         switched.save().expect("saves");
 
         connect::remember(&started_with, "http://stale", "STALE").expect("no-op");
 
         let reloaded = Config::load().expect("reloads");
         assert_eq!(
-            reloaded.connection(),
+            reloaded.plex.connection(),
             Some(("http://chosen", "CHOSEN")),
             "the in-flight refresh belonged to the server that was left behind"
         );
-        assert_eq!(reloaded.server_id.as_deref(), Some("new-server"));
+        assert_eq!(reloaded.plex.server_id.as_deref(), Some("new-server"));
     });
 }
 
@@ -215,8 +233,8 @@ fn a_refresh_that_finishes_after_a_server_switch_is_dropped() {
 fn a_refresh_that_finds_the_same_address_leaves_the_file_alone() {
     with_config_dir(|path| {
         let mut cfg = Config::load().expect("loads");
-        cfg.select_server("server-id");
-        cfg.cache_connection("http://same", "SERVER");
+        cfg.choose_plex("server-id");
+        cfg.plex.cache_connection("http://same", "SERVER");
         cfg.save().expect("saves");
 
         let untouched = std::fs::metadata(path)
@@ -289,4 +307,89 @@ fn the_rest_of_the_settings_survive_being_written_and_read_back() {
 
         assert_eq!(Config::load().expect("reload").settings, config.settings);
     });
+}
+
+/// Read in the old shape, written back only in the new one - so the old one lasts until
+/// the first save and no longer, and nothing has to read both for ever.
+#[test]
+fn an_old_config_is_written_back_in_the_new_shape() {
+    with_config_dir(|path| {
+        std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+        let old = serde_json::json!({
+            "client_id": "id",
+            "token": "ACCOUNT",
+            "server_id": "server-1",
+            "server_uri": "http://server:32400",
+            "server_token": "SERVER",
+        });
+        std::fs::write(path, old.to_string()).expect("write");
+
+        let config = Config::load().expect("the old shape loads");
+        config.save().expect("save");
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json");
+        for gone in ["token", "server_id", "server_uri", "server_token"] {
+            assert!(
+                written.get(gone).is_none(),
+                "{gone} is still at the top level"
+            );
+        }
+        assert_eq!(written["plex"]["token"], "ACCOUNT");
+        assert_eq!(written["plex"]["server_uri"], "http://server:32400");
+        assert_eq!(written["server"], serde_json::json!({ "kind": "plex" }));
+
+        let reloaded = Config::load().expect("the new shape loads");
+        assert_eq!(reloaded.plex, config.plex);
+        assert_eq!(reloaded.server, Some(Chosen::Plex));
+    });
+}
+
+/// A config that has never been signed in to anything names no server, rather than being
+/// taken for an old Plex one with nothing in it.
+#[test]
+fn a_config_that_was_never_signed_in_chooses_nothing() {
+    let config: Config = serde_json::from_value(serde_json::json!({ "client_id": "id" }))
+        .expect("the barest config loads");
+
+    assert_eq!(config.server, None);
+    assert_eq!(config.plex, PlexAccount::default());
+}
+
+/// Jellyfin's servers and the choice of one survive a round trip, and sit beside a Plex
+/// account without disturbing it: switching between them is not signing out of either.
+#[test]
+fn a_jellyfin_server_is_kept_beside_the_plex_account() {
+    with_config_dir(|_| {
+        let mut config = Config::load().expect("load");
+        config.plex.token = Some("ACCOUNT".into());
+        config.jellyfin.push(JellyfinServer {
+            id: "f00d".into(),
+            name: "home".into(),
+            base: "https://jellyfin.example".into(),
+            user_id: "u1".into(),
+            token: "JF".into(),
+        });
+        config.server = Some(Chosen::Jellyfin("f00d".into()));
+        config.save().expect("save");
+
+        let reloaded = Config::load().expect("reload");
+        assert_eq!(reloaded.server, Some(Chosen::Jellyfin("f00d".into())));
+        assert_eq!(reloaded.jellyfin, config.jellyfin);
+        assert_eq!(reloaded.plex.token.as_deref(), Some("ACCOUNT"));
+    });
+}
+
+/// Signing out of Plex while a Jellyfin server is in use leaves it in use.
+#[test]
+fn signing_out_of_plex_leaves_a_jellyfin_choice_alone() {
+    let mut config: Config =
+        serde_json::from_value(serde_json::json!({ "client_id": "id" })).expect("loads");
+    config.plex.token = Some("ACCOUNT".into());
+    config.server = Some(Chosen::Jellyfin("f00d".into()));
+
+    config.sign_out_of_plex();
+
+    assert_eq!(config.plex, PlexAccount::default());
+    assert_eq!(config.server, Some(Chosen::Jellyfin("f00d".into())));
 }

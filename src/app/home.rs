@@ -41,19 +41,18 @@ impl App {
     /// A shelf the viewer has hidden is dropped, and so is one that arrived with nothing
     /// on it, which would otherwise be a heading with a gap underneath. Continue Watching
     /// survives being empty because empty is how the server always sends it.
-    pub(super) fn shelves_of(&self, container: Container) -> Vec<Shelf> {
-        container
-            .hubs
+    pub(super) fn shelves_of(&self, shelves: Vec<crate::media::Shelf>) -> Vec<Shelf> {
+        shelves
             .into_iter()
-            .filter(|hub| !self.hidden_shelves.iter().any(|name| hub.is_called(name)))
-            .filter_map(|hub| {
-                if hub.is_called(CONTINUE_WATCHING) {
+            .filter(|shelf| !self.hidden_shelves.iter().any(|name| shelf.is_called(name)))
+            .filter_map(|shelf| {
+                if shelf.is_called(CONTINUE_WATCHING) {
                     return Some(Shelf::ContinueWatching);
                 }
-                let title = hub.title.clone()?;
+                let title = shelf.title?;
                 // `key` is the query the shelf's items were taken from, so a heading opens
                 // the whole of what it is a window onto without us knowing how.
-                let rows = group(&title, hub.key.clone().map(Listing::new), hub.items);
+                let rows = group(&title, shelf.key, shelf.items);
                 (!rows.is_empty()).then_some(Shelf::Rows(rows))
             })
             .collect()
@@ -158,7 +157,7 @@ mod tests {
     #[tokio::test]
     async fn home_rows_hold_their_order_whichever_arrives_first() {
         let (mut app, _rx) = test_app();
-        let promoted = Load::Promoted(container(
+        let promoted = Load::Promoted(shelves(
             r#"{"MediaContainer":{"Hub":[
                 {"title":"Continue Watching","hubIdentifier":"home.continue",
                  "context":"hub.home.continue","size":0},
@@ -295,7 +294,7 @@ mod tests {
 
         // And on a home screen with nothing else on it at all, in the same place.
         let (mut bare, _rx) = test_app();
-        bare.handle(Msg::Loaded(Box::new(Load::Promoted(container(
+        bare.handle(Msg::Loaded(Box::new(Load::Promoted(shelves(
             r#"{"MediaContainer":{}}"#,
         )))));
         assert_eq!(
@@ -309,7 +308,7 @@ mod tests {
     async fn an_empty_home_row_leaves_no_heading_behind() {
         let (mut app, _rx) = test_app();
 
-        app.handle(Msg::Loaded(Box::new(Load::Promoted(container(
+        app.handle(Msg::Loaded(Box::new(Load::Promoted(shelves(
             r#"{"MediaContainer":{"Hub":[
                 {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
                  "key":"/library/sections/1/all?sort=addedAt:desc","size":0}

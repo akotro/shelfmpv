@@ -7,17 +7,18 @@ use crate::mpv;
 
 use super::{Entry, Kind, Selection, StreamIds, Subtitle, Tracks};
 use crate::media::progress::Playing;
-use crate::plex::{Http, Server};
+use crate::plex::{self, Http};
+use crate::server::Server;
 
 use wiremock::MockServer;
 
 pub(crate) fn stub_server(mock: &MockServer) -> Server {
-    Server::new(
+    Server::Plex(plex::Server::new(
         Http::new("plexmpv-test").expect("client"),
         mock.uri(),
         "token".into(),
         Some("test-machine".into()),
-    )
+    ))
 }
 
 pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
@@ -84,12 +85,12 @@ pub(crate) fn at(base: Instant, secs: u64) -> Instant {
 }
 
 pub(crate) fn test_server() -> Server {
-    Server::new(
+    Server::Plex(plex::Server::new(
         Http::new("plexmpv-test").expect("client"),
         "http://server:32400".into(),
         "token".into(),
         Some("test-machine".into()),
-    )
+    ))
 }
 
 pub(crate) fn episode(id: &str, index: i64) -> Item {

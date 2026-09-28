@@ -1,7 +1,7 @@
 //! Reaching the server: the remembered address, and falling back to plex.tv.
 
 use anyhow::Result;
-use plexmpv::config::Config;
+use plexmpv::config::{Config, PlexAccount};
 use plexmpv::connect::{reach, Reached};
 use plexmpv::plex::Http;
 use wiremock::matchers::{method, path};
@@ -16,10 +16,14 @@ fn http(plex_tv: &MockServer) -> Http {
 fn config(server_uri: Option<&str>, server_token: Option<&str>) -> Config {
     Config {
         client_id: "test-client".into(),
-        token: Some("ACCOUNT".into()),
-        server_id: Some("server-id".into()),
-        server_uri: server_uri.map(str::to_string),
-        server_token: server_token.map(str::to_string),
+        server: None,
+        plex: PlexAccount {
+            token: Some("ACCOUNT".into()),
+            server_id: Some("server-id".into()),
+            server_uri: server_uri.map(str::to_string),
+            server_token: server_token.map(str::to_string),
+        },
+        jellyfin: Vec::new(),
         cast: Default::default(),
         settings: Default::default(),
     }
@@ -84,7 +88,7 @@ async fn a_remembered_address_is_used_without_asking_plex_tv() {
     let reached = reach(&http(&plex_tv), &cfg).await.expect("reaches");
 
     match reached {
-        Reached::Cache(found) => assert_eq!(found.base, server.uri()),
+        Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
         Reached::Discovery { .. } => panic!("should not have gone to plex.tv"),
     }
 
@@ -121,7 +125,7 @@ async fn a_stale_remembered_address_falls_back_to_plex_tv() {
 
     match reached {
         Reached::Discovery { server, token } => {
-            assert_eq!(server.base, moved_to.uri());
+            assert_eq!(server.base(), moved_to.uri());
             assert_eq!(
                 token, "SERVER",
                 "the refreshed server token should come back"
@@ -143,7 +147,7 @@ async fn with_nothing_remembered_the_address_comes_from_plex_tv() {
         .expect("discovers");
 
     match reached {
-        Reached::Discovery { server: found, .. } => assert_eq!(found.base, server.uri()),
+        Reached::Discovery { server: found, .. } => assert_eq!(found.base(), server.uri()),
         Reached::Cache(_) => panic!("nothing was remembered, so there was nothing to reuse"),
     }
 }
@@ -192,7 +196,7 @@ async fn signing_in_with_no_servers_says_so() {
     resources(&plex_tv, serde_json::json!([])).await;
 
     let mut cfg = config(None, None);
-    cfg.server_id = None;
+    cfg.plex.server_id = None;
 
     let failure = failed(reach(&http(&plex_tv), &cfg).await);
 
@@ -215,7 +219,7 @@ async fn several_servers_and_no_choice_asks_the_user_to_pick() {
     .await;
 
     let mut cfg = config(None, None);
-    cfg.server_id = None;
+    cfg.plex.server_id = None;
 
     let failure = failed(reach(&http(&plex_tv), &cfg).await);
 
@@ -230,12 +234,42 @@ async fn reaching_out_at_all_requires_being_signed_in() {
     let plex_tv = MockServer::start().await;
 
     let mut cfg = config(None, None);
-    cfg.token = None;
+    cfg.plex.token = None;
 
     let failure = failed(reach(&http(&plex_tv), &cfg).await);
 
     assert!(
         failure.contains("plexmpv login"),
         "unhelpful error: {failure}"
+    );
+}
+
+/// A config written before there was more than one kind of server, with Plex's four at the
+/// top level where they used to live. Upgrading must not cost anybody a sign-in, so this
+/// is the old file as it was really written, taken all the way to a reached server.
+#[tokio::test]
+async fn a_config_from_before_jellyfin_still_reaches_its_server() {
+    let server = MockServer::start().await;
+    identity_ok(&server).await;
+    let plex_tv = MockServer::start().await;
+
+    let old = serde_json::json!({
+        "client_id": "test-client",
+        "token": "ACCOUNT",
+        "server_id": "server-id",
+        "server_uri": server.uri(),
+        "server_token": "SERVER",
+    });
+    let cfg: Config = serde_json::from_value(old).expect("the old shape still reads");
+
+    assert_eq!(cfg.server, Some(plexmpv::config::Chosen::Plex));
+    match reach(&http(&plex_tv), &cfg).await.expect("reaches") {
+        Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
+        Reached::Discovery { .. } => panic!("the remembered address was lost in the move"),
+    }
+    let asked = plex_tv.received_requests().await.expect("recorded");
+    assert!(
+        asked.is_empty(),
+        "plex.tv was asked, so the upgrade cost a round trip"
     );
 }

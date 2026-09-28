@@ -9,8 +9,9 @@ use crate::media::{Follow, Item, Playable, Queue};
 use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
 use crate::plex::timeline::Slot;
-use crate::plex::{Server, Wanted};
+use crate::plex::Wanted;
 use crate::quality::Quality;
+use crate::server::Server;
 
 /// What is being played. Music is not video with a different icon: an album is meant to
 /// be heard end to end, so it is handed to mpv whole and decoded across track boundaries.

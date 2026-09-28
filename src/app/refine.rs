@@ -537,7 +537,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: narrowed.title(),
             source: Source::Refined(narrowed.clone()),
-            container: container(r#"{"MediaContainer":{"size":0,"totalSize":0}}"#),
+            page: page(r#"{"MediaContainer":{"size":0,"totalSize":0}}"#),
         })));
         assert_eq!(
             app.screen().expect("the list").title,
@@ -578,7 +578,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: narrowed.title(),
             source: Source::Refined(narrowed),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":3,"Metadata":[
                     {"type":"movie","title":"Aliens","year":1986,"ratingKey":"2"}
                 ]}}"#,
@@ -594,7 +594,7 @@ mod tests {
         let id = app.screen().expect("the narrowed list").id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":2,"totalSize":3,"Metadata":[
                     {"type":"movie","title":"Predator","year":1987,"ratingKey":"6"},
                     {"type":"movie","title":"Commando","year":1985,"ratingKey":"7"}

@@ -12,8 +12,9 @@ use image::{DynamicImage, Rgb, RgbImage};
 use plexmpv::app::App;
 use plexmpv::event::{Load, Msg, Playback, Source};
 use plexmpv::logging::Record;
+use plexmpv::media::PageItems;
 use plexmpv::playback::Kind;
-use plexmpv::plex::{Container, Http, Server};
+use plexmpv::plex::{Http, Server};
 use plexmpv::screen::{Prompt, PromptKind};
 use plexmpv::ui::draw;
 use plexmpv::ui::poster::Posters;
@@ -30,12 +31,12 @@ fn started(title: &str) -> Msg {
     })
 }
 
-fn container(json: &str) -> Container {
-    Container::parse(json).expect("fixture should parse")
+fn page(json: &str) -> PageItems {
+    plexmpv::plex::page(json).expect("fixture should parse")
 }
 
-fn empty() -> Container {
-    container(r#"{"MediaContainer":{}}"#)
+fn empty() -> PageItems {
+    page(r#"{"MediaContainer":{}}"#)
 }
 
 fn test_app() -> (App, mpsc::Receiver<Msg>) {
@@ -46,7 +47,7 @@ fn test_app() -> (App, mpsc::Receiver<Msg>) {
         "token".into(),
         Some("test-machine".into()),
     );
-    (App::new(server, tx), rx)
+    (App::new(server.into(), tx), rx)
 }
 
 fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
@@ -104,7 +105,7 @@ fn fill_home(app: &mut App) {
 /// screen has to hand over all three.
 fn home_loads() -> [Load; 3] {
     [
-        Load::ContinueWatching(container(
+        Load::ContinueWatching(page(
             r#"{"MediaContainer":{"Metadata":[
                 {"type":"episode","title":"Junk Jungle","ratingKey":"1",
                  "grandparentTitle":"Ghost in the Shell","parentIndex":1,"index":3,
@@ -113,8 +114,9 @@ fn home_loads() -> [Load; 3] {
                  "Media":[{"width":1920,"height":1080,"videoCodec":"h264","audioCodec":"eac3"}]}
             ]}}"#,
         )),
-        Load::Promoted(container(
-            r#"{"MediaContainer":{"Hub":[
+        Load::Promoted(
+            plexmpv::plex::shelves(
+                r#"{"MediaContainer":{"Hub":[
                 {"title":"Continue Watching","hubIdentifier":"home.continue",
                  "context":"hub.home.continue","size":0},
                 {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
@@ -122,13 +124,18 @@ fn home_loads() -> [Load; 3] {
                  "key":"/library/sections/1/all?sort=addedAt:desc",
                  "Metadata":[{"type":"movie","title":"The Last Duel","year":2021,"ratingKey":"2"}]}
             ]}}"#,
-        )),
-        Load::Libraries(container(
-            r#"{"MediaContainer":{"Directory":[
+            )
+            .expect("fixture should parse"),
+        ),
+        Load::Libraries(
+            plexmpv::plex::sections(
+                r#"{"MediaContainer":{"Directory":[
                 {"key":"1","title":"Movies","type":"movie"},
                 {"key":"2","title":"TV Shows","type":"show"}
             ]}}"#,
-        )),
+            )
+            .expect("fixture should parse"),
+        ),
     ]
 }
 
@@ -201,14 +208,12 @@ async fn the_breadcrumb_tracks_the_navigation_stack() {
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "TV Shows".into(),
         source: Source::Section("2".into()),
-        container: empty(),
+        page: empty(),
     })));
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Andor".into(),
         source: Source::Children("10135".into()),
-        container: container(
-            r#"{"MediaContainer":{"Metadata":[{"type":"season","title":"Season 1"}]}}"#,
-        ),
+        page: page(r#"{"MediaContainer":{"Metadata":[{"type":"season","title":"Season 1"}]}}"#),
     })));
 
     let screen = render(&mut app, 100, 8);
@@ -225,7 +230,7 @@ async fn watch_state_markers_distinguish_seen_partial_and_unseen() {
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Andor".into(),
         source: Source::Children("10135".into()),
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"Metadata":[
                 {"type":"episode","title":"Seen","viewCount":1,"index":1,"parentIndex":1,
                  "grandparentTitle":"Andor"},
@@ -548,7 +553,7 @@ async fn an_empty_library_renders_an_empty_list_without_panicking() {
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Empty".into(),
         source: Source::Section("9".into()),
-        container: empty(),
+        page: empty(),
     })));
 
     let screen = render(&mut app, 60, 6);
@@ -570,7 +575,7 @@ async fn long_titles_are_clipped_rather_than_wrapping_the_list() {
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Movies".into(),
         source: Source::Section("1".into()),
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"Metadata":[
                 {"type":"movie","title":"A Very Long Title That Exceeds The Pane","year":2001},
                 {"type":"movie","title":"Second","year":2002}
@@ -584,11 +589,11 @@ async fn long_titles_are_clipped_rather_than_wrapping_the_list() {
 }
 
 /// A screen of numbered films, long enough that a small window has to scroll.
-fn many(count: usize) -> Container {
+fn many(count: usize) -> PageItems {
     let items: Vec<String> = (0..count)
         .map(|n| format!(r#"{{"type":"movie","title":"Film {n:02}","ratingKey":"{n}"}}"#))
         .collect();
-    container(&format!(
+    page(&format!(
         r#"{{"MediaContainer":{{"Metadata":[{}]}}}}"#,
         items.join(",")
     ))
@@ -598,7 +603,7 @@ fn films(app: &mut App, count: usize) {
     app.handle(Msg::Loaded(Box::new(Load::Screen {
         title: "Films".into(),
         source: Source::Section("1".into()),
-        container: many(count),
+        page: many(count),
     })));
 }
 

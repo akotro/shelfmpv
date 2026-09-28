@@ -307,7 +307,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "The Bear".into(),
             source: Source::Children("10713".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":2,"Metadata":[
                     {"type":"season","title":"Season 1","ratingKey":"1"},
                     {"type":"season","title":"Season 2","ratingKey":"2"}
@@ -339,9 +339,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Broken".into(),
             source: Source::Children("1".into()),
-            container: container(
-                r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"X"}]}}"#,
-            ),
+            page: page(r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"X"}]}}"#),
         })));
 
         press(&mut app, KeyCode::Enter);

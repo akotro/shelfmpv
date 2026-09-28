@@ -161,6 +161,28 @@ impl Container {
             .collect()
     }
 
+    /// The libraries, from `/library/sections`.
+    ///
+    /// A library with no key is dropped rather than shown: there would be nothing to open
+    /// when the row was picked, and a row that does nothing is worse than no row.
+    pub fn sections(self) -> Vec<media::Section> {
+        self.directories
+            .into_iter()
+            .filter_map(|dir| {
+                Some(media::Section {
+                    id: dir.key?,
+                    title: dir.title.unwrap_or_else(|| "Untitled".into()),
+                    kind: dir.kind.unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// The shelves, from wherever shelves were asked for - home, a library, or a search.
+    pub fn shelves(self) -> Vec<media::Shelf> {
+        self.hubs.into_iter().map(media::Shelf::from).collect()
+    }
+
     /// One facet's values, from wherever the facet said they were listed.
     pub fn choices(self) -> Vec<media::Choice> {
         self.directories
@@ -241,25 +263,32 @@ pub struct Hub {
     pub directories: Vec<Directory>,
 }
 
-impl Hub {
-    /// Whether a name written down by a viewer points at this shelf.
+impl From<Hub> for media::Shelf {
+    /// A shelf carries three names, because the obvious one is not writable.
+    /// `hubIdentifier` carries the library's number for per-library shelves -
+    /// `movie.recentlyadded.1` - which is no good in a config file, since it changes when
+    /// libraries are added or removed. `context` says the same thing without the number,
+    /// and again without its `hub.` prefix, so `movie.recentlyadded` names that shelf on
+    /// any server.
     ///
-    /// Two names are accepted because the obvious one is not writable. `hubIdentifier`
-    /// carries the library's number for per-library shelves - `movie.recentlyadded.1` -
-    /// which is no good in a config file, since it changes when libraries are added or
-    /// removed. `context` says the same thing without the number, so its `hub.` prefix is
-    /// dropped and `movie.recentlyadded` names that shelf on any server.
-    pub fn is_called(&self, name: &str) -> bool {
-        let name = name.trim();
-        if name.is_empty() {
-            return false;
+    /// The `Directory` entries a search hub can carry - the people and the genres it
+    /// matched - are dropped here. They are not items, there is nothing behind one to
+    /// open, and the browser never drew them; only `plexmpv search` printed their names.
+    fn from(hub: Hub) -> Self {
+        let mut names = Vec::new();
+        names.extend(hub.hub_identifier);
+        if let Some(context) = hub.context {
+            names.extend(context.strip_prefix("hub.").map(str::to_owned));
+            names.push(context);
         }
-        let same = |value: &str| value.eq_ignore_ascii_case(name);
 
-        self.hub_identifier.as_deref().is_some_and(same)
-            || self.context.as_deref().is_some_and(|context| {
-                same(context) || context.strip_prefix("hub.").is_some_and(same)
-            })
+        Self {
+            title: hub.title,
+            key: hub.key.map(media::Listing::new),
+            more: hub.more.unwrap_or(false),
+            items: hub.items,
+            names,
+        }
     }
 }
 
@@ -784,20 +813,24 @@ mod tests {
                 "context":"hub.movie.recentlyadded"}"#,
         )
         .expect("a hub parses");
+        let shelf = media::Shelf::from(hub);
 
-        assert!(hub.is_called("movie.recentlyadded.1"), "its own identifier");
-        assert!(hub.is_called("hub.movie.recentlyadded"), "its context");
         assert!(
-            hub.is_called("movie.recentlyadded"),
+            shelf.is_called("movie.recentlyadded.1"),
+            "its own identifier"
+        );
+        assert!(shelf.is_called("hub.movie.recentlyadded"), "its context");
+        assert!(
+            shelf.is_called("movie.recentlyadded"),
             "the context without its prefix, the only one of the three names with no library \
              number in it"
         );
         assert!(
-            hub.is_called(" MOVIE.RecentlyAdded "),
+            shelf.is_called(" MOVIE.RecentlyAdded "),
             "trimmed and case folded"
         );
-        assert!(!hub.is_called("music.recent.added"), "a different shelf");
-        assert!(!hub.is_called(""), "an empty name names nothing");
+        assert!(!shelf.is_called("music.recent.added"), "a different shelf");
+        assert!(!shelf.is_called(""), "an empty name names nothing");
     }
 
     #[test]

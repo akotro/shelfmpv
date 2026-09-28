@@ -6,17 +6,15 @@ use tokio::task::JoinSet;
 
 use crate::cast;
 use crate::config::Config;
-use crate::connect;
 use crate::details::{Detail, Details};
 use crate::event::{Epoch, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
-use crate::media::{Choice, Facet, Item, Letter, Listing, Sort};
+use crate::media::{Choice, Facet, Item, Letter, Listing, PageItems, Shelf, Sort};
 use crate::playback::{self, Kind};
-use crate::plex::events;
 use crate::plex::timeline::Slot;
-use crate::plex::Container;
-use crate::plex::{Http, Page, Server};
+use crate::plex::{self, Http, Page};
 use crate::quality::{Quality, LADDER};
 use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
+use crate::server::Server;
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
@@ -112,7 +110,7 @@ impl App {
     /// Take the server's change feed, so what someone does elsewhere reaches the screen
     /// without anyone pressing anything. Nothing pushes until this is called.
     pub fn watch_server(&mut self) {
-        let listening = tokio::spawn(events::listen(self.server.clone(), self.tx.clone()));
+        let listening = tokio::spawn(self.server.clone().listen(self.tx.clone()));
         if let Some(previous) = self.events.replace(listening.abort_handle()) {
             previous.abort();
         }
@@ -279,10 +277,10 @@ impl App {
         self.spawn(|_| async move {
             let cfg = Config::load()?;
             let http = Http::new(&cfg.client_id)?;
-            let resources = http.resources(cfg.token()?).await?;
+            let resources = http.resources(cfg.plex.token()?).await?;
             Ok(Load::Servers {
                 resources,
-                current: cfg.server_id,
+                current: cfg.plex.server_id,
             })
         });
     }
@@ -297,13 +295,13 @@ impl App {
         self.status = Some(format!("switching to {name}..."));
         self.spawn(move |_| async move {
             let mut cfg = Config::load()?;
-            cfg.select_server(&id);
+            cfg.choose_plex(&id);
             let http = Http::new(&cfg.client_id)?;
-            let (server, token) = connect::discover(&http, &cfg).await?;
-            cfg.cache_connection(&server.base, &token);
+            let (server, token) = plex::discover::discover(&http, &cfg.plex).await?;
+            cfg.plex.cache_connection(&server.base, &token);
             cfg.save()?;
             Ok(Load::Switched {
-                server: Box::new(server),
+                server: Box::new(server.into()),
                 id,
                 name,
             })
@@ -349,7 +347,7 @@ impl App {
             };
             Ok(Load::Page {
                 screen: screen_id,
-                container: page_of(&server, &source, page).await?,
+                page: page_of(&server, &source, page).await?,
             })
         });
     }
@@ -418,15 +416,15 @@ impl App {
                 start: 0,
                 size: PAGE_SIZE,
             };
-            let (hubs, container) = tokio::try_join!(
+            let (shelves, page) = tokio::try_join!(
                 server.section_hubs(&section),
                 server.section_items(&section, page),
             )?;
             Ok(Load::Library {
                 title,
                 section,
-                hubs,
-                container,
+                shelves,
+                page,
             })
         });
     }
@@ -455,28 +453,26 @@ impl App {
 
     fn apply(&mut self, load: Load) {
         match load {
-            Load::ContinueWatching(container) => {
-                self.home.continue_watching = group("Continue Watching", None, container.items);
+            Load::ContinueWatching(page) => {
+                self.home.continue_watching = group("Continue Watching", None, page.items);
                 self.rebuild_home();
             }
-            Load::Promoted(container) => {
-                self.home.shelves = self.shelves_of(container);
+            Load::Promoted(shelves) => {
+                self.home.shelves = self.shelves_of(shelves);
                 self.rebuild_home();
             }
-            Load::Libraries(container) => {
-                self.home.libraries = if container.directories.is_empty() {
+            Load::Libraries(sections) => {
+                self.home.libraries = if sections.is_empty() {
                     Vec::new()
                 } else {
                     let mut rows = vec![Row::Header {
                         title: "Libraries".into(),
                         key: None,
                     }];
-                    rows.extend(container.directories.into_iter().filter_map(|dir| {
-                        Some(Row::Section {
-                            key: dir.key?,
-                            title: dir.title.unwrap_or_else(|| "Untitled".into()),
-                            kind: dir.kind.unwrap_or_default(),
-                        })
+                    rows.extend(sections.into_iter().map(|section| Row::Section {
+                        key: section.id,
+                        title: section.title,
+                        kind: section.kind,
                     }));
                     rows
                 };
@@ -485,13 +481,21 @@ impl App {
             Load::Screen {
                 title,
                 source,
-                container,
+                page,
             } => {
-                let total = container.total();
-                let rows = match &source {
-                    Source::Search(_) => search_rows(container),
-                    _ => container.items.into_iter().map(Row::Item).collect(),
-                };
+                let total = page.total();
+                let rows = page.items.into_iter().map(Row::Item).collect();
+                self.place(Screen::new(title, source, rows, total));
+            }
+            Load::Results {
+                title,
+                source,
+                shelves,
+            } => {
+                // A search arrives whole, like a menu, so what is on screen is all there
+                // is to count and nothing here ever pages.
+                let rows = search_rows(shelves);
+                let total = rows.len() as i64;
                 self.place(Screen::new(title, source, rows, total));
             }
             Load::Menu {
@@ -527,35 +531,29 @@ impl App {
             Load::Library {
                 title,
                 section,
-                hubs,
-                container,
+                shelves,
+                page,
             } => {
                 let mut rows = Vec::new();
-                for hub in hubs.hubs {
-                    let Some(hub_title) = hub.title else { continue };
+                for shelf in shelves {
+                    let Some(shelf_title) = shelf.title else {
+                        continue;
+                    };
                     // Only a shelf the server says it has more of is worth opening.
-                    let key = hub
-                        .more
-                        .unwrap_or(false)
-                        .then_some(hub.key)
-                        .flatten()
-                        .map(Listing::new);
-                    push_group(&mut rows, &hub_title, key, hub.items);
+                    let key = shelf.more.then_some(shelf.key).flatten();
+                    push_group(&mut rows, &shelf_title, key, shelf.items);
                 }
 
-                let total = container.total();
-                let paged = container.items.len();
-                push_group(&mut rows, &format!("All {title}"), None, container.items);
+                let total = page.total();
+                let paged = page.items.len();
+                push_group(&mut rows, &format!("All {title}"), None, page.items);
 
                 let mut screen = Screen::new(title, Source::Section(section), rows, total);
                 screen.paged = paged;
                 self.place(screen);
             }
-            Load::StartAt {
-                container,
-                offset_ms,
-            } => {
-                let Some(item) = container.items.first() else {
+            Load::StartAt { page, offset_ms } => {
+                let Some(item) = page.items.first() else {
                     self.status = Some("that item is not on this server".into());
                     return;
                 };
@@ -584,7 +582,7 @@ impl App {
                     self.watch_server();
                 }
                 if let Some(cast) = &self.cast {
-                    cast.retarget(cast::Target::new(&id, &self.server.base));
+                    cast.retarget(cast::Target::new(&id, self.server.base()));
                 }
                 // Rating keys only mean anything on the server they came from.
                 self.posters.clear();
@@ -594,19 +592,14 @@ impl App {
                 self.status = Some(format!("on {name}"));
                 self.load_home();
             }
-            Load::Page {
-                screen: id,
-                container,
-            } => {
+            Load::Page { screen: id, page } => {
                 // Navigating away, refreshing or switching servers all leave a page in
                 // flight that would append rows from an offset this screen never had.
                 let mut filtering = false;
                 if let Some(screen) = self.stack.last_mut().filter(|screen| screen.id == id) {
-                    let arrived = container.items.len();
+                    let arrived = page.items.len();
                     screen.paged += arrived;
-                    screen
-                        .rows
-                        .extend(container.items.into_iter().map(Row::Item));
+                    screen.rows.extend(page.items.into_iter().map(Row::Item));
                     screen.loading_more = false;
                     screen.refresh_view();
                     // A page that brings nothing back ends the chain whatever the total
@@ -625,7 +618,7 @@ impl App {
 
 /// One page of whatever a source lists. A library and a shelf opened out are both
 /// windows onto a longer list, and differ only in the address of that list.
-async fn page_of(server: &Server, source: &Source, page: Page) -> Result<Container> {
+async fn page_of(server: &Server, source: &Source, page: Page) -> Result<PageItems> {
     match source {
         Source::Section(id) => server.section_items(id, page).await,
         Source::Listing(key) => server.listing(key, Some(page)).await,
@@ -655,7 +648,16 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
         });
     }
 
-    let container = match &source {
+    if let Source::Search(query) = &source {
+        let shelves = server.search(query).await?;
+        return Ok(Load::Results {
+            title,
+            source,
+            shelves,
+        });
+    }
+
+    let page = match &source {
         Source::Section(_) | Source::Listing(_) | Source::Playlist(_) | Source::Refined(_) => {
             page_of(
                 server,
@@ -668,7 +670,6 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
             .await
         }
         Source::Children(rating_key) => server.children(rating_key).await,
-        Source::Search(query) => server.search(query).await,
         Source::Sessions => server.sessions().await,
         Source::Home => bail!("home is not fetched through this path"),
         Source::Servers => bail!("the server list does not come from a server"),
@@ -678,7 +679,7 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
     Ok(Load::Screen {
         title,
         source,
-        container,
+        page,
     })
 }
 
@@ -700,11 +701,11 @@ fn group(title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
     rows
 }
 
-fn search_rows(container: Container) -> Vec<Row> {
+fn search_rows(shelves: Vec<Shelf>) -> Vec<Row> {
     let mut rows = Vec::new();
-    for hub in container.hubs {
-        let title = hub.title.unwrap_or_else(|| "Results".into());
-        push_group(&mut rows, &title, None, hub.items);
+    for shelf in shelves {
+        let title = shelf.title.unwrap_or_else(|| "Results".into());
+        push_group(&mut rows, &title, None, shelf.items);
     }
     rows
 }
@@ -763,7 +764,7 @@ mod tests {
 
     #[test]
     fn search_results_are_grouped_by_hub_and_empty_hubs_vanish() {
-        let rows = search_rows(container(
+        let rows = search_rows(shelves(
             r#"{"MediaContainer":{"Hub":[
                 {"title":"Movies","Metadata":[]},
                 {"title":"Shows","Metadata":[{"type":"show","title":"The Bear"}]},
@@ -901,7 +902,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Now Playing".into(),
             source: Source::Sessions,
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"Metadata":[
                     {"type":"track","title":"Change","ratingKey":"9499",
                      "grandparentTitle":"Big Thief","duration":295454,"viewOffset":179434,
@@ -1033,7 +1034,7 @@ mod tests {
         let id = app.screen().unwrap().id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":2,"totalSize":3,"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
                     {"type":"movie","title":"Stalker","year":1979,"ratingKey":"5"}
@@ -1065,7 +1066,7 @@ mod tests {
         let id = app.screen().unwrap().id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
-            container: container(r#"{"MediaContainer":{"size":0,"totalSize":3}}"#),
+            page: page(r#"{"MediaContainer":{"size":0,"totalSize":3}}"#),
         })));
 
         assert_eq!(
@@ -1099,7 +1100,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Movies".into(),
             source: Source::Section("1".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":2,"Metadata":[
                     {"type":"movie","title":"First","year":2000}
                 ]}}"#,
@@ -1113,7 +1114,7 @@ mod tests {
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: app.screen().unwrap().id,
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Second","year":2001}
                 ]}}"#,
@@ -1160,7 +1161,7 @@ mod tests {
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: app.screen().unwrap().id,
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
                     {"type":"movie","title":"Stalker","year":1979,"ratingKey":"5"}
@@ -1179,7 +1180,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "The Bear".into(),
             source: Source::Children("10713".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":99,"Metadata":[
                     {"type":"season","title":"Season 1"}
                 ]}}"#,
@@ -1222,7 +1223,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "The Bear".into(),
             source: Source::Children("10713".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":3,"totalSize":3,"Metadata":[
                     {"type":"season","title":"Season 1","ratingKey":"901"},
                     {"type":"season","title":"Season 2","ratingKey":"902"},
@@ -1285,7 +1286,7 @@ mod tests {
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: stale,
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"}
                 ]}}"#,
@@ -1377,7 +1378,7 @@ mod tests {
 
         app.handle(switched_to("spare", "server-2", "http://spare:32400"));
 
-        assert_eq!(app.server.base, "http://spare:32400");
+        assert_eq!(app.server.base(), "http://spare:32400");
         assert!(app.stack.is_empty(), "screens belonged to the old server");
         assert_eq!(app.status.as_deref(), Some("on spare"));
         assert!(
@@ -1519,7 +1520,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Mind Palace Music".into(),
             source: Source::Children("229".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"track","title":"Vampire Empire","ratingKey":"8432",
                      "Media":[{"audioCodec":"flac","container":"flac","bitrate":3037,
@@ -1588,7 +1589,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Albums".into(),
             source: Source::Section("3".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"album","title":"Mind Palace Music","ratingKey":"229","year":2023}
                 ]}}"#,
@@ -1642,7 +1643,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Continue Watching".into(),
             source: Source::Listing(Listing::new("/hubs/continueWatching")),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"episode","title":"Cautionary Tale","ratingKey":"31000",
                      "Media":[{"width":3840,"height":1920,"videoCodec":"hevc",
@@ -1662,7 +1663,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "TV Shows".into(),
             source: Source::Section("2".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"show","title":"Slow Horses","ratingKey":"40000",
                      "leafCount":36,"viewedLeafCount":30}
@@ -1679,7 +1680,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Mind Palace Music".into(),
             source: Source::Children("229".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"track","title":"Parapet","ratingKey":"230",
                      "Media":[{"audioCodec":"flac","container":"flac","bitrate":823,
@@ -1731,7 +1732,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Movies".into(),
             source: Source::Section("1".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"movie","title":"Stalker","ratingKey":"77","duration":100,
                      "viewOffset":50,"Media":[{"videoCodec":"h264","Part":[{}]}]}
@@ -1791,7 +1792,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Artists".into(),
             source: Source::Section("3".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                     {"type":"artist","title":"Aphex Twin","ratingKey":"300"}
                 ]}}"#,

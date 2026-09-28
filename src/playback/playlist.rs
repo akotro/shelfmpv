@@ -7,7 +7,7 @@ use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 
 use super::{gone, Entry};
-use crate::plex::Server;
+use crate::server::Server;
 
 /// The files handed to mpv, and which one is playing. Kept in step with mpv's own
 /// playlist so a position from `playlist-pos` names an item we can report progress for.
@@ -313,12 +313,13 @@ mod tests {
     }
 
     fn against(plex: &MockServer) -> Server {
-        Server::new(
+        crate::plex::Server::new(
             Http::new("plexmpv-test").expect("client"),
             plex.uri(),
             "token".into(),
             Some("test-machine".into()),
         )
+        .into()
     }
 
     /// The item the viewer picked became an entry before there was a queue to be part

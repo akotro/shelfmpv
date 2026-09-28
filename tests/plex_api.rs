@@ -424,11 +424,11 @@ async fn a_librarys_shelves_arrive_with_their_items_inline() {
         .mount(&stub)
         .await;
 
-    let container = server.section_hubs("2").await.expect("parses");
+    let shelves = server.section_hubs("2").await.expect("parses");
 
-    let hub = &container.hubs[0];
-    assert_eq!(hub.title.as_deref(), Some("Recently Added in TV Shows"));
-    assert_eq!(hub.items[0].title.as_deref(), Some("Andor"));
+    let shelf = &shelves[0];
+    assert_eq!(shelf.title.as_deref(), Some("Recently Added in TV Shows"));
+    assert_eq!(shelf.items[0].title.as_deref(), Some("Andor"));
 }
 
 #[tokio::test]

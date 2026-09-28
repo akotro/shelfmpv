@@ -12,5 +12,6 @@ pub mod plex;
 pub mod quality;
 pub mod screen;
 pub mod serve;
+pub mod server;
 pub mod settings;
 pub mod ui;

@@ -6,12 +6,11 @@ use tokio::sync::mpsc;
 use crate::cast;
 use crate::details::Detail;
 use crate::media::events::News;
-use crate::media::{Choice, Facet, Letter, Listing, Sort};
+use crate::media::{Choice, Facet, Letter, Listing, PageItems, Section, Shelf, Sort};
 use crate::playback::Kind;
 use crate::plex::client::Resource;
 use crate::plex::timeline::Slot;
-use crate::plex::Container;
-use crate::plex::Server;
+use crate::server::Server;
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -224,14 +223,20 @@ pub enum Source {
 pub enum Load {
     // Home's three parts are fetched separately so the quick ones paint straight away
     // instead of waiting on the shelves, which are by far the slowest.
-    ContinueWatching(Container),
+    ContinueWatching(PageItems),
     /// The shelves the server wants on its home screen, in its order.
-    Promoted(Container),
-    Libraries(Container),
+    Promoted(Vec<Shelf>),
+    Libraries(Vec<Section>),
     Screen {
         title: String,
         source: Source,
-        container: Container,
+        page: PageItems,
+    },
+    /// What a search found: not one list but a shelf per kind of thing that matched.
+    Results {
+        title: String,
+        source: Source,
+        shelves: Vec<Shelf>,
     },
     /// One of the menus over a library. Typed rather than a container, because what a sort
     /// or a facet is cannot be read off a response without knowing the server that sent it.
@@ -243,20 +248,20 @@ pub enum Load {
     Library {
         title: String,
         section: String,
-        hubs: Container,
-        container: Container,
+        shelves: Vec<Shelf>,
+        page: PageItems,
     },
     /// The screen that asked, so a page that outlived it can be dropped instead of
     /// appended at an offset the screen on top no longer has.
     Page {
         screen: u64,
-        container: Container,
+        page: PageItems,
     },
     /// An item to start at a given point rather than wherever Plex left it: what a
     /// remote controller asked for, or what was already playing when the quality
     /// changed under it.
     StartAt {
-        container: Container,
+        page: PageItems,
         offset_ms: i64,
     },
     /// The account's servers, for the switcher.

@@ -14,7 +14,7 @@ impl App {
             cast::Remote::Play { key, offset_ms } => {
                 self.spawn(move |server| async move {
                     Ok(Load::StartAt {
-                        container: server.container(&key, None).await?,
+                        page: server.at(&key).await?,
                         offset_ms,
                     })
                 });
@@ -74,7 +74,7 @@ mod tests {
     async fn a_remote_asking_for_something_this_server_does_not_have_says_so() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::StartAt {
-            container: container(r#"{"MediaContainer":{}}"#),
+            page: page(r#"{"MediaContainer":{}}"#),
             offset_ms: 0,
         })));
 
@@ -89,7 +89,7 @@ mod tests {
     async fn a_remote_asking_for_something_unplayable_reports_why() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::StartAt {
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"Andor","ratingKey":"1"}]}}"#,
             ),
             offset_ms: 0,

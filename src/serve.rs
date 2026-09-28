@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{self, App};
 use crate::cast;
-use crate::plex::Server;
+use crate::server::Server;
 
 pub async fn run(
     server: Server,
@@ -23,7 +23,12 @@ pub async fn run(
 
     let (tx, mut rx) = mpsc::channel(64);
 
-    let http = server.http().clone();
+    // Being cast to is Plex's companion protocol, spoken with Plex's own client headers.
+    // A second kind of server stops compiling here, which is the reminder that it needs
+    // a cast target of its own.
+    let http = match &server {
+        Server::Plex(plex) => plex.http().clone(),
+    };
     let mut app = App::new(server, tx.clone());
     app.hidden_shelves = settings.hide_shelves;
     app.how = crate::playback::How {

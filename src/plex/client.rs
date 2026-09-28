@@ -9,7 +9,7 @@ use super::wire::{Container, Envelope};
 use crate::event::Refine;
 use crate::media::{
     Art, Built, Change, Choice, Facet, Follow, Letter, Listing, Method, PageItems, Playable, Queue,
-    Queued, Session, Sort,
+    Queued, Section, Session, Shelf, Sort,
 };
 use crate::quality::Quality;
 
@@ -502,8 +502,8 @@ impl Server {
 
     /// Open a list the server itself named. What is inside the handle is one of our own
     /// paths, because this is the backend that put it there.
-    pub async fn listing(&self, listing: &Listing, page: Option<Page>) -> Result<Container> {
-        self.container(listing.as_str(), page).await
+    pub async fn listing(&self, listing: &Listing, page: Option<Page>) -> Result<PageItems> {
+        Ok(self.container(listing.as_str(), page).await?.page())
     }
 
     /// Where every playlist is listed, as a handle home can hang on a heading. A method
@@ -546,13 +546,18 @@ impl Server {
             .await?)
     }
 
-    pub async fn sections(&self) -> Result<Container> {
-        self.container("/library/sections/all", None).await
+    pub async fn sections(&self) -> Result<Vec<Section>> {
+        Ok(self
+            .container("/library/sections/all", None)
+            .await?
+            .sections())
     }
 
-    pub async fn section_items(&self, section: &str, page: Page) -> Result<Container> {
-        self.container(&format!("/library/sections/{section}/all"), Some(page))
-            .await
+    pub async fn section_items(&self, section: &str, page: Page) -> Result<PageItems> {
+        Ok(self
+            .container(&format!("/library/sections/{section}/all"), Some(page))
+            .await?
+            .page())
     }
 
     /// The orderings a section offers. The set differs by library type: films can sort by
@@ -584,13 +589,13 @@ impl Server {
 
     /// The values one facet can be narrowed to, from wherever the facet said they were.
     pub async fn values(&self, values: &Listing) -> Result<Vec<Choice>> {
-        Ok(self.listing(values, None).await?.choices())
+        Ok(self.container(values.as_str(), None).await?.choices())
     }
 
     /// A section's list as a refinement now describes it. Spelling the query is the
     /// backend's job, which is why the refinement travels here in pieces.
-    pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<Container> {
-        self.container(&refined_path(refine), page).await
+    pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<PageItems> {
+        Ok(self.container(&refined_path(refine), page).await?.page())
     }
 
     /// Everything that follows the chosen item, the item itself among it and in place.
@@ -815,9 +820,17 @@ impl Server {
 
     /// The shelves the web UI shows on a library's landing page. Each hub arrives with
     /// its items inline, so this is one request for the whole top of the screen.
-    pub async fn section_hubs(&self, section: &str) -> Result<Container> {
-        self.container(&format!("/hubs/sections/{section}"), None)
-            .await
+    pub async fn section_hubs(&self, section: &str) -> Result<Vec<Shelf>> {
+        Ok(self
+            .container(&format!("/hubs/sections/{section}"), None)
+            .await?
+            .shelves())
+    }
+
+    /// Whatever sits at an address this server handed out - an item's `path`, or the
+    /// `key` a cast controller names when it asks for something to be played.
+    pub async fn at(&self, path: &str) -> Result<PageItems> {
+        Ok(self.container(path, None).await?.page())
     }
 
     pub async fn metadata(&self, id: &str) -> Result<PageItems> {
@@ -842,16 +855,20 @@ impl Server {
     /// Seasons of a show, or episodes of a season. Plex does not describe this path,
     /// and the documented `/allLeaves` is not the same call: on a show it flattens the
     /// seasons away into every episode, and on a season it answers with nothing at all.
-    pub async fn children(&self, id: &str) -> Result<Container> {
-        self.container(&format!("/library/metadata/{id}/children"), None)
-            .await
+    pub async fn children(&self, id: &str) -> Result<PageItems> {
+        Ok(self
+            .container(&format!("/library/metadata/{id}/children"), None)
+            .await?
+            .page())
     }
 
     /// What is on a playlist. `/library/metadata/{id}/children` does not answer for a
     /// playlist, so this is its own route rather than a case of the one above.
-    pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<Container> {
-        self.container(&format!("/playlists/{id}/items"), page)
-            .await
+    pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<PageItems> {
+        Ok(self
+            .container(&format!("/playlists/{id}/items"), page)
+            .await?
+            .page())
     }
 
     /// The same call, asked to include the `Stream` records it otherwise leaves out. Worth
@@ -870,28 +887,31 @@ impl Server {
     /// Everything playing on the server right now, ours included. The whole list arrives
     /// at once - there is no paged form and nothing to page, since a server runs a handful
     /// of sessions at most.
-    pub async fn sessions(&self) -> Result<Container> {
-        self.container(SESSIONS, None).await
+    pub async fn sessions(&self) -> Result<PageItems> {
+        Ok(self.container(SESSIONS, None).await?.page())
     }
 
     /// The documented path answers with the hub rather than its contents. The hub's own
     /// `key` points one level down at `/hubs/continueWatching/items`, which is the list
     /// on its own but is not described anywhere, so we take the documented route and
     /// unwrap it here.
-    pub async fn continue_watching(&self) -> Result<Container> {
+    pub async fn continue_watching(&self) -> Result<PageItems> {
         let mut container = self.container("/hubs/continueWatching", None).await?;
         if let Some(hub) = container.hubs.drain(..).next() {
             container.items = hub.items;
         }
-        Ok(container)
+        Ok(container.page())
     }
 
     /// Everything added lately, across every section at once. Plex describes no such
     /// call: per-section `/library/sections/{id}/all?sort=addedAt:desc` answers with one
     /// kind at a time, counts the whole section rather than the recent part of it, and
     /// names a show where this names the season that arrived.
-    pub async fn recently_added(&self, page: Page) -> Result<Container> {
-        self.container("/library/recentlyAdded", Some(page)).await
+    pub async fn recently_added(&self, page: Page) -> Result<PageItems> {
+        Ok(self
+            .container("/library/recentlyAdded", Some(page))
+            .await?
+            .page())
     }
 
     /// The shelves the server thinks belong on a home screen, in the order it wants them.
@@ -902,17 +922,20 @@ impl Server {
     ///
     /// Continue Watching is the exception: it is named here but arrives empty, with no
     /// items and nothing behind its key, so its contents come from `continue_watching`.
-    pub async fn promoted(&self, count: i64) -> Result<Container> {
-        self.container(&format!("/hubs/promoted?count={count}"), None)
-            .await
+    pub async fn promoted(&self, count: i64) -> Result<Vec<Shelf>> {
+        Ok(self
+            .container(&format!("/hubs/promoted?count={count}"), None)
+            .await?
+            .shelves())
     }
 
-    pub async fn search(&self, query: &str) -> Result<Container> {
+    /// What matched, a shelf per kind of thing that did.
+    pub async fn search(&self, query: &str) -> Result<Vec<Shelf>> {
         let path = format!(
             "/hubs/search?query={}&limit=30",
             url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
         );
-        self.container(&path, None).await
+        Ok(self.container(&path, None).await?.shelves())
     }
 
     /// Artwork, scaled by the server so we transfer a poster rather than a still frame.
@@ -1737,9 +1760,9 @@ mod tests {
             .mount(&plex)
             .await;
 
-        let container = against(&plex).promoted(12).await.expect("the shelves");
-        assert_eq!(container.hubs.len(), 1);
-        assert!(container.hubs[0].is_called("home.ondeck"));
+        let shelves = against(&plex).promoted(12).await.expect("the shelves");
+        assert_eq!(shelves.len(), 1);
+        assert!(shelves[0].is_called("home.ondeck"));
     }
 
     #[tokio::test]

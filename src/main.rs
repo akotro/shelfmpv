@@ -5,10 +5,11 @@ use plexmpv::cast;
 use plexmpv::config::Config;
 use plexmpv::connect;
 use plexmpv::logging;
-use plexmpv::media::{Item, Track};
-use plexmpv::plex::{auth, Container, Http, Page, Server};
+use plexmpv::media::{Item, PageItems, Section, Track};
+use plexmpv::plex::{self, auth, Http, Page};
 use plexmpv::quality;
 use plexmpv::serve;
+use plexmpv::server::Server;
 use plexmpv::settings;
 use plexmpv::ui;
 
@@ -249,7 +250,7 @@ async fn main() -> Result<()> {
         Some(Command::UseServer { server }) => use_server(&server).await,
         Some(Command::Sections) => {
             let server = connect().await?;
-            print_container(&server.sections().await?);
+            print_sections(&server.sections().await?);
             Ok(())
         }
         Some(Command::Browse {
@@ -259,14 +260,14 @@ async fn main() -> Result<()> {
         }) => {
             let server = connect().await?;
             let page = Page { start, size };
-            let container = server.section_items(&section, page).await?;
+            let page = server.section_items(&section, page).await?;
             println!(
                 "{}..{} of {}",
                 start,
-                start + container.items.len() as i64,
-                container.total()
+                start + page.items.len() as i64,
+                page.total()
             );
-            print_container(&container);
+            print_items(&page);
             Ok(())
         }
         Some(Command::Item { rating_key }) => {
@@ -279,33 +280,29 @@ async fn main() -> Result<()> {
         }
         Some(Command::Children { rating_key }) => {
             let server = connect().await?;
-            print_container(&server.children(&rating_key).await?);
+            print_items(&server.children(&rating_key).await?);
             Ok(())
         }
         Some(Command::Continue) => {
             let server = connect().await?;
-            print_container(&server.continue_watching().await?);
+            print_items(&server.continue_watching().await?);
             Ok(())
         }
         Some(Command::Recent { size }) => {
             let server = connect().await?;
             let page = Page { start: 0, size };
-            print_container(&server.recently_added(page).await?);
+            print_items(&server.recently_added(page).await?);
             Ok(())
         }
         Some(Command::Search { query }) => {
             let server = connect().await?;
-            let container = server.search(&query).await?;
-            for hub in &container.hubs {
-                if hub.items.is_empty() && hub.directories.is_empty() {
+            for shelf in server.search(&query).await? {
+                if shelf.items.is_empty() {
                     continue;
                 }
-                println!("\n# {}", hub.title.as_deref().unwrap_or("results"));
-                for item in &hub.items {
+                println!("\n# {}", shelf.title.as_deref().unwrap_or("results"));
+                for item in &shelf.items {
                     print_metadata_line(item);
-                }
-                for dir in &hub.directories {
-                    println!("  {}", dir.title.as_deref().unwrap_or("?"));
                 }
             }
             Ok(())
@@ -342,7 +339,7 @@ async fn login() -> Result<()> {
     let mut cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;
 
-    if let Some(token) = cfg.token.clone() {
+    if let Some(token) = cfg.plex.token.clone() {
         if auth::validate(&http, &token).await? {
             println!("Already signed in.");
             return pick_server(&http, &mut cfg).await;
@@ -358,7 +355,7 @@ async fn login() -> Result<()> {
     println!("Waiting for approval...");
 
     let token = auth::poll_pin(&http, &pin).await?;
-    cfg.token = Some(token);
+    cfg.plex.token = Some(token);
     cfg.save()?;
 
     println!("Signed in. Token stored at {}", Config::path()?.display());
@@ -367,11 +364,11 @@ async fn login() -> Result<()> {
 
 /// Auto-select the server when there is exactly one, otherwise list the choices.
 async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
-    let resources = http.resources(cfg.token()?).await?;
+    let resources = http.resources(cfg.plex.token()?).await?;
     match resources.as_slice() {
         [] => println!("No servers found on this account."),
         [only] => {
-            cfg.select_server(&only.client_identifier);
+            cfg.choose_plex(&only.client_identifier);
             cfg.save()?;
             println!("Using server '{}'.", only.name);
         }
@@ -387,9 +384,7 @@ async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
 
 fn logout() -> Result<()> {
     let mut cfg = Config::load()?;
-    cfg.token = None;
-    cfg.server_id = None;
-    cfg.clear_connection();
+    cfg.sign_out_of_plex();
     cfg.save()?;
     println!("Signed out. Client identifier kept so progress stays attributed.");
     Ok(())
@@ -398,10 +393,10 @@ fn logout() -> Result<()> {
 async fn servers() -> Result<()> {
     let cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;
-    let resources = http.resources(cfg.token()?).await?;
+    let resources = http.resources(cfg.plex.token()?).await?;
 
     for resource in &resources {
-        let selected = cfg.server_id.as_deref() == Some(resource.client_identifier.as_str());
+        let selected = cfg.plex.server_id.as_deref() == Some(resource.client_identifier.as_str());
         println!(
             "{} {} ({}, {})",
             if selected { "*" } else { " " },
@@ -424,14 +419,14 @@ async fn servers() -> Result<()> {
 async fn use_server(needle: &str) -> Result<()> {
     let mut cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;
-    let resources = http.resources(cfg.token()?).await?;
+    let resources = http.resources(cfg.plex.token()?).await?;
 
     let found = resources
         .iter()
         .find(|r| r.name.eq_ignore_ascii_case(needle) || r.client_identifier == needle)
         .with_context(|| format!("no server matching '{needle}'"))?;
 
-    cfg.select_server(&found.client_identifier);
+    cfg.choose_plex(&found.client_identifier);
     cfg.save()?;
     println!("Using server '{}'.", found.name);
     Ok(())
@@ -513,7 +508,7 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
     // it in the same file are deliberately never printed.
     match configured
         .as_ref()
-        .and_then(|cfg| cfg.server_uri.as_deref())
+        .and_then(|cfg| cfg.plex.server_uri.as_deref())
     {
         Some(uri) => println!("server       {uri}"),
         None => println!("server       none chosen yet"),
@@ -559,13 +554,13 @@ fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::Setup>
     }
     // Without knowing which server the media came from, a controller cannot make sense
     // of our timeline, so there is nothing worth announcing.
-    let Some(server_id) = cfg.server_id.clone() else {
+    let Some(server_id) = cfg.plex.server_id.clone() else {
         return Ok(None);
     };
 
     Ok(Some(cast::Setup {
         player: cast::Player::new(cfg.client_id, settings.name, settings.port),
-        target: cast::Target::new(server_id, &server.base),
+        target: cast::Target::new(server_id, server.base()),
         bind: settings.bind,
         interface: settings.interface,
     }))
@@ -581,7 +576,7 @@ async fn connect() -> Result<Server> {
             Ok(server)
         }
         connect::Reached::Discovery { server, token } => {
-            cfg.cache_connection(&server.base, &token);
+            cfg.plex.cache_connection(server.base(), &token);
             cfg.save()?;
             Ok(server)
         }
@@ -593,7 +588,7 @@ async fn connect() -> Result<Server> {
 /// cache heals before anyone waits on it failing.
 fn refresh_in_background(http: Http, cfg: Config) {
     tokio::spawn(async move {
-        let refreshed = connect::discover(&http, &cfg)
+        let refreshed = plex::discover::discover(&http, &cfg.plex)
             .await
             .and_then(|(server, token)| connect::remember(&cfg, &server.base, &token));
 
@@ -616,16 +611,18 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
-fn print_container(container: &Container) {
-    for dir in &container.directories {
-        println!(
-            "  {:<8} {:<10} {}",
-            dir.key.as_deref().unwrap_or("-"),
-            dir.kind.as_deref().unwrap_or("-"),
-            dir.title.as_deref().unwrap_or("?")
-        );
+fn print_sections(sections: &[Section]) {
+    for section in sections {
+        let kind = match section.kind.as_str() {
+            "" => "-",
+            kind => kind,
+        };
+        println!("  {:<8} {:<10} {}", section.id, kind, section.title);
     }
-    for item in &container.items {
+}
+
+fn print_items(page: &PageItems) {
+    for item in &page.items {
         print_metadata_line(item);
     }
 }
@@ -664,7 +661,7 @@ fn print_item_detail(server: &Server, item: &Item) {
     if let Some(part) = item.best_part() {
         println!("  file:      {}", part.file.as_deref().unwrap_or("-"));
         match part.path.as_deref() {
-            Some(key) => println!("  play url:  {}", server.part_url(key)),
+            Some(key) => println!("  play url:  {}", server.file_url(key)),
             None => println!("  play url:  <no part key>"),
         }
         for stream in &part.streams {

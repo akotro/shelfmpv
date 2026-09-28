@@ -5,7 +5,7 @@ use tokio::task::JoinHandle;
 
 use crate::media::progress::{Playing, Report};
 use crate::media::Change;
-use crate::plex::Server;
+use crate::server::Server;
 
 /// A write to Plex, queued rather than awaited: the event loop is the only thing
 /// reading mpv's socket, and mpv stalls once that socket fills up.

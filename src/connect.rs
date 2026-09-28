@@ -1,10 +1,14 @@
 //! Reaching the configured server, preferring the address last known to work.
+//!
+//! How a server is found is each backend's own business - Plex asks plex.tv - so this is
+//! only the order of trying: the remembered address first, because it costs one request,
+//! and finding the server afresh only when that fails.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 
-use crate::config::Config;
-use crate::plex::client::Resource;
-use crate::plex::{Http, Server};
+use crate::config::{Chosen, Config};
+use crate::plex::{self, Http};
+use crate::server::Server;
 
 /// How the server was reached. A cached hit is what lets startup skip plex.tv entirely,
 /// and is also what makes a background refresh worth doing; a fresh discovery is what
@@ -24,58 +28,34 @@ impl Reached {
 }
 
 pub async fn reach(http: &Http, cfg: &Config) -> Result<Reached> {
-    if let Some((base, token)) = cfg.connection() {
-        if let Some(identity) = http.identify(base, token).await {
-            let server = Server::new(
-                http.clone(),
-                base.to_string(),
-                token.to_string(),
-                identity.machine_identifier,
-            );
-            return Ok(Reached::Cache(server));
-        }
-        tracing::debug!(uri = %base, "remembered address did not answer, asking plex.tv");
+    // Nothing chosen is a Plex account not yet signed in to, or signed in with no server
+    // picked; either way the Plex path is what says which command fixes it.
+    match &cfg.server {
+        None | Some(Chosen::Plex) => {}
+        Some(Chosen::Jellyfin(_)) => bail!("Jellyfin servers cannot be reached yet"),
     }
 
-    let (server, token) = discover(http, cfg).await?;
-    Ok(Reached::Discovery { server, token })
-}
-
-/// Ask plex.tv where the server is, ignoring anything already remembered.
-pub async fn discover(http: &Http, cfg: &Config) -> Result<(Server, String)> {
-    let resources = http.resources(cfg.token()?).await?;
-    let resource = pick(&resources, cfg.server_id.as_deref())?;
-    let server = http.connect(resource).await?;
-    let token = resource
-        .access_token
-        .clone()
-        .context("server resource has no accessToken")?;
-    Ok((server, token))
-}
-
-fn pick<'a>(resources: &'a [Resource], server_id: Option<&str>) -> Result<&'a Resource> {
-    match server_id {
-        Some(id) => resources
-            .iter()
-            .find(|resource| resource.client_identifier == id)
-            .with_context(|| format!("saved server {id} is no longer available")),
-        None => match resources {
-            [only] => Ok(only),
-            [] => bail!("no servers on this account"),
-            _ => bail!("multiple servers - pick one with `plexmpv use-server <name>`"),
-        },
+    if let Some(server) = plex::discover::remembered(http, &cfg.plex).await {
+        return Ok(Reached::Cache(server.into()));
     }
+    let (server, token) = plex::discover::discover(http, &cfg.plex).await?;
+    Ok(Reached::Discovery {
+        server: server.into(),
+        token,
+    })
 }
 
 /// Write a rediscovered address down, re-reading first: the run may have switched servers
 /// since the refresh started, and saving a stale snapshot would put the old one back.
 pub fn remember(started_with: &Config, base: &str, token: &str) -> Result<()> {
     let mut cfg = Config::load()?;
-    if cfg.server_id != started_with.server_id || cfg.connection() == Some((base, token)) {
+    if cfg.plex.server_id != started_with.plex.server_id
+        || cfg.plex.connection() == Some((base, token))
+    {
         return Ok(());
     }
 
-    cfg.cache_connection(base, token);
+    cfg.plex.cache_connection(base, token);
     cfg.save()?;
     tracing::debug!(uri = %base, "remembered a new address");
     Ok(())

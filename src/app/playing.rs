@@ -210,7 +210,7 @@ impl App {
         self.status = Some(format!("restarting at {}", quality.describe()));
         self.spawn(move |server| async move {
             Ok(Load::StartAt {
-                container: server.container(&key, None).await?,
+                page: server.at(&key).await?,
                 offset_ms,
             })
         });

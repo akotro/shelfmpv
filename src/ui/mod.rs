@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use crate::app::{self, App};
 use crate::cast;
 use crate::event::{spawn_input, spawn_ticks};
-use crate::plex::Server;
+use crate::server::Server;
 use poster::Posters;
 
 pub async fn run(
@@ -30,7 +30,12 @@ pub async fn run(
     spawn_input(tx.clone());
     spawn_ticks(tx.clone());
 
-    let http = server.http().clone();
+    // Being cast to is Plex's companion protocol, spoken with Plex's own client headers.
+    // A second kind of server stops compiling here, which is the reminder that it needs
+    // a cast target of its own.
+    let http = match &server {
+        Server::Plex(plex) => plex.http().clone(),
+    };
     let mut app = App::new(server, tx.clone());
     app.hidden_shelves = settings.hide_shelves;
     app.how = crate::playback::How {

@@ -455,11 +455,10 @@ async fn scrobbling_marks_watched_and_unwatched_on_different_endpoints() {
 async fn quitting_right_after_w_still_marks_the_item_watched() {
     use plexmpv::app::App;
     use plexmpv::event::{Load, Msg};
-    use plexmpv::plex::Container;
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-    fn container(json: &str) -> Container {
-        Container::parse(json).expect("fixture parses")
+    fn page(json: &str) -> plexmpv::media::PageItems {
+        plexmpv::plex::page(json).expect("fixture parses")
     }
 
     let stub = MockServer::start().await;
@@ -473,8 +472,8 @@ async fn quitting_right_after_w_still_marks_the_item_watched() {
         .await;
 
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
-    let mut app = App::new(test_server(stub.uri()), tx);
-    app.handle(Msg::Loaded(Box::new(Load::ContinueWatching(container(
+    let mut app = App::new(test_server(stub.uri()).into(), tx);
+    app.handle(Msg::Loaded(Box::new(Load::ContinueWatching(page(
         r#"{"MediaContainer":{"Metadata":[
                 {"type":"movie","title":"Stalker","ratingKey":"77","duration":100,"viewOffset":50}
             ]}}"#,

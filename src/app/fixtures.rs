@@ -7,19 +7,32 @@
 use wiremock::MockServer;
 
 use super::*;
+use crate::plex::{self, Container};
 
 pub(crate) fn container(json: &str) -> Container {
     Container::parse(json).expect("fixture should parse")
 }
 
+pub(crate) fn page(json: &str) -> PageItems {
+    container(json).page()
+}
+
+pub(crate) fn shelves(json: &str) -> Vec<crate::media::Shelf> {
+    container(json).shelves()
+}
+
+pub(crate) fn sections(json: &str) -> Vec<crate::media::Section> {
+    container(json).sections()
+}
+
 pub(crate) fn test_app() -> (App, mpsc::Receiver<Msg>) {
     let (tx, rx) = mpsc::channel(16);
-    let server = Server::new(
+    let server = Server::Plex(plex::Server::new(
         Http::new("test-client").expect("client builds"),
         "http://server:32400".into(),
         "token".into(),
         Some("test-machine".into()),
-    );
+    ));
     (App::new(server, tx), rx)
 }
 
@@ -40,14 +53,14 @@ pub(crate) fn fill_home(app: &mut App) {
 /// hand over all of them. Nothing is playing, which is home's ordinary state.
 pub(crate) fn home_loads() -> [Load; 3] {
     [
-        Load::ContinueWatching(container(
+        Load::ContinueWatching(page(
             r#"{"MediaContainer":{"Metadata":[
                 {"type":"movie","title":"Half Watched","year":2001,"ratingKey":"55",
                  "duration":1000,"viewOffset":500}
             ]}}"#,
         )),
-        Load::Promoted(container(r#"{"MediaContainer":{}}"#)),
-        Load::Libraries(container(
+        Load::Promoted(shelves(r#"{"MediaContainer":{}}"#)),
+        Load::Libraries(sections(
             r#"{"MediaContainer":{"Directory":[
                 {"key":"1","title":"Movies","type":"movie"},
                 {"key":"2","title":"TV Shows","type":"show"}
@@ -63,7 +76,7 @@ pub(crate) fn sessions_load() -> Load {
     Load::Screen {
         title: "Now Playing".into(),
         source: Source::Sessions,
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"size":1,"Metadata":[
                 {"type":"track","title":"Change","ratingKey":"9499",
                  "grandparentTitle":"Big Thief","duration":295454,"viewOffset":179434,
@@ -125,7 +138,7 @@ pub(crate) fn line(document: &str, kind: &str) -> String {
 /// A promoted list shaped like the real one: Continue Watching named but sent empty,
 /// and two shelves that carry both their items and the query they came from.
 pub(crate) fn promoted_load() -> Load {
-    Load::Promoted(container(
+    Load::Promoted(shelves(
         r#"{"MediaContainer":{"Hub":[
             {"title":"Continue Watching","hubIdentifier":"home.continue",
              "context":"hub.home.continue","size":0},
@@ -154,7 +167,7 @@ pub(crate) fn library_load() -> Load {
     Load::Library {
         title: "Movies".into(),
         section: "1".into(),
-        hubs: container(
+        shelves: shelves(
             r#"{"MediaContainer":{"Hub":[
                 {"title":"Recently Added","more":true,
                  "key":"/library/sections/1/all?sort=addedAt:desc","Metadata":[
@@ -164,7 +177,7 @@ pub(crate) fn library_load() -> Load {
                 {"title":"Nothing Here","Metadata":[]}
             ]}}"#,
         ),
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"size":1,"totalSize":3,"Metadata":[
                 {"type":"movie","title":"Andrei Rublev","year":1966,"ratingKey":"3"}
             ]}}"#,
@@ -176,7 +189,7 @@ pub(crate) fn children_load() -> Msg {
     Msg::Loaded(Box::new(Load::Screen {
         title: "The Bear".into(),
         source: Source::Children("10713".into()),
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"size":2,"totalSize":2,"Metadata":[
                 {"type":"season","title":"Season 1","ratingKey":"901"},
                 {"type":"season","title":"Season 2","ratingKey":"902"}
@@ -189,7 +202,7 @@ pub(crate) fn shelf_load() -> Msg {
     Msg::Loaded(Box::new(Load::Screen {
         title: "Recently Added".into(),
         source: Source::Listing(Listing::new("/library/sections/1/all?sort=addedAt:desc")),
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"size":2,"totalSize":40,"Metadata":[
                 {"type":"movie","title":"Solaris","year":1972,"ratingKey":"11"},
                 {"type":"movie","title":"Stalker","year":1979,"ratingKey":"12"}
@@ -222,12 +235,12 @@ pub(crate) fn server_list() -> Msg {
 
 pub(crate) fn switched_to(name: &str, id: &str, base: &str) -> Msg {
     Msg::Loaded(Box::new(Load::Switched {
-        server: Box::new(Server::new(
+        server: Box::new(Server::Plex(plex::Server::new(
             Http::new("test-client").expect("client builds"),
             base.into(),
             "token".into(),
             Some("test-machine".into()),
-        )),
+        ))),
         id: id.into(),
         name: name.into(),
     }))
@@ -239,7 +252,7 @@ pub(crate) fn partial_load() -> Msg {
     Msg::Loaded(Box::new(Load::Screen {
         title: "Recently Added".into(),
         source: Source::Listing(Listing::new("/library/sections/1/all?sort=addedAt:desc")),
-        container: container(
+        page: page(
             r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
                 {"type":"movie","title":"Tony","year":2026,"ratingKey":"21192",
                  "Media":[{"width":3836,"height":2072,"videoCodec":"hevc",
@@ -251,12 +264,12 @@ pub(crate) fn partial_load() -> Msg {
 
 pub(crate) fn app_against(mock: &MockServer) -> (App, mpsc::Receiver<Msg>) {
     let (tx, rx) = mpsc::channel(16);
-    let server = Server::new(
+    let server = Server::Plex(plex::Server::new(
         Http::new("test-client").expect("client builds"),
         mock.uri(),
         "token".into(),
         Some("test-machine".into()),
-    );
+    ));
     (App::new(server, tx), rx)
 }
 

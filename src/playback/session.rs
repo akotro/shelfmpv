@@ -13,8 +13,8 @@ use crate::mpv::{self, Ipc, Mpv, Open};
 use super::{
     spawn_writes, Action, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought, Write,
 };
-use crate::plex::Server;
 use crate::quality::Quality;
+use crate::server::Server;
 
 use super::entry::with_tracks;
 use super::report::to_ms;

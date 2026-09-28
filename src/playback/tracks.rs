@@ -1,7 +1,7 @@
 //! What Plex says a file contains, and which tracks to start it on.
 
 use crate::media::{Part, Stream, Track};
-use crate::plex::Server;
+use crate::server::Server;
 
 /// The tracks Plex has remembered for an item, in the form mpv wants them: `aid` and
 /// `sid` are 1-based positions among the tracks of that type in the file, which is not
@@ -115,7 +115,7 @@ fn subtitle(server: &Server, streams: &[Stream]) -> Subtitle {
     match selected {
         None => Subtitle::Off,
         Some(stream) => match stream.external.as_deref() {
-            Some(key) => Subtitle::External(server.part_url(key)),
+            Some(key) => Subtitle::External(server.file_url(key)),
             // Sidecars are not tracks in the file, so they must not be counted here.
             None => streams
                 .iter()

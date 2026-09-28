@@ -238,6 +238,58 @@ impl PageItems {
     }
 }
 
+/// One library on a server, as the home screen lists them.
+///
+/// Only what it takes to put a row on screen and open it again. A server says a great deal
+/// more about its libraries - which agent scans them, which language they are catalogued
+/// in - and none of it survives the trip, because nothing outside the backend could do
+/// anything with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Section {
+    pub id: String,
+    pub title: String,
+    /// What the library holds: `movie`, `show`, `artist`, `photo`.
+    pub kind: String,
+}
+
+/// A heading with a handful of things under it: one shelf of the home screen, or one
+/// group of search results.
+///
+/// A shelf is the server's opinion about what to show, so the client is deliberately
+/// incurious about what any given one means. It draws the title, draws the items, and
+/// hands `key` back untouched if the viewer wants the rest.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shelf {
+    pub title: Option<String>,
+    /// Where the shelf goes on in full.
+    pub key: Option<Listing>,
+    /// Whether the server has more than it put on the shelf.
+    pub more: bool,
+    pub items: Vec<Item>,
+    /// Every name this shelf answers to, for a viewer who has asked not to see it.
+    ///
+    /// A list rather than one name because a backend may know a shelf by more than one:
+    /// Plex gives each shelf both an identifier and a context, writes the context two ways,
+    /// and which of them a viewer would think to type is not for us to guess.
+    pub names: Vec<String>,
+}
+
+impl Shelf {
+    /// Whether this is the shelf somebody meant when they wrote `name`.
+    ///
+    /// Case-insensitive and trimmed, because these come from a config file written by
+    /// hand. An empty name matches nothing rather than everything - a blank line in a list
+    /// of shelves to hide should hide none of them.
+    pub fn is_called(&self, name: &str) -> bool {
+        let name = name.trim();
+        !name.is_empty()
+            && self
+                .names
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name))
+    }
+}
+
 /// One thing in a library: a film, an episode, a season, an album, a playlist, or - when
 /// it carries a `player` - somebody else's session.
 #[derive(Debug, Clone, Default, PartialEq)]

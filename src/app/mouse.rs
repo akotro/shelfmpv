@@ -340,7 +340,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Films".into(),
             source: Source::Children("1".into()),
-            container: container(
+            page: page(
                 r#"{"MediaContainer":{"Metadata":[{"type":"movie","title":"Heat","ratingKey":"9"}]}}"#,
             ),
         })));

@@ -1,13 +1,30 @@
 pub mod auth;
 pub mod client;
 mod de;
+pub mod discover;
 pub mod events;
 pub mod timeline;
 mod wire;
 
 pub use client::{Http, Page, Server, Wanted};
-/// Still handed out whole, because nothing has been built yet to replace them: menus are
-/// read straight off a `Directory` and home's shelves straight off a `Hub`. Phase 2 of
-/// the Jellyfin work replaces both with typed shapes, and this line is the list of what
-/// is left to do.
-pub use wire::{Container, Directory, Hub};
+
+/// One Plex answer, read by the same parser everything fetched goes through. For
+/// whoever starts from Plex's own JSON - the integration tests, chiefly - since the shape
+/// it arrives in is private to this module. One door per thing an answer can be read as.
+pub fn page(json: &str) -> serde_json::Result<crate::media::PageItems> {
+    wire::Container::parse(json).map(wire::Container::page)
+}
+
+pub fn shelves(json: &str) -> serde_json::Result<Vec<crate::media::Shelf>> {
+    wire::Container::parse(json).map(wire::Container::shelves)
+}
+
+pub fn sections(json: &str) -> serde_json::Result<Vec<crate::media::Section>> {
+    wire::Container::parse(json).map(wire::Container::sections)
+}
+
+/// A whole Plex answer, for tests outside this module that want to start from a response
+/// Plex really sends rather than from a model built by hand. Nothing but tests may hold
+/// one: the rest of the program only ever sees what it becomes.
+#[cfg(test)]
+pub(crate) use wire::Container;
