@@ -1271,3 +1271,103 @@ async fn played_artists_are_asked_for_in_the_words_their_route_knows() {
     assert_eq!(query(&request, "filters").as_deref(), Some("IsUnplayed"));
     assert_eq!(query(&request, "isPlayed"), None);
 }
+
+// Live updates.
+
+/// The socket is opened with the same header as every request, subscribes to the session
+/// list, keeps itself alive at the pace the server asks for, and turns the server's news
+/// into the two kinds the screens act on.
+#[tokio::test]
+// The upgrade callback's error type is tungstenite's, and large; it is never returned here.
+#[allow(clippy::result_large_err)]
+async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
+    use futures_util::{SinkExt, StreamExt};
+    use plexmpv::event::Msg;
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request as Upgrade, Response};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/jf", listener.local_addr().unwrap());
+    let server = Server::new(
+        http(),
+        base,
+        "server-id".into(),
+        "user-1".into(),
+        "TOKEN".into(),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let listening = tokio::spawn(plexmpv::server::Server::from(server).listen(tx));
+
+    let (stream, _) = listener.accept().await.unwrap();
+    let (asked_path, asked_auth) = (
+        std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+        std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+    );
+    let (path_seen, auth_seen) = (asked_path.clone(), asked_auth.clone());
+    let mut socket = tokio_tungstenite::accept_hdr_async(
+        stream,
+        move |request: &Upgrade, response: Response| {
+            *path_seen.lock().unwrap() = request.uri().path().to_string();
+            *auth_seen.lock().unwrap() = request
+                .headers()
+                .get("Authorization")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            Ok(response)
+        },
+    )
+    .await
+    .expect("upgraded");
+    assert_eq!(*asked_path.lock().unwrap(), "/jf/socket");
+    let auth = asked_auth.lock().unwrap().clone();
+    assert!(
+        auth.starts_with("MediaBrowser ") && auth.contains("Token=\"TOKEN\""),
+        "{auth}"
+    );
+
+    let first = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("said something")
+        .expect("still open")
+        .expect("readable");
+    let first: serde_json::Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(first["MessageType"], "SessionsStart");
+    assert_eq!(first["Data"], "0,1500");
+
+    let say = |kind: &str| Message::text(json!({ "MessageType": kind, "Data": {} }).to_string());
+    socket
+        .send(Message::text(
+            json!({ "MessageType": "ForceKeepAlive", "Data": 2 }).to_string(),
+        ))
+        .await
+        .unwrap();
+    let kept = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("kept alive at the pace asked for")
+        .unwrap()
+        .unwrap();
+    assert!(
+        kept.to_text().unwrap().contains("\"KeepAlive\""),
+        "{kept:?}"
+    );
+
+    socket.send(say("UserDataChanged")).await.unwrap();
+    socket.send(say("Sessions")).await.unwrap();
+    let mut news = Vec::new();
+    for _ in 0..2 {
+        let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("passed on")
+            .expect("open");
+        news.push(match msg {
+            Msg::Refresh => "refresh",
+            Msg::Sessions => "sessions",
+            _ => "something else",
+        });
+    }
+    assert_eq!(news, ["refresh", "sessions"]);
+
+    listening.abort();
+}

@@ -302,10 +302,7 @@ impl Server {
     pub async fn listen(self, tx: mpsc::Sender<Msg>) {
         match self {
             Self::Plex(plex) => plex::events::listen(plex, tx).await,
-            // Jellyfin's news arrives over a websocket, which is not listened to yet. Until
-            // it is, the screen changes when the viewer does something, as it would on a
-            // Plex server that sent no news.
-            Self::Jellyfin(_) => drop(tx),
+            Self::Jellyfin(jellyfin) => jellyfin::events::listen(jellyfin, tx).await,
         }
     }
 

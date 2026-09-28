@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod client;
+pub mod events;
 pub mod lan;
 mod menus;
 mod play;
