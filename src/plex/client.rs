@@ -319,6 +319,7 @@ fn queued(container: Container) -> Queued {
             version: container.play_queue_version.unwrap_or(1),
         }),
         items: container.page().items,
+        chosen: None,
     }
 }
 
@@ -589,6 +590,7 @@ impl Server {
                 id: playlist,
                 queue,
             } => self.create_playlist_queue(*queue, playlist, id).await,
+            Follow::Given { .. } => bail!("Plex hands over a queue of its own, not a list"),
         }?;
 
         let entire =

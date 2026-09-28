@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::Server;
+use crate::cast::{self, Remote};
 use crate::event::Msg;
 use crate::media::events::{Debounce, News};
 
@@ -72,6 +73,15 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
         .send(message("SessionsStart", json!(SESSIONS)))
         .await?;
 
+    // After the socket and not before: the session a controller sees is the one the
+    // socket belongs to, and capabilities told to a session that has since lost its
+    // socket are forgotten with it. So this is said again on every reconnect.
+    if server.casting {
+        if let Err(e) = server.offer().await {
+            tracing::warn!("controllers will not find this player: {e:#}");
+        }
+    }
+
     let mut every = KEEPALIVE;
     let mut keepalive = Instant::now() + every;
     let mut heard = Instant::now();
@@ -101,6 +111,13 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
                 every = asked;
                 keepalive = keepalive.min(Instant::now() + every);
             }
+            Heard::Remote(remote) if server.casting => {
+                tracing::debug!(?remote, "a controller asks");
+                if tx.send(Msg::Cast(remote)).await.is_err() {
+                    return Ok(());
+                }
+            }
+            Heard::Remote(_) => {}
             Heard::News(news) => {
                 let Some(news) = debounce.admit(news, Instant::now()) else {
                     continue;
@@ -114,6 +131,19 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
             Heard::Leaving => bail!("the server is restarting"),
             Heard::Nothing => {}
         }
+    }
+}
+
+impl Server {
+    /// Say this player can be controlled, and what it can be told to do.
+    async fn offer(&self) -> Result<()> {
+        self.request(reqwest::Method::POST, "/Sessions/Capabilities/Full")
+            .json(&cast::jellyfin::capabilities())
+            .send()
+            .await
+            .context("POST /Sessions/Capabilities/Full")?
+            .error_for_status()?;
+        Ok(())
     }
 }
 
@@ -146,6 +176,8 @@ enum Heard {
     /// Keep the socket alive this often.
     KeepAlive(Duration),
     News(News),
+    /// A controller's command, passed on by the server.
+    Remote(Remote),
     /// The server is going away, and the socket with it.
     Leaving,
     Nothing,
@@ -180,7 +212,9 @@ fn read(text: &str) -> Heard {
         "LibraryChanged" => Heard::News(News::Settled),
         "Sessions" => Heard::News(News::Playing),
         "ServerRestarting" | "ServerShuttingDown" => Heard::Leaving,
-        _ => Heard::Nothing,
+        kind => {
+            cast::jellyfin::remote(kind, &message["Data"]).map_or(Heard::Nothing, Heard::Remote)
+        }
     }
 }
 
@@ -217,9 +251,13 @@ mod tests {
         assert_eq!(kind("Sessions"), Heard::News(News::Playing));
         assert_eq!(kind("ServerRestarting"), Heard::Leaving);
         assert_eq!(kind("ServerShuttingDown"), Heard::Leaving);
-        // Its answer to our keepalive, and commands for Phase 7's remote control.
+        // Its answer to our keepalive, and a command that makes no sense.
         assert_eq!(kind("KeepAlive"), Heard::Nothing);
         assert_eq!(kind("Play"), Heard::Nothing);
+        assert_eq!(
+            read(r#"{"MessageType":"Playstate","Data":{"Command":"Stop"}}"#),
+            Heard::Remote(Remote::Stop)
+        );
         assert_eq!(read("not json"), Heard::Nothing);
     }
 }

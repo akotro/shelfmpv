@@ -106,6 +106,16 @@ impl Server {
         }
     }
 
+    /// Something a controller asked to have played, as it named it: a key on Plex, an id
+    /// on Jellyfin. Described in full either way, since a controller's choice of version
+    /// and tracks is made against the files and needs them known before playing starts.
+    pub async fn named(&self, key: &str) -> Result<PageItems> {
+        match self {
+            Self::Plex(plex) => plex.at(key).await,
+            Self::Jellyfin(jellyfin) => jellyfin.metadata(key).await,
+        }
+    }
+
     pub async fn metadata(&self, id: &str) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.metadata(id).await,
@@ -295,6 +305,16 @@ impl Server {
         match self {
             Self::Plex(_) => Duration::from_secs(10),
             Self::Jellyfin(_) => Duration::from_secs(5),
+        }
+    }
+
+    /// Whether the server itself passes controllers' commands on to this player, which
+    /// Jellyfin's does once we are offered to them. A Plex controller never goes through
+    /// the server: it talks to a cast target of our own.
+    pub fn relays_casting(&self) -> bool {
+        match self {
+            Self::Plex(_) => false,
+            Self::Jellyfin(jellyfin) => jellyfin.casting,
         }
     }
 

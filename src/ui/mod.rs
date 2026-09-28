@@ -30,9 +30,9 @@ pub async fn run(
     spawn_input(tx.clone());
     spawn_ticks(tx.clone());
 
-    // Being cast to is Plex's companion protocol, spoken with Plex's own client headers.
-    // Jellyfin's casting is another protocol entirely, and not spoken yet, so a Jellyfin
-    // server browses with nothing to cast to.
+    // Plex's companion protocol is spoken with Plex's own client headers. A Jellyfin
+    // controller's commands come over the event socket the app opens below, so there is
+    // nothing to start for one here.
     let http = match &server {
         Server::Plex(plex) => Some(plex.http().clone()),
         Server::Jellyfin(_) => None,

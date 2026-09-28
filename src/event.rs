@@ -264,6 +264,11 @@ pub enum Load {
         page: PageItems,
         offset_ms: i64,
     },
+    /// What a remote controller asked for, found.
+    Chosen {
+        page: PageItems,
+        chosen: Box<crate::cast::Chosen>,
+    },
     /// The account's servers, for the switcher.
     Servers {
         resources: Vec<Resource>,

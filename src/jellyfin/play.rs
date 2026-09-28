@@ -224,10 +224,19 @@ impl Server {
     ///
     /// Jellyfin keeps no queue, so this is ours: the order is asked for as bare ids, which
     /// costs the server nothing, and only a window around the chosen item is then asked for
-    /// in full. A playlist is taken in its own order, never sorted.
+    /// in full. A playlist is taken in its own order, never sorted, and so is a list a
+    /// controller sent.
     pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
         let order = self.order(follow).await?;
-        let Some(at) = order.iter().position(|each| each == id) else {
+        // A controller's list says where in it the item is, which matters once the list
+        // holds the item twice.
+        let given = match follow {
+            Follow::Given { at, .. } => {
+                Some(*at).filter(|&at| order.get(at).is_some_and(|each| each == id))
+            }
+            _ => None,
+        };
+        let Some(at) = given.or_else(|| order.iter().position(|each| each == id)) else {
             bail!("{id} is not in what it was meant to be queued with");
         };
         let start = at.saturating_sub(QUEUE_BEFORE);
@@ -251,17 +260,24 @@ impl Server {
         }
 
         // `ids=` answers in an order of its own, so the order is put back from the list;
-        // a playlist can hold the same thing twice, so each place gets a copy.
+        // a playlist can hold the same thing twice, so each place gets a copy. A slot is
+        // named by its place in the window, which is what a gap left by something the
+        // server no longer has must not shift.
+        let slot = |n: usize| format!("playlistItem{n}");
         let items = window
             .iter()
-            .filter_map(|id| found.get(id).cloned())
             .enumerate()
-            .map(|(n, mut item)| {
-                item.queue_id = Some(format!("playlistItem{n}"));
-                item
+            .filter_map(|(n, id)| {
+                let mut item = found.get(id).cloned()?;
+                item.queue_id = Some(slot(n));
+                Some(item)
             })
             .collect();
-        Ok(Queued { items, named: None })
+        Ok(Queued {
+            items,
+            named: None,
+            chosen: Some(slot(at - start)),
+        })
     }
 
     /// The ids of what is queued, in order, and nothing else about them.
@@ -283,6 +299,8 @@ impl Server {
                 ("sortBy", "ParentIndexNumber,IndexNumber,SortName"),
             ]),
             Follow::Playlist { id, .. } => self.get(&format!("/Playlists/{id}/Items")),
+            // Already the order, and nothing to ask.
+            Follow::Given { ids, .. } => return Ok(ids.clone()),
         };
         let request = request.query(&[
             ("userId", self.user_id.as_str()),
@@ -459,6 +477,19 @@ struct Progress<'a> {
     is_paused: bool,
     can_seek: bool,
     play_method: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playlist_item_id: Option<&'a str>,
+    /// What a controller draws as up next, and where this play sits in it. Sent with
+    /// every report because the server keeps only the last one it was told.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    now_playing_queue: Vec<InQueue<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct InQueue<'a> {
+    id: &'a str,
+    playlist_item_id: &'a str,
 }
 
 impl<'a> Progress<'a> {
@@ -477,6 +508,15 @@ impl<'a> Progress<'a> {
                 None | Some(Method::Direct) => "DirectPlay",
                 Some(_) => "Transcode",
             },
+            playlist_item_id: item.slot.as_deref(),
+            now_playing_queue: item
+                .queue
+                .iter()
+                .map(|placed| InQueue {
+                    id: &placed.id,
+                    playlist_item_id: &placed.slot,
+                })
+                .collect(),
         }
     }
 }

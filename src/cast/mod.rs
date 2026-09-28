@@ -12,6 +12,7 @@
 //!
 //! [`Msg::Cast`]: crate::event::Msg::Cast
 
+pub mod jellyfin;
 pub mod plex;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -19,7 +20,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::playback;
+use crate::media::{Item, Track};
+use crate::playback::{self, Pick};
 use crate::settings::{flag, parsed, text};
 
 /// What can be asked for about casting, at each of the places it can be asked: the
@@ -125,23 +127,185 @@ pub enum Nav {
     Home,
 }
 
+/// How far a remote's step forward or back moves. Neither server says, and the
+/// controllers that send one label it as a jump rather than a nudge.
+pub(crate) const STEP_MS: i64 = 30_000;
+
 /// What a remote controller has asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Remote {
-    /// Play the item at this Plex key, from this offset. The queue it came from is not
-    /// kept: the item's own siblings are a better playlist than a snapshot of one.
-    Play {
-        key: String,
-        offset_ms: i64,
-    },
+    Play(Chosen),
     Stop,
     Player(playback::Command),
     Navigate(Nav),
 }
 
+/// Something a controller asked to have played, and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chosen {
+    /// The item, as [`Server::named`](crate::server::Server::named) looks it up.
+    pub key: String,
+    /// Where to start. The controller's word wins over the server's resume point,
+    /// because it is what the person just picked, and a controller asking for the
+    /// beginning says so by saying nothing.
+    pub offset_ms: i64,
+    /// The list it was chosen out of, where the controller sent one, and where in it the
+    /// item sits. A list may hold the same item twice, so the position is what names it.
+    /// Without one the item is followed by its own surroundings, as it would be if picked
+    /// here.
+    pub queue: Option<(Vec<String>, usize)>,
+    /// Which version, by the server's id for it.
+    pub source: Option<String>,
+    /// Which tracks, by the server's ids for them.
+    pub audio: Option<String>,
+    pub subtitle: Option<Pick>,
+}
+
+impl Chosen {
+    /// The item, from the point given, however the server would play it otherwise.
+    pub fn new(key: impl Into<String>, offset_ms: i64) -> Self {
+        Self {
+            key: key.into(),
+            offset_ms,
+            queue: None,
+            source: None,
+            audio: None,
+            subtitle: None,
+        }
+    }
+
+    /// Make the item what the controller asked for: the one version, with the tracks
+    /// chosen marked as the selected ones, so everything downstream plays it the way it
+    /// would play the server's own choice. A version or track this item does not have
+    /// is ignored rather than leaving nothing selected.
+    pub fn apply(&self, item: &mut Item) {
+        if let Some(source) = self.source.as_deref() {
+            if item
+                .media
+                .iter()
+                .any(|media| media.id.as_deref() == Some(source))
+            {
+                item.media
+                    .retain(|media| media.id.as_deref() == Some(source));
+            }
+        }
+        let streams = item
+            .media
+            .iter_mut()
+            .flat_map(|media| media.parts.iter_mut())
+            .flat_map(|part| part.streams.iter_mut());
+        let streams: Vec<_> = streams.collect();
+        let has = |kind: Track, id: &str| {
+            streams
+                .iter()
+                .any(|stream| stream.kind == Some(kind) && stream.id.as_deref() == Some(id))
+        };
+        let audio = self.audio.as_deref().filter(|id| has(Track::Audio, id));
+        let subtitle = match &self.subtitle {
+            Some(Pick::Stream(id)) if !has(Track::Subtitle, id) => None,
+            other => other.as_ref(),
+        };
+        for stream in streams {
+            match (stream.kind, audio, subtitle) {
+                (Some(Track::Audio), Some(id), _) => {
+                    stream.selected = Some(stream.id.as_deref() == Some(id));
+                }
+                (Some(Track::Subtitle), _, Some(pick)) => {
+                    stream.selected = Some(match pick {
+                        Pick::Off => false,
+                        Pick::Stream(id) => stream.id.as_deref() == Some(id.as_str()),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::{Media, Part, Stream};
+
+    fn stream(kind: Track, id: &str, selected: bool) -> Stream {
+        Stream {
+            id: Some(id.into()),
+            kind: Some(kind),
+            selected: Some(selected),
+            ..Default::default()
+        }
+    }
+
+    fn version(id: &str) -> Media {
+        Media {
+            id: Some(id.into()),
+            parts: vec![Part {
+                streams: vec![
+                    stream(Track::Audio, "1", true),
+                    stream(Track::Audio, "2", false),
+                    stream(Track::Subtitle, "3", true),
+                    stream(Track::Subtitle, "4", false),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn selected(item: &Item) -> Vec<&str> {
+        item.media[0].parts[0]
+            .streams
+            .iter()
+            .filter(|stream| stream.selected == Some(true))
+            .filter_map(|stream| stream.id.as_deref())
+            .collect()
+    }
+
+    /// What a controller chose is made the item's own choice, so playing it is no
+    /// different from playing what the server would have picked.
+    #[test]
+    fn a_controllers_choice_becomes_what_the_item_has_selected() {
+        let mut item = Item {
+            media: vec![version("big"), version("small")],
+            ..Default::default()
+        };
+        Chosen {
+            source: Some("small".into()),
+            audio: Some("2".into()),
+            subtitle: Some(Pick::Stream("4".into())),
+            ..Chosen::new("x", 0)
+        }
+        .apply(&mut item);
+        assert_eq!(item.media.len(), 1);
+        assert_eq!(item.media[0].id.as_deref(), Some("small"));
+        assert_eq!(selected(&item), ["2", "4"]);
+
+        Chosen {
+            subtitle: Some(Pick::Off),
+            ..Chosen::new("x", 0)
+        }
+        .apply(&mut item);
+        assert_eq!(selected(&item), ["2"], "the sound is left as it was");
+    }
+
+    /// A choice the item cannot honour leaves it as the server had it, rather than with
+    /// no version or no sound at all.
+    #[test]
+    fn a_choice_the_item_does_not_have_changes_nothing() {
+        let mut item = Item {
+            media: vec![version("only")],
+            ..Default::default()
+        };
+        let before = item.clone();
+        Chosen {
+            source: Some("gone".into()),
+            audio: Some("9".into()),
+            subtitle: Some(Pick::Stream("9".into())),
+            ..Chosen::new("x", 0)
+        }
+        .apply(&mut item);
+        assert_eq!(item, before);
+    }
 
     fn options(port: u16) -> Options {
         Options {

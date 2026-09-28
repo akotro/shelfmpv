@@ -1,6 +1,9 @@
 //! What comes next: the play queue the server built, mirrored into mpv's own.
 
 use crate::event::Playback;
+use std::sync::Arc;
+
+use crate::media::progress::Placed;
 use crate::media::{Built, Follow, Item};
 use crate::mpv::Ipc;
 use crate::plex::timeline::Slot;
@@ -112,18 +115,21 @@ impl Playlist {
                 return;
             }
         };
-        let Some((mut before, mut after)) = arrange(server, &queue.items, &playing) else {
+        let chosen = queue.chosen.as_deref();
+        let Some((mut before, mut after)) = arrange(server, &queue.items, &playing, chosen) else {
             return;
         };
 
         // Claimed only once the queue is known to describe what is playing, so a queue
         // built around the wrong item is never reported as this one's.
         self.built = queue.named;
-        self.entries[0].queue_item_id = queue
-            .items
-            .iter()
-            .find(|item| item.id.as_deref() == Some(playing.as_str()))
-            .and_then(|item| item.queue_id.clone());
+        self.entries[0].queue_item_id = chosen.map(str::to_string).or_else(|| {
+            queue
+                .items
+                .iter()
+                .find(|item| item.id.as_deref() == Some(playing.as_str()))
+                .and_then(|item| item.queue_id.clone())
+        });
 
         for (index, entry) in before.iter_mut().enumerate() {
             if !self.send(server, ipc, entry, Some(index)).await {
@@ -139,6 +145,26 @@ impl Playlist {
         self.pos = before.len();
         let playing = std::mem::take(&mut self.entries);
         self.entries = before.into_iter().chain(playing).chain(after).collect();
+        self.place();
+    }
+
+    /// Tell every entry the queue it is in, as it now stands: only what reached mpv, so
+    /// a controller is never shown something that will not play.
+    fn place(&mut self) {
+        let queue: Arc<[Placed]> = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                Some(Placed {
+                    id: entry.item.id.clone(),
+                    slot: entry.queue_item_id.clone()?,
+                })
+            })
+            .collect();
+        for entry in &mut self.entries {
+            entry.item.slot = entry.queue_item_id.clone();
+            entry.item.queue = queue.clone();
+        }
     }
 
     /// `false` once the player has stopped listening, which means there is no point
@@ -181,13 +207,25 @@ impl Playlist {
 /// Split a season into the episodes before and after the one already playing.
 /// `None` when that episode is not in this season, in which case the single entry that
 /// is definitely playing beats a playlist built around the wrong show.
-fn arrange(server: &Server, siblings: &[Item], playing: &str) -> Option<(Vec<Entry>, Vec<Entry>)> {
+///
+/// Where the queue says which slot was chosen, that slot and no other is the one
+/// playing, and any other slot holding the same item stays in the queue where it was.
+fn arrange(
+    server: &Server,
+    siblings: &[Item],
+    playing: &str,
+    chosen: Option<&str>,
+) -> Option<(Vec<Entry>, Vec<Entry>)> {
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut found = false;
 
     for item in siblings {
-        if item.id.as_deref() == Some(playing) {
+        let this = match chosen {
+            Some(chosen) => !found && item.queue_id.as_deref() == Some(chosen),
+            None => item.id.as_deref() == Some(playing),
+        };
+        if this && item.id.as_deref() == Some(playing) {
             found = true;
             continue;
         }
@@ -223,7 +261,7 @@ mod tests {
     fn an_album_is_split_around_the_track_already_playing_just_as_a_season_is() {
         let album: Vec<_> = (1..=4).map(|i| track(&(200 + i).to_string(), i)).collect();
 
-        let (before, after) = arrange(&test_server(), &album, "202").expect("on this album");
+        let (before, after) = arrange(&test_server(), &album, "202", None).expect("on this album");
 
         assert_eq!(keys(&before), ["201"]);
         assert_eq!(keys(&after), ["203", "204"]);
@@ -241,10 +279,67 @@ mod tests {
             .map(|i| episode(&(100 + i).to_string(), i))
             .collect();
 
-        let (before, after) = arrange(&test_server(), &season, "103").expect("in this season");
+        let (before, after) =
+            arrange(&test_server(), &season, "103", None).expect("in this season");
 
         assert_eq!(keys(&before), ["101", "102"]);
         assert_eq!(keys(&after), ["104"]);
+    }
+
+    /// A list holding the chosen item twice starts at the copy that was chosen, and keeps
+    /// the other where it was.
+    #[test]
+    fn a_list_with_repeats_is_split_at_the_slot_chosen_not_the_first_copy() {
+        let slotted = |id: &str, n: usize| Item {
+            queue_id: Some(format!("playlistItem{n}")),
+            ..episode(id, n as i64)
+        };
+        let list = vec![slotted("c", 0), slotted("a", 1), slotted("c", 2)];
+
+        let (before, after) =
+            arrange(&test_server(), &list, "c", Some("playlistItem2")).expect("in the list");
+
+        assert_eq!(keys(&before), ["c", "a"]);
+        assert!(after.is_empty());
+        // A slot that is some other item is a queue about something else.
+        assert_eq!(
+            arrange(&test_server(), &list, "c", Some("playlistItem1")),
+            None
+        );
+    }
+
+    /// Every entry says the same queue, and its own slot in it.
+    #[test]
+    fn every_entry_is_told_the_queue_it_is_in() {
+        let slotted = |id: &str, slot: Option<&str>| Entry {
+            queue_item_id: slot.map(str::to_string),
+            ..entry(id)
+        };
+        let mut playlist = Playlist::new(
+            slotted("a", Some("playlistItem0")),
+            None,
+            crate::quality::Quality::Original,
+        );
+        playlist.push_for_test(slotted("b", Some("playlistItem1")));
+        // Never in the queue, so never shown as in it.
+        playlist.push_for_test(slotted("x", None));
+        playlist.place();
+
+        let queue: Vec<(&str, &str)> = playlist.entries[1]
+            .item
+            .queue
+            .iter()
+            .map(|placed| (placed.id.as_str(), placed.slot.as_str()))
+            .collect();
+        assert_eq!(queue, [("a", "playlistItem0"), ("b", "playlistItem1")]);
+        assert_eq!(
+            playlist.entries[1].item.slot.as_deref(),
+            Some("playlistItem1")
+        );
+        assert_eq!(
+            playlist.entries[0].item.queue,
+            playlist.entries[2].item.queue
+        );
     }
 
     #[test]
@@ -252,7 +347,7 @@ mod tests {
         let season = vec![episode("101", 1), episode("102", 2)];
 
         assert_eq!(
-            arrange(&test_server(), &season, "999"),
+            arrange(&test_server(), &season, "999", None),
             None,
             "better to play the one file we know about than to build the wrong playlist"
         );
@@ -264,7 +359,8 @@ mod tests {
         missing.media.clear();
         let season = vec![missing, episode("102", 2), episode("103", 3)];
 
-        let (before, after) = arrange(&test_server(), &season, "102").expect("in this season");
+        let (before, after) =
+            arrange(&test_server(), &season, "102", None).expect("in this season");
 
         assert!(before.is_empty(), "the unplayable episode is skipped");
         assert_eq!(keys(&after), ["103"]);

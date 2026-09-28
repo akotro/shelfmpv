@@ -147,6 +147,9 @@ pub struct Server {
     pub id: String,
     pub(super) user_id: String,
     pub(super) token: String,
+    /// Whether to offer this player to controllers. Off until the server is made
+    /// castable, so a player run with casting turned off is in nobody's cast menu.
+    pub(crate) casting: bool,
 }
 
 /// A library's id, carrying what the library holds.
@@ -241,8 +244,19 @@ fn quantised(pixels: u32) -> u32 {
 }
 
 impl Server {
+    /// Offer this player to controllers, under this name. The name is the device's own,
+    /// which is what Jellyfin shows a session as, so it is also what every other request
+    /// from here now calls itself.
+    #[must_use]
+    pub fn castable(mut self, name: &str) -> Self {
+        self.http.device = name.to_string();
+        self.casting = true;
+        self
+    }
+
     pub fn new(http: Http, base: String, id: String, user_id: String, token: String) -> Self {
         Self {
+            casting: false,
             http,
             base,
             id,

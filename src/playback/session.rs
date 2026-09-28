@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -37,6 +38,17 @@ pub enum Command {
     Next,
     Previous,
     Volume(i64),
+    /// Up or down by this many points.
+    VolumeBy(i64),
+    Mute(bool),
+    ToggleMute,
+    ToggleFullscreen,
+    Screenshot,
+    /// Put a message from the controller on the screen, for this long.
+    Say {
+        text: String,
+        ms: i64,
+    },
     /// Tracks by the server's own ids for them, which is all a controller knows them by.
     SetStreams {
         audio: Option<String>,
@@ -143,6 +155,12 @@ async fn obey(ipc: &mut Ipc, command: Command, paused: bool, current: &Entry) {
         Command::Next => ipc.playlist_next().await,
         Command::Previous => ipc.playlist_prev().await,
         Command::Volume(percent) => ipc.set_volume(*percent).await,
+        Command::VolumeBy(points) => ipc.send(json!(["add", "volume", points])).await,
+        Command::Mute(muted) => ipc.send(json!(["set_property", "mute", muted])).await,
+        Command::ToggleMute => ipc.send(json!(["cycle", "mute"])).await,
+        Command::ToggleFullscreen => ipc.send(json!(["cycle", "fullscreen"])).await,
+        Command::Screenshot => ipc.send(json!(["screenshot"])).await,
+        Command::Say { text, ms } => ipc.show_text(text, *ms).await,
         Command::SetStreams { audio, subtitle } => {
             // mpv numbers the tracks of each kind in the file from one, and knows nothing
             // of the server's ids. A conversion has only the tracks the server put in it,

@@ -17,12 +17,9 @@ use tokio::sync::mpsc;
 
 use super::xml::Element;
 use super::{Nav, Remote, Shared, POLL_WAIT};
+use crate::cast::{Chosen, STEP_MS};
 use crate::event::Msg;
 use crate::playback::{Command, Pick};
-
-/// How far `stepForward` and `stepBack` move. Plex does not say, and the controllers
-/// that send it label it as a jump rather than a nudge.
-const STEP_MS: i64 = 30_000;
 
 #[derive(Clone)]
 struct Ctx {
@@ -234,10 +231,12 @@ async fn play_media(
     };
     ask(
         &ctx,
-        Remote::Play {
+        // The play queue it was chosen from is not kept: the item's own siblings are a
+        // better playlist than a snapshot of one.
+        Remote::Play(Chosen::new(
             key,
-            offset_ms: number(&params, "offset").unwrap_or(0).max(0),
-        },
+            number(&params, "offset").unwrap_or(0).max(0),
+        )),
     )
     .await
 }
@@ -339,8 +338,8 @@ async fn unknown(method: axum::http::Method, uri: axum::http::Uri) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use crate::cast::plex::{Player, Snapshot, Target};
     use super::*;
+    use crate::cast::plex::{Player, Snapshot, Target};
     use crate::playback::Kind;
     use std::net::SocketAddr;
     use std::time::Duration;
@@ -475,10 +474,7 @@ mod tests {
 
         assert_eq!(
             harness.asked(),
-            Remote::Play {
-                key: "/library/metadata/20472".into(),
-                offset_ms: 61_000,
-            }
+            Remote::Play(Chosen::new("/library/metadata/20472", 61_000))
         );
     }
 
@@ -491,10 +487,7 @@ mod tests {
 
         assert_eq!(
             harness.asked(),
-            Remote::Play {
-                key: "/library/metadata/20472".into(),
-                offset_ms: 0,
-            }
+            Remote::Play(Chosen::new("/library/metadata/20472", 0))
         );
     }
 
@@ -505,7 +498,7 @@ mod tests {
         harness
             .get("/player/application/playMedia?key=%2Flibrary%2Fmetadata%2F1")
             .await;
-        assert!(matches!(harness.asked(), Remote::Play { .. }));
+        assert!(matches!(harness.asked(), Remote::Play(_)));
     }
 
     #[tokio::test]

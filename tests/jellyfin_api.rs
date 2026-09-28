@@ -4,7 +4,7 @@ use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use plexmpv::connect::{reach, Reached};
 use plexmpv::event::{Narrowing, Refine};
 use plexmpv::jellyfin::{auth, Http, Server};
-use plexmpv::media::progress::{Playing, Report, State};
+use plexmpv::media::progress::{Placed, Playing, Report, State};
 use plexmpv::media::{Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Queue, Wanted};
 use plexmpv::quality::Quality;
 use serde_json::json;
@@ -856,6 +856,46 @@ async fn reports_go_to_one_route_per_kind_of_news() {
     assert_eq!(paused["MediaSourceId"], "src");
     assert_eq!(paused["PlayMethod"], "DirectPlay");
     assert!(requests[1].url.query().is_none(), "a body, not a query");
+    // Nothing queued, nothing said about a queue.
+    assert!(paused.get("NowPlayingQueue").is_none(), "{paused}");
+}
+
+/// A controller shows what is up next from what every report says about the queue.
+#[tokio::test]
+async fn reports_carry_the_queue_and_the_slot_playing() {
+    let stub = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/Sessions/Playing/Progress"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&stub)
+        .await;
+    let mut item = Playing::new("b".into(), "/Items?ids=b".into());
+    item.slot = Some("playlistItem1".into());
+    item.queue = ["a", "b"]
+        .iter()
+        .enumerate()
+        .map(|(n, id)| Placed {
+            id: id.to_string(),
+            slot: format!("playlistItem{n}"),
+        })
+        .collect();
+    let report = Report {
+        state: State::Playing,
+        time_ms: 0,
+        duration_ms: 10_000,
+    };
+    server(&stub).report(&item, report).await.expect("reported");
+
+    let requests = stub.received_requests().await.unwrap();
+    let said = body(&requests[0]);
+    assert_eq!(said["PlaylistItemId"], "playlistItem1");
+    assert_eq!(
+        said["NowPlayingQueue"],
+        json!([
+            { "Id": "a", "PlaylistItemId": "playlistItem0" },
+            { "Id": "b", "PlaylistItemId": "playlistItem1" },
+        ])
+    );
 }
 
 /// Jellyfin keeps no queue: the order is asked for bare, and only a window around the
@@ -1370,4 +1410,191 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
     assert_eq!(news, ["refresh", "sessions"]);
 
     listening.abort();
+}
+
+// Being cast to.
+
+/// One plain HTTP request off a raw connection, answered with nothing: enough to stand in
+/// for the server on the same port as its socket.
+async fn one_request(listener: &tokio::net::TcpListener) -> (String, serde_json::Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+            .await
+            .expect("asked something")
+            .unwrap();
+    let mut read = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk).await.unwrap();
+        read.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&read).to_string();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            if body.len() >= length {
+                stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                let body = serde_json::from_str(body).unwrap_or_default();
+                return (head.to_string(), body);
+            }
+        }
+        assert!(n > 0, "the request ended early");
+    }
+}
+
+async fn socket_on(
+    listener: &tokio::net::TcpListener,
+) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    let (stream, _) = listener.accept().await.unwrap();
+    tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("upgraded")
+}
+
+fn said(kind: &str, data: serde_json::Value) -> tokio_tungstenite::tungstenite::Message {
+    tokio_tungstenite::tungstenite::Message::text(
+        json!({ "MessageType": kind, "Data": data }).to_string(),
+    )
+}
+
+/// Offered to controllers, the player says what it does once its socket is open, under
+/// the name it was given, and does what a controller asks through the server.
+#[tokio::test]
+async fn a_castable_player_offers_itself_and_takes_commands_off_its_socket() {
+    use futures_util::{SinkExt, StreamExt};
+    use plexmpv::cast::Remote;
+    use plexmpv::event::Msg;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/jf", listener.local_addr().unwrap());
+    let server =
+        Server::new(http(), base, "s".into(), "user-1".into(), "TOKEN".into()).castable("Den TV");
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let listening = tokio::spawn(plexmpv::server::Server::from(server).listen(tx));
+
+    let mut socket = socket_on(&listener).await;
+    let first = socket.next().await.unwrap().unwrap();
+    assert!(first.to_text().unwrap().contains("SessionsStart"));
+
+    let (head, body) = one_request(&listener).await;
+    assert!(
+        head.starts_with("POST /jf/Sessions/Capabilities/Full "),
+        "{head}"
+    );
+    assert!(head.contains("Device=\"Den+TV\""), "{head}");
+    assert_eq!(body["SupportsMediaControl"], true);
+    let commands = body["SupportedCommands"].as_array().unwrap();
+    assert!(
+        commands.contains(&json!("SetAudioStreamIndex")),
+        "{commands:?}"
+    );
+
+    socket
+        .send(said(
+            "Play",
+            json!({ "ItemIds": ["a", "b"], "StartIndex": 1, "PlayCommand": "PlayNow" }),
+        ))
+        .await
+        .unwrap();
+    socket
+        .send(said("Playstate", json!({ "Command": "Stop" })))
+        .await
+        .unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..2 {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+            .await
+            .expect("passed on")
+            .expect("open");
+        heard.push(match msg {
+            Msg::Cast(Remote::Play(chosen)) => format!("play {} of {:?}", chosen.key, chosen.queue),
+            Msg::Cast(Remote::Stop) => "stop".to_string(),
+            _ => "something else".to_string(),
+        });
+    }
+    assert_eq!(
+        heard,
+        [
+            r#"play b of Some((["a", "b"], 1))"#.to_string(),
+            "stop".into()
+        ]
+    );
+
+    listening.abort();
+}
+
+/// A player nobody offered is in nobody's cast menu, and a command that reaches it
+/// anyway is not obeyed.
+#[tokio::test]
+async fn a_player_not_offered_says_nothing_of_itself_and_obeys_no_one() {
+    use futures_util::{SinkExt, StreamExt};
+    use plexmpv::event::Msg;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = Server::new(http(), base, "s".into(), "user-1".into(), "TOKEN".into());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let listening = tokio::spawn(plexmpv::server::Server::from(server).listen(tx));
+
+    let mut socket = socket_on(&listener).await;
+    socket.next().await.unwrap().unwrap();
+    socket
+        .send(said("Playstate", json!({ "Command": "Stop" })))
+        .await
+        .unwrap();
+    socket
+        .send(said("UserDataChanged", json!({})))
+        .await
+        .unwrap();
+
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .expect("passed on")
+        .expect("open");
+    assert!(matches!(msg, Msg::Refresh), "the stop was not passed on");
+    let asked =
+        tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await;
+    assert!(asked.is_err(), "no capabilities were posted");
+
+    listening.abort();
+}
+
+/// A controller's list is the queue as it stands, and the slot it pointed at is the one
+/// named as chosen even where the same item is in the list twice.
+#[tokio::test]
+async fn a_controllers_list_is_the_queue_and_names_the_slot_chosen() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/Items",
+        json!({ "Items": [{ "Id": "a", "Type": "Episode" }, { "Id": "c", "Type": "Episode" }] }),
+    )
+    .await;
+
+    let follow = Follow::Given {
+        ids: vec!["c".into(), "a".into(), "c".into()],
+        at: 2,
+    };
+    let queued = server(&stub).queue(&follow, "c").await.expect("queued");
+
+    let ids: Vec<&str> = queued
+        .items
+        .iter()
+        .filter_map(|item| item.id.as_deref())
+        .collect();
+    assert_eq!(ids, ["c", "a", "c"]);
+    assert_eq!(queued.chosen.as_deref(), Some("playlistItem2"));
+    // The order was the controller's to give, so the only question is what the items are.
+    let requests = stub.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
 }

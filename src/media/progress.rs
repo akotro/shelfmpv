@@ -15,6 +15,8 @@ pub enum State {
     Stopped,
 }
 
+use std::sync::Arc;
+
 use super::Method;
 
 /// One progress ping.
@@ -37,6 +39,20 @@ pub struct Playing {
     /// How the server settled the file, for a server that wants reminding of it in every
     /// report. Empty until the file is settled.
     pub settled: Settled,
+    /// This play's slot in the queue it is part of, and the whole of that queue, for a
+    /// server that wants it repeated back so a controller can show what is up next.
+    /// Shared, since every entry in the queue holds the same one and it is sent with
+    /// every report.
+    pub slot: Option<String>,
+    pub queue: Arc<[Placed]>,
+}
+
+/// One slot of a queue: which item, and the slot's own name, since an item can be in a
+/// queue twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub id: String,
+    pub slot: String,
 }
 
 /// What Jellyfin wants repeated back about a file each time it is told how it is going:
@@ -56,6 +72,8 @@ impl Playing {
             key,
             session_id: uuid::Uuid::new_v4().to_string(),
             settled: Settled::default(),
+            slot: None,
+            queue: Arc::from([]),
         }
     }
 }

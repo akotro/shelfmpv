@@ -359,17 +359,14 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Serve) => {
-            let server = connect().await?;
-            if let Server::Jellyfin(_) = server {
-                bail!("being cast to from Jellyfin is not supported yet, so there is nothing for `serve` to do");
+            let (server, castable) = castable(connect().await?, cli.cast.into())?;
+            if castable.is_none() && !server.relays_casting() {
+                bail!("casting is turned off, so there is nothing for `serve` to do");
             }
-            let castable = castable(&server, cli.cast.into())?
-                .context("casting is turned off, so there is nothing for `serve` to do")?;
             serve::run(server, castable, settings).await
         }
         None => {
-            let server = connect().await?;
-            let castable = castable(&server, cli.cast.into())?;
+            let (server, castable) = castable(connect().await?, cli.cast.into())?;
             ui::run(
                 server,
                 castable,
@@ -786,7 +783,10 @@ fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Set
 
 /// How plexmpv presents itself as a cast target, with the command line beating the
 /// environment, and the environment beating the config file.
-fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::plex::Setup>> {
+///
+/// A Jellyfin server is handed back offering us to controllers itself; a Plex one needs
+/// a cast target of our own starting, which is what the setup is for.
+fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast::plex::Setup>)> {
     let cfg = Config::load()?;
     let settings = cfg
         .cast
@@ -795,22 +795,28 @@ fn castable(server: &Server, asked: cast::Options) -> Result<Option<cast::plex::
         .overridden_by(asked)
         .settle();
 
-    // Casting is Plex's companion protocol, which a Jellyfin server does not speak.
-    if !settings.enabled || !matches!(server, Server::Plex(_)) {
-        return Ok(None);
+    if !settings.enabled {
+        return Ok((server, None));
     }
+    let server = match server {
+        Server::Jellyfin(jellyfin) => {
+            return Ok((Server::Jellyfin(jellyfin.castable(&settings.name)), None))
+        }
+        plex => plex,
+    };
     // Without knowing which server the media came from, a controller cannot make sense
     // of our timeline, so there is nothing worth announcing.
     let Some(server_id) = cfg.plex.server_id.clone() else {
-        return Ok(None);
+        return Ok((server, None));
     };
 
-    Ok(Some(cast::plex::Setup {
+    let setup = Some(cast::plex::Setup {
         player: cast::plex::Player::new(cfg.client_id, settings.name, settings.port),
         target: cast::plex::Target::new(server_id, server.base()),
         bind: settings.bind,
         interface: settings.interface,
-    }))
+    });
+    Ok((server, setup))
 }
 
 async fn connect() -> Result<Server> {

@@ -555,6 +555,7 @@ impl App {
                 screen.paged = paged;
                 self.place(screen);
             }
+            Load::Chosen { page, chosen } => self.play_chosen(page, &chosen),
             Load::StartAt { page, offset_ms } => {
                 let Some(item) = page.items.first() else {
                     self.status = Some("that item is not on this server".into());

@@ -11,11 +11,11 @@ impl App {
     /// task that owns the mpv socket remains its only writer.
     pub(super) fn on_cast(&mut self, remote: cast::Remote) {
         match remote {
-            cast::Remote::Play { key, offset_ms } => {
+            cast::Remote::Play(chosen) => {
                 self.spawn(move |server| async move {
-                    Ok(Load::StartAt {
-                        page: server.at(&key).await?,
-                        offset_ms,
+                    Ok(Load::Chosen {
+                        page: server.named(&chosen.key).await?,
+                        chosen: Box::new(chosen),
                     })
                 });
             }
@@ -33,6 +33,14 @@ impl App {
                 }
             }
             cast::Remote::Navigate(nav) => self.navigate(nav),
+        }
+    }
+
+    /// Play what a controller chose, the way it chose it.
+    pub(super) fn play_chosen(&mut self, page: PageItems, chosen: &cast::Chosen) {
+        match chosen_request(&self.server, page, chosen) {
+            Ok(request) => self.launch(request),
+            Err(reason) => self.status = Some(reason),
         }
     }
 
@@ -55,6 +63,26 @@ impl App {
     }
 }
 
+fn chosen_request(
+    server: &Server,
+    page: PageItems,
+    chosen: &cast::Chosen,
+) -> Result<playback::Request, String> {
+    let mut item = page
+        .items
+        .into_iter()
+        .next()
+        .ok_or("that item is not on this server")?;
+    chosen.apply(&mut item);
+    let mut request = playback::Request::starting_at(server, &item, chosen.offset_ms)?;
+    // A list of one is how a controller asks for a single episode, and the episodes
+    // after it follow it just as they would if it were picked here.
+    if let Some((ids, at)) = chosen.queue.clone().filter(|(ids, _)| ids.len() > 1) {
+        request.follow = Some(crate::media::Follow::Given { ids, at });
+    }
+    Ok(request)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fixtures::*;
@@ -63,19 +91,19 @@ mod tests {
     #[tokio::test]
     async fn a_remote_asking_for_an_item_sends_us_to_look_it_up() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Cast(cast::Remote::Play {
-            key: "/library/metadata/901".into(),
-            offset_ms: 61_000,
-        }));
+        app.handle(Msg::Cast(cast::Remote::Play(cast::Chosen::new(
+            "/library/metadata/901",
+            61_000,
+        ))));
         assert_eq!(app.pending, 1);
     }
 
     #[tokio::test]
     async fn a_remote_asking_for_something_this_server_does_not_have_says_so() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(Load::StartAt {
+        app.handle(Msg::Loaded(Box::new(Load::Chosen {
             page: page(r#"{"MediaContainer":{}}"#),
-            offset_ms: 0,
+            chosen: Box::new(cast::Chosen::new("/library/metadata/1", 0)),
         })));
 
         assert!(app.player.is_none());
@@ -88,15 +116,56 @@ mod tests {
     #[tokio::test]
     async fn a_remote_asking_for_something_unplayable_reports_why() {
         let (mut app, _rx) = test_app();
-        app.handle(Msg::Loaded(Box::new(Load::StartAt {
+        app.handle(Msg::Loaded(Box::new(Load::Chosen {
             page: page(
                 r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"Andor","ratingKey":"1"}]}}"#,
             ),
-            offset_ms: 0,
+            chosen: Box::new(cast::Chosen::new("/library/metadata/1", 0)),
         })));
 
         assert!(app.player.is_none());
         assert!(app.status.is_some());
+    }
+
+    fn one_episode() -> PageItems {
+        page(
+            r#"{"MediaContainer":{"Metadata":[{"type":"episode","title":"Pilot","ratingKey":"7",
+                "viewOffset":5000,"Media":[{"Part":[{"key":"/library/parts/7/file.mkv"}]}]}]}}"#,
+        )
+    }
+
+    /// A controller's list is what follows, from the slot it chose, and its offset beats
+    /// where the server says the item was left.
+    #[tokio::test]
+    async fn a_controllers_list_is_what_follows_the_item_it_chose() {
+        let (app, _rx) = test_app();
+        let chosen = cast::Chosen {
+            queue: Some((vec!["7".into(), "8".into(), "7".into()], 2)),
+            ..cast::Chosen::new("7", 61_000)
+        };
+        let request = chosen_request(&app.server, one_episode(), &chosen).expect("playable");
+        assert_eq!(request.entry.start_ms, 61_000);
+        assert_eq!(
+            request.follow,
+            Some(crate::media::Follow::Given {
+                ids: vec!["7".into(), "8".into(), "7".into()],
+                at: 2,
+            })
+        );
+    }
+
+    /// One item is how a controller asks for a single episode, which is followed by the
+    /// rest of its show here as it would be if it were picked from the list.
+    #[tokio::test]
+    async fn a_controllers_list_of_one_is_followed_as_if_picked_here() {
+        let (app, _rx) = test_app();
+        let chosen = cast::Chosen {
+            queue: Some((vec!["7".into()], 0)),
+            ..cast::Chosen::new("7", 0)
+        };
+        let request = chosen_request(&app.server, one_episode(), &chosen).expect("playable");
+        let own = playback::Request::new(&app.server, &one_episode().items[0]).unwrap();
+        assert_eq!(request.follow, own.follow);
     }
 
     #[tokio::test]

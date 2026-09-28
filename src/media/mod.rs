@@ -244,6 +244,10 @@ pub enum Follow {
     /// The rest of the playlist it was picked out of, which is a different list. A track
     /// in a mix is followed by the mix, not by its album.
     Playlist { id: String, queue: Queue },
+    /// A list a controller sent, in its own order, with the chosen item at `at`. Only
+    /// Jellyfin's controllers send one; Plex's hand over a queue the server already
+    /// holds, and that is followed as the item's siblings instead.
+    Given { ids: Vec<String>, at: usize },
 }
 
 /// Names a play queue the server built for itself, as opposed to a position in it. Both
@@ -266,6 +270,9 @@ pub struct Queued {
     /// again. Absent on a backend where the queue is only ever the client's own idea, and
     /// then there is nothing for a remote control to be shown.
     pub named: Option<Built>,
+    /// Which slot is the chosen item's, where the queue can say. A list holding the same
+    /// thing twice has two slots with its id, and only one of them was chosen.
+    pub chosen: Option<String>,
 }
 
 /// A track the viewer picked in the player, in the form a server can be told it.
