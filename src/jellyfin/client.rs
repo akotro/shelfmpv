@@ -14,22 +14,21 @@ use crate::media::{Art, Listing, Page, PageItems, Section, Shelf};
 pub const CLIENT: &str = "plexmpv";
 
 /// What a listing asks for beyond what every item carries. Cheap things only: the
-/// counts a row shows, and the three fields a list query leaves out that a single-item
-/// route would have sent.
+/// counts a row shows, and when the item arrived, which a list query leaves out and a
+/// single-item route would have sent. Nothing is named that nothing reads: every field
+/// is work for the server on every row.
 ///
 /// `UserData` is deliberately not named. It is not a field at all but its own parameter,
 /// on by default, and naming it here would read as if it were doing something.
-const LISTING_FIELDS: &str =
-    "RecursiveItemCount,ChildCount,PrimaryImageAspectRatio,MediaSourceCount,DateCreated";
+const LISTING_FIELDS: &str = "RecursiveItemCount,ChildCount,DateCreated";
 /// A listing that also says what each file is. `MediaSources` forces the server to resolve
 /// every item's files, which on a long list turns one query into hundreds - so this is only
 /// ever asked for a bounded list, never as the shape of a listing.
-pub(super) const DESCRIBED_FIELDS: &str = "RecursiveItemCount,ChildCount,PrimaryImageAspectRatio,\
-     MediaSourceCount,DateCreated,MediaSources,MediaStreams";
+pub(super) const DESCRIBED_FIELDS: &str =
+    "RecursiveItemCount,ChildCount,DateCreated,MediaSources,MediaStreams";
 /// Everything the detail panel draws.
-const FULL_FIELDS: &str = "RecursiveItemCount,ChildCount,PrimaryImageAspectRatio,\
-     MediaSourceCount,DateCreated,MediaSources,MediaStreams,Overview,Path,Genres,Studios,\
-     ProviderIds";
+const FULL_FIELDS: &str =
+    "RecursiveItemCount,ChildCount,DateCreated,MediaSources,MediaStreams,Overview,Path,Genres,Studios";
 /// Which image tags to send. This whitelists the *tags*, so it has to name the whole of
 /// the fallback chain: a type left out looks exactly like an image that does not exist.
 const IMAGE_TYPES: &str = "Primary,Backdrop,Thumb";
