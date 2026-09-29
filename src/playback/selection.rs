@@ -1,9 +1,10 @@
 //! Which tracks mpv actually settled on, and what of that is worth telling Plex.
 
-use crate::media::Change;
+use crate::media::progress::Picked;
+use crate::media::{Change, Method, Pick};
 use crate::mpv;
 
-use super::{Entry, StreamIds, Subtitle};
+use super::{Entry, StreamIds, Subtitle, Tracks};
 
 /// Follows the tracks mpv actually has selected, so a change made in the player can be
 /// remembered against the file the way the Plex apps do.
@@ -12,6 +13,9 @@ pub struct Selection {
     ids: StreamIds,
     audio: Slot,
     subtitle: Slot,
+    /// What was asked for, standing in for what mpv says when what it plays is a
+    /// conversion: that has only the tracks the server put in it, numbered afresh.
+    converted: Option<Picked>,
 }
 
 /// One track kind. mpv reports the current value as soon as the property is observed
@@ -34,7 +38,8 @@ impl Slot {
 
     fn changed(&mut self, n: i64) -> bool {
         let settled = std::mem::replace(&mut self.settled, true);
-        settled && self.current.replace(n) != Some(n)
+        let before = self.current.replace(n);
+        settled && before != Some(n)
     }
 }
 
@@ -52,6 +57,33 @@ impl Selection {
                 // which number it will land on.
                 Subtitle::External(_) => None,
             })),
+            converted: entry
+                .playable
+                .as_ref()
+                .filter(|playable| playable.method != Method::Direct)
+                .map(|_| tracks.map(Tracks::asked).unwrap_or_default()),
+        }
+    }
+
+    /// The tracks playing, by the server's ids, as far as they can be named.
+    pub fn picked(&self) -> Picked {
+        if let Some(asked) = &self.converted {
+            return asked.clone();
+        }
+        let subtitle = |n: i64| match n {
+            0 => Some(Pick::Off),
+            n if n == self.ids.subtitle.len() as i64 + 1 => {
+                self.ids.sidecar.clone().map(Pick::Stream)
+            }
+            n => stream_id(&self.ids.subtitle, n).map(Pick::Stream),
+        };
+        Picked {
+            audio: self
+                .audio
+                .current
+                .filter(|&n| n != 0)
+                .and_then(|n| stream_id(&self.ids.audio, n)),
+            subtitle: self.subtitle.current.and_then(subtitle),
         }
     }
 
@@ -112,6 +144,73 @@ fn stream_id(ids: &[String], n: i64) -> Option<String> {
 mod tests {
     use super::*;
     use crate::playback::fixtures::*;
+
+    fn picked(audio: &str, subtitle: Pick) -> Picked {
+        Picked {
+            audio: Some(audio.into()),
+            subtitle: Some(subtitle),
+        }
+    }
+
+    #[test]
+    fn the_tracks_playing_are_named_by_the_servers_ids_as_they_change() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::Embedded(2))));
+        let mut selection = Selection::new(&entry);
+        assert_eq!(
+            selection.picked(),
+            picked("101", Pick::Stream("202".into())),
+            "what was asked for, before mpv has said anything"
+        );
+
+        settled(&mut selection);
+        selection.on_event(mpv::Event::Aid(mpv::Track::Number(2)));
+        selection.on_event(mpv::Event::Sid(mpv::Track::Off));
+
+        assert_eq!(selection.picked(), picked("102", Pick::Off));
+    }
+
+    #[test]
+    fn what_mpv_opens_on_is_what_is_playing_even_where_it_was_not_asked_for() {
+        let entry = playing(Some(tracks(Some(1), Subtitle::Off)));
+        let mut selection = Selection::new(&entry);
+
+        let written = selection.on_event(mpv::Event::Aid(mpv::Track::Number(2)));
+
+        assert_eq!(written, None, "a choice nobody made is not written back");
+        assert_eq!(selection.picked().audio.as_deref(), Some("102"));
+    }
+
+    #[test]
+    fn the_sidecar_is_the_subtitle_straight_after_the_files_own() {
+        let url = "http://server/subs.srt".to_string();
+        let entry = playing(Some(tracks(Some(1), Subtitle::External(url))));
+        let mut selection = Selection::new(&entry);
+
+        selection.on_event(mpv::Event::Sid(mpv::Track::Number(3)));
+        assert_eq!(
+            selection.picked().subtitle,
+            Some(Pick::Stream("900".into()))
+        );
+
+        selection.on_event(mpv::Event::Sid(mpv::Track::Number(4)));
+        assert_eq!(selection.picked().subtitle, None, "nothing mpv was handed");
+    }
+
+    #[test]
+    fn a_conversion_is_on_the_tracks_asked_for_whatever_mpv_numbers_them() {
+        let mut entry = playing(Some(tracks(Some(2), Subtitle::Embedded(1))));
+        entry.playable = Some(conversion("abc"));
+        let mut selection = Selection::new(&entry);
+
+        // The server put one sound track in the stream, which mpv calls the first.
+        selection.on_event(mpv::Event::Aid(mpv::Track::Number(1)));
+        selection.on_event(mpv::Event::Sid(mpv::Track::Off));
+
+        assert_eq!(
+            selection.picked(),
+            picked("102", Pick::Stream("201".into()))
+        );
+    }
 
     #[test]
     fn the_track_mpv_opens_on_is_not_written_back() {

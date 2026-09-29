@@ -286,6 +286,14 @@ pub struct Change {
     pub subtitle_stream_id: Option<String>,
 }
 
+/// A subtitle, by the server's id for it, or none at all: what a controller asks for and
+/// what a server is told is showing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    Off,
+    Stream(String),
+}
+
 /// Which slice of a long list to ask for. How it travels is the backend's business -
 /// Plex takes it in headers, Jellyfin in the query.
 #[derive(Debug, Clone, Copy)]

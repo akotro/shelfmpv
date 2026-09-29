@@ -15,7 +15,9 @@ use super::client::{join_all, Server, DESCRIBED_FIELDS};
 use super::profile;
 use super::wire::{self, ticks, MediaSource, PlaybackInfo, QueryResult};
 use crate::media::progress::{Playing, Report, State};
-use crate::media::{Follow, Item, Kind, Marker, Method, Playable, Queue, Queued, Session, Wanted};
+use crate::media::{
+    Follow, Item, Kind, Marker, Method, Pick, Playable, Queue, Queued, Session, Wanted,
+};
 
 /// How far either side of the chosen item a queue reaches. Enough for any season or album,
 /// and a bound on what a playlist of thousands costs to open.
@@ -479,6 +481,13 @@ struct Progress<'a> {
     play_method: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     playlist_item_id: Option<&'a str>,
+    /// The tracks on, which is also how the server learns what to start the viewer on
+    /// next time: it keeps the last of these it heard, where the viewer has it remember
+    /// their choices, and offers it back as the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_stream_index: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subtitle_stream_index: Option<i64>,
     /// What a controller draws as up next, and where this play sits in it. Sent with
     /// every report because the server keeps only the last one it was told.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -509,6 +518,12 @@ impl<'a> Progress<'a> {
                 Some(_) => "Transcode",
             },
             playlist_item_id: item.slot.as_deref(),
+            audio_stream_index: item.picked.audio.as_deref().and_then(index),
+            subtitle_stream_index: match &item.picked.subtitle {
+                Some(Pick::Off) => Some(-1),
+                Some(Pick::Stream(id)) => index(id),
+                None => None,
+            },
             now_playing_queue: item
                 .queue
                 .iter()
@@ -519,6 +534,11 @@ impl<'a> Progress<'a> {
                 .collect(),
         }
     }
+}
+
+/// A stream's index, which is its id here.
+fn index(id: &str) -> Option<i64> {
+    id.parse().ok()
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! What Plex says a file contains, and which tracks to start it on.
 
-use crate::media::{Part, Stream, Track};
+use crate::media::progress::Picked;
+use crate::media::{Part, Pick, Stream, Track};
 use crate::server::Server;
 
 /// The tracks Plex has remembered for an item, in the form mpv wants them: `aid` and
@@ -21,6 +22,9 @@ pub struct Tracks {
 pub struct StreamIds {
     pub audio: Vec<String>,
     pub subtitle: Vec<String>,
+    /// The server's id for the sidecar handed to mpv, if one was. mpv numbers it straight
+    /// after the subtitles in the file.
+    pub sidecar: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +48,12 @@ impl Tracks {
             ids: StreamIds {
                 audio: ids(&part.streams, Track::Audio),
                 subtitle: ids(&part.streams, Track::Subtitle),
+                sidecar: part
+                    .streams
+                    .iter()
+                    .find(|s| s.kind == Some(Track::Subtitle) && s.selected == Some(true))
+                    .filter(|s| s.external.is_some())
+                    .and_then(|s| s.id.clone()),
             },
         })
     }
@@ -75,6 +85,18 @@ impl Tracks {
                 .get(usize::try_from(n).ok()?.checked_sub(1)?)
                 .map(String::as_str),
             _ => None,
+        }
+    }
+
+    /// The tracks as they were asked for, by the server's ids.
+    pub fn asked(&self) -> Picked {
+        Picked {
+            audio: self.audio_id().map(str::to_owned),
+            subtitle: match self.subtitle {
+                Subtitle::Off => Some(Pick::Off),
+                Subtitle::Embedded(_) => self.burned().map(|id| Pick::Stream(id.into())),
+                Subtitle::External(_) => self.ids.sidecar.clone().map(Pick::Stream),
+            },
         }
     }
 
@@ -238,6 +260,24 @@ mod tests {
             "auto",
             "mpv selects a sidecar it was handed, and it is not a track in the file"
         );
+    }
+
+    #[test]
+    fn the_sidecar_handed_to_mpv_is_remembered_by_its_own_id() {
+        let part = part(vec![
+            identified(Track::Audio, Some("101"), None),
+            identified(Track::Subtitle, Some("201"), None),
+            identified(Track::Subtitle, Some("76"), Some("/library/streams/76")),
+            Stream {
+                selected: Some(true),
+                ..identified(Track::Subtitle, Some("77"), Some("/library/streams/77"))
+            },
+        ]);
+
+        let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
+
+        assert_eq!(tracks.ids.sidecar.as_deref(), Some("77"), "the one chosen");
+        assert_eq!(tracks.asked().subtitle, Some(Pick::Stream("77".into())));
     }
 
     #[test]

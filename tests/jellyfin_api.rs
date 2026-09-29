@@ -4,8 +4,10 @@ use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use plexmpv::connect::{reach, Reached};
 use plexmpv::event::{Narrowing, Refine};
 use plexmpv::jellyfin::{auth, Http, Server};
-use plexmpv::media::progress::{Placed, Playing, Report, State};
-use plexmpv::media::{Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Queue, Wanted};
+use plexmpv::media::progress::{Picked, Placed, Playing, Report, State};
+use plexmpv::media::{
+    Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Pick, Queue, Wanted,
+};
 use plexmpv::quality::Quality;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -895,6 +897,59 @@ async fn reports_carry_the_queue_and_the_slot_playing() {
             { "Id": "a", "PlaylistItemId": "playlistItem0" },
             { "Id": "b", "PlaylistItemId": "playlistItem1" },
         ])
+    );
+}
+
+/// The tracks on travel with every report, which is how the server learns what to start
+/// the viewer on next time. Off is -1, and a track not known is left unsaid.
+#[tokio::test]
+async fn reports_name_the_tracks_playing() {
+    let stub = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/Sessions/Playing/Progress"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&stub)
+        .await;
+    let server = server(&stub);
+    let report = Report {
+        state: State::Playing,
+        time_ms: 0,
+        duration_ms: 10_000,
+    };
+    let mut item = Playing::new("m1".into(), "/Items?ids=m1".into());
+    for picked in [
+        Picked {
+            audio: Some("2".into()),
+            subtitle: Some(Pick::Stream("0".into())),
+        },
+        Picked {
+            audio: Some("1".into()),
+            subtitle: Some(Pick::Off),
+        },
+        Picked::default(),
+    ] {
+        item.picked = picked;
+        server.report(&item, report).await.expect("reported");
+    }
+
+    let requests = stub.received_requests().await.unwrap();
+    let said: Vec<_> = requests
+        .iter()
+        .map(body)
+        .map(|said| {
+            (
+                said.get("AudioStreamIndex").cloned(),
+                said.get("SubtitleStreamIndex").cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some(json!(2)), Some(json!(0))),
+            (Some(json!(1)), Some(json!(-1))),
+            (None, None),
+        ]
     );
 }
 

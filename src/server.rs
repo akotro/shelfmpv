@@ -285,7 +285,7 @@ impl Server {
     pub async fn select_streams(&self, change: &Change) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.select_streams(change).await,
-            // Jellyfin remembers no track choice per viewer; the next play asks afresh.
+            // Jellyfin learns the choice from the progress reports, which name the tracks.
             Self::Jellyfin(_) => Ok(()),
         }
     }

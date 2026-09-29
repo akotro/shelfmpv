@@ -65,12 +65,7 @@ pub enum Command {
     },
 }
 
-/// A subtitle a controller has asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pick {
-    Off,
-    Stream(String),
-}
+pub use crate::media::Pick;
 
 /// A running playback. Held by the app so it can be shut down cleanly.
 pub struct Handle {
@@ -269,7 +264,8 @@ async fn session(
             _ = &mut stop => break,
             _ = clock.tick() => {
                 if let Some(report) = reporter.tick(Instant::now()) {
-                    let _ = writes.send(Write::Timeline(playlist.current().item.clone(), report));
+                    let item = reported(&playlist.current().item, &selection);
+                    let _ = writes.send(Write::Timeline(item, report));
                 }
                 continue;
             }
@@ -290,7 +286,10 @@ async fn session(
             // Each episode is its own item to Plex, so the outgoing one has to be
             // closed off before the next starts reporting.
             let report = reporter.stopped();
-            let _ = writes.send(Write::Timeline(previous.item.clone(), report));
+            let _ = writes.send(Write::Timeline(
+                reported(&previous.item, &selection),
+                report,
+            ));
             let _ = tx
                 .send(Msg::Playback(Playback::Advanced {
                     id: previous.item.id,
@@ -355,7 +354,8 @@ async fn session(
         }
 
         if let Some(report) = reporter.on_event(event, Instant::now()) {
-            let _ = writes.send(Write::Timeline(playlist.current().item.clone(), report));
+            let item = reported(&playlist.current().item, &selection);
+            let _ = writes.send(Write::Timeline(item, report));
         }
 
         // A position is a snapshot and mpv sends a new one every frame, so dropping
@@ -376,11 +376,20 @@ async fn session(
     // The whole point of the feature: tell Plex where the viewer got to. Queued like
     // the rest so it lands after them, then waited on so it actually goes out.
     let report = reporter.stopped();
-    let item = playlist.current().item.clone();
+    let item = reported(&playlist.current().item, &selection);
     let _ = writes.send(Write::Timeline(item.clone(), report));
     drop(writes);
     let _ = writer.await;
     Ok((report, item))
+}
+
+/// The play as a report should describe it: on the tracks mpv is on now, which the viewer
+/// may have changed since it started.
+fn reported(item: &Playing, selection: &Selection) -> Playing {
+    Playing {
+        picked: selection.picked(),
+        ..item.clone()
+    }
 }
 
 /// Tell the server to stop converting, for every entry that named a conversion.

@@ -22,12 +22,14 @@ pub(crate) fn stub_server(mock: &MockServer) -> Server {
 }
 
 pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
+    let sidecar = matches!(subtitle, Subtitle::External(_)).then(|| "900".into());
     Tracks {
         audio,
         subtitle,
         ids: StreamIds {
             audio: vec!["101".into(), "102".into()],
             subtitle: vec!["201".into(), "202".into()],
+            sidecar,
         },
     }
 }

@@ -17,7 +17,7 @@ pub enum State {
 
 use std::sync::Arc;
 
-use super::Method;
+use super::{Method, Pick};
 
 /// One progress ping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,17 @@ pub struct Playing {
     /// every report.
     pub slot: Option<String>,
     pub queue: Arc<[Placed]>,
+    /// The tracks this play is on, for a server that learns from the reports which ones
+    /// the viewer likes. Filled in as each report is made, since mpv can change them.
+    pub picked: Picked,
+}
+
+/// Tracks by the server's own ids. `None` where it is not known which, which tells the
+/// server nothing rather than that there is no such track.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Picked {
+    pub audio: Option<String>,
+    pub subtitle: Option<Pick>,
 }
 
 /// One slot of a queue: which item, and the slot's own name, since an item can be in a
@@ -74,6 +85,7 @@ impl Playing {
             settled: Settled::default(),
             slot: None,
             queue: Arc::from([]),
+            picked: Picked::default(),
         }
     }
 }

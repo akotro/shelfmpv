@@ -176,6 +176,12 @@ pub struct MediaSource {
     pub run_time_ticks: Option<i64>,
     #[serde(default, deserialize_with = "nullable")]
     pub media_streams: Vec<MediaStream>,
+    /// The tracks the server would start this viewer on, weighing their language and
+    /// subtitle settings and what they picked last time. Named by stream index. The audio
+    /// one is there whenever the server made a choice, so a subtitle missing beside it is
+    /// the server choosing none.
+    pub default_audio_stream_index: Option<i64>,
+    pub default_subtitle_stream_index: Option<i64>,
 
     // Only in a `PlaybackInfo` answer: what the server will do with the file for us.
     pub supports_direct_play: Option<bool>,
@@ -544,21 +550,39 @@ impl From<Item> for media::Item {
 
 impl From<MediaSource> for media::Media {
     fn from(wire: MediaSource) -> Self {
-        let streams: Vec<media::Stream> =
+        let mut streams: Vec<media::Stream> =
             wire.media_streams.iter().map(media::Stream::from).collect();
+        // The server's choice outranks the file's own flags, which know nothing of the
+        // viewer, where it has made one.
+        if let Some(audio) = wire.default_audio_stream_index {
+            let subtitle = wire.default_subtitle_stream_index;
+            for (stream, told) in streams.iter_mut().zip(&wire.media_streams) {
+                let chosen = match stream.kind {
+                    Some(media::Track::Audio) => Some(audio),
+                    Some(media::Track::Subtitle) => subtitle,
+                    _ => continue,
+                };
+                stream.selected = Some(told.index.is_some() && told.index == chosen);
+            }
+        }
         let video = wire
             .media_streams
             .iter()
             .find(|stream| stream.kind.as_deref() == Some("Video"));
         // The track that plays unless asked otherwise, which is the one worth describing.
         let audio = {
-            let mut audio = wire
+            let audio = wire
                 .media_streams
                 .iter()
                 .filter(|stream| stream.kind.as_deref() == Some("Audio"));
             let first = audio.clone().next();
+            let flagged = audio.clone().find(|stream| stream.is_default == Some(true));
             audio
-                .find(|stream| stream.is_default == Some(true))
+                .clone()
+                .find(|stream| {
+                    stream.index.is_some() && stream.index == wire.default_audio_stream_index
+                })
+                .or(flagged)
                 .or(first)
         };
         let duration_ms = wire.run_time_ticks.map(ms);
@@ -672,8 +696,7 @@ impl From<&MediaStream> for media::Stream {
             language: None,
             language_tag: wire.language.clone(),
             title: wire.display_title.clone(),
-            // Jellyfin remembers no per-viewer choice, so the file's own default is the
-            // nearest thing to "selected" there is.
+            // The file's own default, until the source says what the server would choose.
             selected: wire.is_default,
             external: match wire.is_external {
                 Some(true) => wire.delivery_url.clone(),
@@ -870,6 +893,62 @@ mod tests {
         let row: Item = serde_json::from_value(serde_json::json!({ "Id": "m2", "Type": "Movie" }))
             .expect("parses");
         assert!(media::Item::from(row).files_unknown);
+    }
+
+    /// Which tracks of a file are on, where the server has said.
+    fn chosen(source: serde_json::Value) -> (Vec<i64>, Option<String>) {
+        let wire: Item = serde_json::from_value(serde_json::json!({
+            "Id": "m1", "Type": "Movie", "MediaSources": [source]
+        }))
+        .expect("parses");
+        let item = media::Item::from(wire);
+        let media = item.best_media().expect("one version");
+        let on = media.parts[0]
+            .streams
+            .iter()
+            .filter(|stream| stream.kind != Some(media::Track::Video))
+            .filter(|stream| stream.selected == Some(true))
+            .filter_map(|stream| stream.id.as_deref()?.parse().ok())
+            .collect();
+        (on, media.audio_codec.clone())
+    }
+
+    const STREAMS: &str = r#"[
+        { "Type": "Video", "Index": 0, "Codec": "h264", "IsDefault": true },
+        { "Type": "Audio", "Index": 1, "Codec": "ac3", "IsDefault": true },
+        { "Type": "Audio", "Index": 2, "Codec": "aac" },
+        { "Type": "Subtitle", "Index": 3, "Codec": "subrip", "IsDefault": true },
+        { "Type": "Subtitle", "Index": 4, "Codec": "ass" }
+    ]"#;
+
+    /// The server weighs the viewer's languages, subtitle mode and last choice, none of
+    /// which the file's flags know about.
+    #[test]
+    fn the_servers_choice_of_tracks_outranks_the_files_own_flags() {
+        let streams: serde_json::Value = serde_json::from_str(STREAMS).unwrap();
+        let (on, audio) = chosen(serde_json::json!({
+            "Id": "src", "MediaStreams": streams,
+            "DefaultAudioStreamIndex": 2, "DefaultSubtitleStreamIndex": 4
+        }));
+        assert_eq!(on, [2, 4]);
+        assert_eq!(
+            audio.as_deref(),
+            Some("aac"),
+            "the sound described is the one played"
+        );
+
+        let (on, _) = chosen(serde_json::json!({
+            "Id": "src", "MediaStreams": streams, "DefaultAudioStreamIndex": 1
+        }));
+        assert_eq!(
+            on,
+            [1],
+            "a subtitle left out beside the sound is the server choosing none"
+        );
+
+        let (on, audio) = chosen(serde_json::json!({ "Id": "src", "MediaStreams": streams }));
+        assert_eq!(on, [1, 3], "with no choice made, the file's flags stand");
+        assert_eq!(audio.as_deref(), Some("ac3"));
     }
 
     /// One media source is both the version and its file, and its streams are named by
