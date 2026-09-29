@@ -15,7 +15,11 @@ use plexmpv::settings;
 use plexmpv::ui;
 
 #[derive(Parser)]
-#[command(name = "plexmpv", version, about = "Browse Plex and play in mpv")]
+#[command(
+    name = "plexmpv",
+    version,
+    about = "Browse Plex or Jellyfin and play in mpv"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

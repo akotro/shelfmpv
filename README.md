@@ -1,16 +1,18 @@
 # plexmpv
 
-A terminal UI for browsing Plex and playing it in mpv, with watch progress reported
-back to Plex.
+A terminal UI for browsing Plex or Jellyfin and playing it in mpv, with watch progress
+reported back to the server.
 
 ## Features
 
-- A home screen the server arranges, the same shelves its own apps show, then library
-  sections down through shows, seasons and episodes.
+- A home screen with the same shelves the server's own apps show, then library sections
+  down through shows, seasons and episodes. See [the home screen](#the-home-screen) for
+  who decides what those shelves are.
 - Direct play in mpv, resuming where you left off.
-- Progress reported to Plex while watching, and on pause, seek and exit.
-- Audio and subtitle tracks start on what Plex remembered, and track changes in mpv are
-  written back.
+- Progress reported to the server while watching, and on pause, seek and exit.
+- Audio and subtitle tracks start on what the server remembered, and track changes in mpv
+  are told to it. Plex remembers a choice against the file, for every app; Jellyfin
+  remembers it for you, if your Jellyfin playback settings ask it to.
 - Whole season loaded into mpv's playlist, so `<` and `>` and autoplay do not restart
   the player between episodes.
 - Gapless music: picking a track queues the rest of the album.
@@ -25,24 +27,28 @@ back to Plex.
   and for music what a listener would ask: `flac 24-bit 96 kHz stereo  85.4 MiB  3037 kbps`.
   An album is not a file, so it says what its tracks turn out to be, where they all agree.
   Listings describe an item only in part, so the rest is fetched in the background.
-- Intros and credits are skippable: mpv says so, and seeking forward steps over them.
+- Intros and credits are skippable: mpv says so, and seeking forward steps over them. See
+  [skipping](#skipping-intros-and-credits) for where the server learns where they are.
 - Screens keep up with the server on their own, so a scan finishing or someone else
   finishing an episode lands without a keypress.
-- Acts as a cast target for phones, other Plex apps and the web UI.
+- Acts as a cast target for phones, other apps and the web UI, Plex's or Jellyfin's.
 - Mouse support: the wheel scrolls, clicks select and open, the header trail clicks back.
   Reporting takes drag-select away; shift-drag or `--no-mouse` gets it back.
 - Headless mode with no terminal UI at all.
 - Picture quality is yours to pick: the file itself, or a ceiling the server converts down
   to. Changing it while something is playing picks up where you were.
 
-One server at a time.
+One server at a time, though a Plex account and any number of Jellyfin servers can all be
+signed in at once and switched between.
 
 ## Requirements
 
 `mpv` on your `PATH`. It is deliberately not pinned by the flake, so plexmpv uses the
 mpv you have configured.
 
-To be cast to, plexmpv needs inbound UDP `32412` and TCP `32500`:
+To be cast to from Plex, plexmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
+needs no ports: its controllers reach plexmpv through the server, over the connection
+plexmpv already holds.
 
 ```nix
 networking.firewall.allowedUDPPorts = [ 32412 ];
@@ -78,16 +84,34 @@ cargo test
 
 ## Getting started
 
+For Plex:
+
 ```
-plexmpv login       # sign in to plex.tv with a PIN
-plexmpv servers     # see what this account can reach
+plexmpv login plex          # sign in to plex.tv with a PIN
+plexmpv servers             # see what this account can reach
 plexmpv use-server <name>
-plexmpv             # open the TUI
+plexmpv                     # open the TUI
 ```
 
-The token, server choice and last known address are stored in `plexmpv/config.json` in
-your platform's config directory. If the address stops answering, plexmpv rediscovers
-it.
+For Jellyfin:
+
+```
+plexmpv login jellyfin https://jellyfin.example.org
+plexmpv
+```
+
+Leave the address out and plexmpv looks for servers on the local network. Signing in
+shows a QuickConnect code to enter in any Jellyfin app already signed in, or asks for a
+name and password where the server has QuickConnect turned off. `--user` signs in with a
+password straight away, and `--user` with `--api-key` uses a key made in the server's
+dashboard. Signing in to a Jellyfin server also puts it in use.
+
+`plexmpv servers` lists everything signed in to, `plexmpv use-server` switches between
+any of it, and `plexmpv login` on its own signs in again to whichever is in use.
+
+Tokens, the server in use and the last known address are stored in `plexmpv/config.json`
+in your platform's config directory. If a Plex server's address stops answering, plexmpv
+rediscovers it.
 
 ## Keys
 
@@ -105,7 +129,7 @@ it.
 | `i`               | jump to a letter                |
 | `w`               | toggle watched                  |
 | `r`               | refresh this screen             |
-| `tab`             | switch server                   |
+| `tab`             | switch Plex server              |
 | `Q`               | picture quality                 |
 | `L`               | logs                        |
 | `<` / `>`         | previous / next episode (in mpv)|
@@ -113,16 +137,19 @@ it.
 | `?`               | show keys                       |
 | `q`               | quit                            |
 
+`tab` lists the Plex account's servers only. To switch to or between Jellyfin servers, use
+`plexmpv use-server`.
+
 ## Command line
 
 The same client without the UI, for scripting.
 
 | Command      | Does                                         |
 | ------------ | -------------------------------------------- |
-| `login`      | sign in to plex.tv via the PIN flow           |
-| `logout`     | discard the stored token and server selection |
-| `servers`    | list servers reachable by this account        |
-| `use-server` | choose a server, by name or machine identifier|
+| `login`      | sign in to plex.tv or to a Jellyfin server    |
+| `logout`     | forget the sign-in for the server in use      |
+| `servers`    | list every server signed in to or reachable   |
+| `use-server` | choose a server, by name or identifier        |
 | `sections`   | list library sections                         |
 | `browse`     | list items in a section                       |
 | `item`       | show one item, including media parts          |
@@ -178,12 +205,14 @@ plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
 
 ### The home screen
 
-What home holds is the server's to decide: plexmpv asks it which shelves belong there and
-shows them in the order it gives, so home looks like it does in any other Plex client. The
-library list goes underneath.
+On Plex, what home holds is the server's to decide: plexmpv asks it which shelves belong
+there and shows them in the order it gives, so home looks like it does in any other Plex
+client. Jellyfin leaves home to its apps, so plexmpv lays it out the way they do: Continue
+Watching, Next Up, then what is new in each library, leaving out any library your Jellyfin
+settings keep out of Latest. The library list goes underneath either way.
 
-`hide_shelves` is the one say you keep over that. Name a shelf the way the server names it,
-which you can read off the server directly:
+`hide_shelves` is the one say you keep over that. On Plex, name a shelf the way the server
+names it, which you can read off the server directly:
 
 ```
 plexmpv raw /hubs/promoted | grep -E 'title|context'
@@ -202,11 +231,20 @@ spaces.
 | Recently Added in a library | `movie.recentlyadded`, `tv.recentlyadded`, `music.recent.added`, `video.recent` |
 | Recent Playlists | `home.playlists` |
 
+Jellyfin's shelves are plexmpv's own, so their names are too:
+
+| shelf | name it by |
+|---|---|
+| Continue Watching | `continue`, or `home.continue` as on Plex |
+| Next Up | `nextup` |
+| Latest in a library | `latest.` then the library's name, `latest.movies`, or its id |
+
 `PLEXMPV_HIDE_SHELVES` takes a comma separated list; `--hide-shelf` takes one at a time and
 may be repeated.
 
 On Deck is hidden to begin with: it holds the next unwatched episode of a show being
-watched, which is most of what Continue Watching already shows. Naming any shelf at all
+watched, which is most of what Continue Watching already shows. Jellyfin's Next Up is not
+hidden, since Jellyfin's Continue Watching holds only what was left part way through. Naming any shelf at all
 replaces that default rather than adding to it, so `[]` is how On Deck is asked back:
 
 ```json
@@ -273,6 +311,8 @@ The last column is the point: an override that is not taking looks exactly like 
 was never written, and this says which layer had the last word. It respects whatever you
 pass it, so `plexmpv config --cast-port 32599` shows that flag winning.
 
+### Skipping intros and credits
+
 Where the server has found an intro or credits, mpv shows `Seek forward to skip intro`
 while it plays; seeking forward during it jumps to the end instead of seeking. No key is
 taken over, so whatever you have bound to seek still does exactly what it did. Each marker
@@ -281,6 +321,11 @@ is stepped over once, so seeking back into one to watch it works.
 `skip_intro_always` skips intros with no keypress. There is deliberately no equivalent for
 credits: they run to the last millisecond of the file, so skipping them ends it, and mpv
 then does whatever it normally does at the end of a file.
+
+Plex finds intros and credits itself, in its scheduled maintenance, where its settings ask
+it to. Jellyfin finds none on its own: it knows where they are only from a plugin that
+marks them, such as Intro Skipper, and only from 10.10 on. A server that knows of none
+plays everything straight through.
 
 ## Logs
 
@@ -312,6 +357,11 @@ plexmpv --log plexmpv=debug --log-file - 2>/tmp/plexmpv.log
 
 plexmpv is castable unless told otherwise.
 
+On Jellyfin it offers itself through the server it is signed in to, and shows in the cast
+menu of Jellyfin apps signed in as you for as long as it runs. Only the first two settings
+below apply there, and no port has to be open. The rest of this section is Plex's: there
+plexmpv runs a cast target of its own, which controllers connect to directly.
+
 | Setting      | Command line        | Environment              | Default                       |
 | ------------ | ------------------- | ------------------------ | ----------------------------- |
 | on or off    | `--no-cast`         | `PLEXMPV_CAST`           | on                            |
@@ -321,8 +371,9 @@ plexmpv is castable unless told otherwise.
 | interface    | `--cast-interface`  | `PLEXMPV_CAST_INTERFACE` | whichever the routing table picks |
 
 `--cast-port 0` takes any free port and announces it. `--cast-interface` picks the
-address to be discovered on, for machines on more than one network. Controllers
-currently driving the player are named in the header.
+address to be discovered on, for machines on more than one network. Plex controllers
+currently driving the player are named in the header. Jellyfin passes commands on without
+saying whose they are, so there is no name to show.
 
 ### Ports
 
@@ -357,7 +408,7 @@ In the config file these live under `cast`:
 ## Headless
 
 `plexmpv serve` runs the player with no terminal UI. Everything is chosen from a phone,
-another Plex app or the web UI. Ctrl-C or SIGTERM stops it, reporting progress on the
+another Plex or Jellyfin app, or the web UI. Ctrl-C or SIGTERM stops it, reporting progress on the
 way out.
 
 ```
@@ -382,8 +433,8 @@ needs.
 
 It is a **user** service, bound to `graphical-session.target`: playing something opens an
 mpv window, so it has to belong to a session with a screen to draw on. It reads the same
-`~/.config/plexmpv/config.json` the terminal UI does, so sign in once with `plexmpv login`
-before starting it - until then the service fails and retries.
+`~/.config/plexmpv/config.json` the terminal UI does, so sign in once with
+`plexmpv login plex` or `plexmpv login jellyfin` before starting it - until then the service fails and retries.
 
 | Option | Default | What it does |
 | --- | --- | --- |
@@ -391,7 +442,7 @@ before starting it - until then the service fails and retries.
 | `package` | this flake's | the plexmpv to run |
 | `mpv` | `pkgs.mpv` | the player package - a user service has no login shell's `PATH` |
 | `mpvArgs` | `[ ]` | extra arguments to hand mpv |
-| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412 |
+| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses |
 | `logFilter` | `null` | for example `"plexmpv=debug"` |
 | `extraArgs` | `[ ]` | appended to the command line verbatim |
 | `cast.name` | hostname | the name shown in cast menus |
@@ -400,7 +451,7 @@ before starting it - until then the service fails and retries.
 | `cast.interface` | `null` | the interface to be discovered on |
 
 `openFirewall` is off by default, following the usual NixOS convention, but is worth
-turning on: the failure when the ports are shut reads like anything but a firewall (see
+turning on for Plex: the failure when the ports are shut reads like anything but a firewall (see
 [Ports](#ports)).
 
 ## Hacking
@@ -419,6 +470,9 @@ format is right rather than merely self-consistent.
 
 Both need a builder offering the `kvm` and `nixos-test` system features. Plex Media Server
 is unfree, and the flake allows that for its one check rather than everywhere.
+
+Jellyfin has no vm test yet. `tests/jellyfin_api.rs` checks what is sent to it and read
+back from it against a mock server, so its wire format is only as right as that mock.
 
 ## License
 
