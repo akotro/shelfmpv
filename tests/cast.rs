@@ -18,12 +18,12 @@ impl Castable {
         let setup = cast::plex::Setup {
             // Port zero so the test never fights whatever is already on the real one.
             player: cast::plex::Player::new("player-1", "workshop", 0),
-            target: cast::plex::Target::new("server-1", "https://pms.example.com:32400"),
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             interface: std::net::Ipv4Addr::UNSPECIFIED,
         };
         let http = Http::new("test-client").expect("client builds");
-        let (cast, address) = cast::plex::start(setup, http, tx)
+        let target = cast::plex::Target::new("server-1", "https://pms.example.com:32400");
+        let (cast, address) = cast::plex::start(setup, target, http, tx)
             .await
             .expect("cast starts");
 
@@ -134,11 +134,11 @@ async fn a_port_already_in_use_is_reported_rather_than_papered_over() {
     let (tx, _rx) = mpsc::channel(16);
     let setup = cast::plex::Setup {
         player: cast::plex::Player::new("player-1", "workshop", port),
-        target: cast::plex::Target::new("server-1", "https://pms.example.com:32400"),
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
         interface: std::net::Ipv4Addr::UNSPECIFIED,
     };
     let http = Http::new("test-client").expect("client builds");
 
-    assert!(cast::plex::start(setup, http, tx).await.is_err());
+    let target = cast::plex::Target::new("server-1", "https://pms.example.com:32400");
+    assert!(cast::plex::start(setup, target, http, tx).await.is_err());
 }

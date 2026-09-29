@@ -222,15 +222,34 @@ pub(crate) fn resource(name: &str, id: &str, provides: &str) -> crate::plex::cli
     }
 }
 
-pub(crate) fn server_list() -> Msg {
-    Msg::Loaded(Box::new(Load::Servers {
-        resources: vec![
-            resource("poemu", "server-1", "server"),
-            resource("someones phone", "phone-9", "player,controller"),
-            resource("spare", "server-2", "server"),
-        ],
-        current: Some("server-1".into()),
+/// What plex.tv says the account can reach: two servers, and a phone that is not one.
+pub(crate) fn plex_resources() -> Vec<crate::plex::client::Resource> {
+    vec![
+        resource("poemu", "server-1", "server"),
+        resource("someones phone", "phone-9", "player,controller"),
+        resource("spare", "server-2", "server"),
+    ]
+}
+
+/// Signed in to a Plex account whose server is `server-1`, and to one Jellyfin server,
+/// `pharos`. `in_use` says which of the two kinds is chosen, as the config file does.
+pub(crate) fn signed_in(in_use: serde_json::Value) -> Config {
+    serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "server": in_use,
+        "plex": { "token": "t", "server_id": "server-1" },
+        "jellyfin": [{
+            "id": "jf-1", "name": "pharos", "base": "http://pharos:8096",
+            "user_id": "u", "token": "t",
+        }],
     }))
+    .expect("config parses")
+}
+
+pub(crate) fn server_list() -> Msg {
+    let cfg = signed_in(serde_json::json!({ "kind": "plex" }));
+    let rows = super::servers(&cfg, Some(Ok(plex_resources()))).expect("servers listed");
+    Msg::Loaded(Box::new(Load::Servers(rows)))
 }
 
 pub(crate) fn switched_to(name: &str, id: &str, base: &str) -> Msg {
@@ -243,6 +262,22 @@ pub(crate) fn switched_to(name: &str, id: &str, base: &str) -> Msg {
         ))),
         id: id.into(),
         name: name.into(),
+        cast: None,
+    }))
+}
+
+pub(crate) fn switched_to_jellyfin(name: &str, id: &str, base: &str) -> Msg {
+    Msg::Loaded(Box::new(Load::Switched {
+        server: Box::new(Server::Jellyfin(crate::jellyfin::Server::new(
+            crate::jellyfin::Http::new("test-client").expect("client builds"),
+            base.into(),
+            id.into(),
+            "u".into(),
+            "t".into(),
+        ))),
+        id: id.into(),
+        name: name.into(),
+        cast: None,
     }))
 }
 

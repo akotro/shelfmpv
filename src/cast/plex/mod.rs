@@ -355,21 +355,36 @@ impl Drop for Cast {
     }
 }
 
-/// Who we are and where the media comes from: everything cast needs that is decided
-/// before the UI exists.
+/// Who we are and where to listen: everything cast needs that is decided before the UI
+/// exists. Where the media comes from is not part of it, because that changes whenever
+/// the viewer switches server, and a target is started afresh on switching back to Plex.
+#[derive(Debug, Clone)]
 pub struct Setup {
     pub player: Player,
-    pub target: Target,
     pub bind: IpAddr,
     pub interface: Ipv4Addr,
 }
 
+/// Casting as it stands at launch: how to be a cast target, and - when the server in use
+/// is Plex and known - which server the controllers that find us are to be sent to.
+/// Without a target there is nothing worth announcing yet, but the setup is kept for
+/// whenever a switch to a Plex server supplies one.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub setup: Setup,
+    pub target: Option<Target>,
+}
+
 /// Start announcing and listening. The bound address is returned so a test can talk to
 /// the server without guessing, and so the port actually in use is the one announced.
-pub async fn start(setup: Setup, http: Http, tx: mpsc::Sender<Msg>) -> Result<(Cast, SocketAddr)> {
+pub async fn start(
+    setup: Setup,
+    target: Target,
+    http: Http,
+    tx: mpsc::Sender<Msg>,
+) -> Result<(Cast, SocketAddr)> {
     let Setup {
         player,
-        target,
         bind,
         interface,
     } = setup;

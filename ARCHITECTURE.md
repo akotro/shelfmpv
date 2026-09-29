@@ -360,15 +360,21 @@ opened against.
 
 ### Switching servers
 
-`Tab` lists the account's servers (`Load::Servers`), and picking one reaches it through
-`connect::discover`, writes the address down, and arrives as `Load::Switched`. Because the
+`Tab` lists the Plex account's servers beside every Jellyfin server signed in to
+(`Load::Servers`); plex.tv not answering costs only the Plex rows. Picking one reaches it
+(`reach`: Plex through discovery, Jellyfin from its remembered address), writes the choice
+down, and arrives as `Load::Switched`. Because the
 new `Server` only replaces the old one once that lands, a failed switch leaves the run
 exactly as it was.
 
 Everything keyed by the old server then has to go: the nav stack, `HomeRows`, and the
 poster and detail caches, whose rating keys only mean something on the server they came
-from. The cast
-`Target` is swapped too, so a remote controller looks the next item up where it now lives.
+from. Casting follows the switch. Between Plex servers the cast `Target` is swapped, so a
+remote controller looks the next item up where it now lives. Switching to Jellyfin shuts
+the Plex cast target down, since Plex controllers would send items we can no longer play,
+and the new server's event socket offers us instead. Switching back to Plex starts a target
+again from the `Setup` the app kept at launch, which is why `App` rather than `ui::run` owns
+the running `Cast`.
 Switching is refused outright while anything is playing, rather than stranding an mpv
 process pointed at a server the app has forgotten.
 

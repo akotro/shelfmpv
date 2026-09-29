@@ -381,12 +381,18 @@ fn row_line(row: &Row) -> Line<'_> {
             Span::styled(title.as_str(), Style::new().fg(theme::TEXT)),
             Span::styled(format!("  ({kind})"), Style::new().fg(theme::FAINT)),
         ]),
-        Row::Server { name, current, .. } => Line::from(vec![
+        Row::Server {
+            kind,
+            name,
+            current,
+            ..
+        } => Line::from(vec![
             Span::styled(
                 if *current { "* " } else { "  " },
                 Style::default().fg(theme::ACCENT),
             ),
             Span::raw(name.clone()),
+            Span::styled(format!("  ({kind})"), Style::new().fg(theme::FAINT)),
         ]),
         Row::Item(item) => Line::from(vec![
             marker(item),

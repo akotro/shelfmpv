@@ -14,7 +14,7 @@ use poster::Posters;
 
 pub async fn run(
     server: Server,
-    castable: Option<cast::plex::Setup>,
+    castable: Option<cast::plex::Launch>,
     settings: crate::settings::Settings,
     records: crate::logging::Records,
 ) -> Result<()> {
@@ -33,9 +33,15 @@ pub async fn run(
     // Plex's companion protocol is spoken with Plex's own client headers. A Jellyfin
     // controller's commands come over the event socket the app opens below, so there is
     // nothing to start for one here.
-    let http = match &server {
-        Server::Plex(plex) => Some(plex.http().clone()),
-        Server::Jellyfin(_) => None,
+    let plex = match (&server, &castable) {
+        (
+            Server::Plex(plex),
+            Some(cast::plex::Launch {
+                setup,
+                target: Some(target),
+            }),
+        ) => Some((setup.clone(), target.clone(), plex.http().clone())),
+        _ => None,
     };
     let mut app = App::new(server, tx.clone());
     app.hidden_shelves = settings.hide_shelves;
@@ -50,23 +56,19 @@ pub async fn run(
     };
     app.posters = posters;
     app.logs = records;
+    app.casting = castable.map(|launch| launch.setup);
 
     // Started before the first draw so a controller that is already looking for us
     // finds us, but a failure here only costs casting, never the UI.
-    let cast = match castable.zip(http) {
-        None => None,
-        Some((setup, http)) => match cast::plex::start(setup, http, tx).await {
+    if let Some((setup, target, http)) = plex {
+        match cast::plex::start(setup, target, http, tx).await {
             Ok((cast, address)) => {
                 tracing::info!("listening for cast commands on {address}");
-                app.cast = Some(cast.shared.clone());
-                Some(cast)
+                app.hold(cast);
             }
-            Err(e) => {
-                tracing::warn!("casting is unavailable: {e:#}");
-                None
-            }
-        },
-    };
+            Err(e) => tracing::warn!("casting is unavailable: {e:#}"),
+        }
+    }
 
     app.watch_server();
     app.load_home();
@@ -84,9 +86,6 @@ pub async fn run(
 
     // Before restoring the terminal: this is what records the watch.
     app.shutdown().await;
-    if let Some(cast) = cast {
-        cast.shutdown().await;
-    }
     drop(mouse);
     ratatui::restore();
     result

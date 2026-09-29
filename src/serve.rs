@@ -14,7 +14,7 @@ use crate::server::Server;
 
 pub async fn run(
     server: Server,
-    castable: Option<cast::plex::Setup>,
+    castable: Option<cast::plex::Launch>,
     settings: crate::settings::Settings,
 ) -> Result<()> {
     // Before the work of starting up, not after: a service manager that gives up on a
@@ -26,7 +26,13 @@ pub async fn run(
     // Plex's companion protocol is spoken with Plex's own client headers. A Jellyfin
     // controller's commands come over the server's event socket instead.
     let plex = match (&server, castable) {
-        (Server::Plex(plex), Some(setup)) => Some((setup, plex.http().clone())),
+        (
+            Server::Plex(plex),
+            Some(cast::plex::Launch {
+                setup,
+                target: Some(target),
+            }),
+        ) => Some((setup, target, plex.http().clone())),
         (Server::Jellyfin(_), _) if server.relays_casting() => None,
         _ => bail!("casting is turned off, so there is nothing for `serve` to do"),
     };
@@ -44,29 +50,24 @@ pub async fn run(
 
     // Fatal, unlike in the TUI: casting is the whole of what this mode does, so a
     // player nobody can reach would just sit there looking like it was working.
-    let cast = match plex {
-        Some((setup, http)) => {
-            let (cast, address) = cast::plex::start(setup, http, tx)
+    match plex {
+        Some((setup, target, http)) => {
+            let (cast, address) = cast::plex::start(setup, target, http, tx)
                 .await
                 .context("could not start the cast player")?;
-            app.cast = Some(cast.shared.clone());
+            app.hold(cast);
             tracing::info!("listening for cast commands on {address}");
-            Some(cast)
         }
         None => {
             // The socket is where commands arrive, and nothing else here would open it.
             app.watch_server();
             tracing::info!("offered to the server's controllers");
-            None
         }
-    };
+    }
 
     let result = app::pump(&mut app, &mut rx, &mut terminate, |_| Ok(())).await;
 
     // Before anything else: this is what records the watch.
     app.shutdown().await;
-    if let Some(cast) = cast {
-        cast.shutdown().await;
-    }
     result
 }

@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tokio::signal::unix::Signal;
 use tokio::sync::mpsc;
@@ -13,7 +13,7 @@ use crate::playback::{self, Kind};
 use crate::plex::timeline::Slot;
 use crate::plex::{self, Http, Page};
 use crate::quality::{Quality, LADDER};
-use crate::screen::{Pick, Prompt, PromptKind, Row, Screen};
+use crate::screen::{Backend, Pick, Prompt, PromptKind, Row, Screen};
 use crate::server::Server;
 use crate::ui::poster::{self, Posters};
 
@@ -60,6 +60,13 @@ pub struct App {
     /// Set when plexmpv is castable. Everything that happens to playback is mirrored
     /// here so remote controllers see it.
     pub cast: Option<std::sync::Arc<cast::plex::Shared>>,
+    /// How to be cast to, kept so that switching server can offer us from the new one.
+    /// `None` when casting is turned off.
+    pub casting: Option<cast::plex::Setup>,
+    /// The Plex cast target `cast` belongs to, while there is one. Held here rather than
+    /// by whoever started it because a switch away from Plex has to take us out of Plex's
+    /// cast menus, and a switch back has to put us in again.
+    plex_target: Option<cast::plex::Cast>,
     /// Which playback is the current one. Bumped every time one is started, so that a
     /// replaced playback's parting messages can be told from its successor's.
     epoch: Epoch,
@@ -100,6 +107,8 @@ impl App {
             details: Details::default(),
             home: HomeRows::default(),
             cast: None,
+            casting: None,
+            plex_target: None,
             hidden_shelves: Vec::new(),
             how: playback::How::default(),
             epoch: 0,
@@ -125,6 +134,28 @@ impl App {
             player.shutdown().await;
         }
         while self.writes.join_next().await.is_some() {}
+        if let Some(target) = self.plex_target.take() {
+            target.shutdown().await;
+        }
+    }
+
+    /// Be a Plex cast target: mirror playback to it, and say goodbye through it on the
+    /// way out.
+    pub fn hold(&mut self, target: cast::plex::Cast) {
+        self.cast = Some(target.shared.clone());
+        // Two switches in quick succession can each start one; only the last is wanted.
+        if let Some(before) = self.plex_target.replace(target) {
+            tokio::spawn(before.shutdown());
+        }
+    }
+
+    /// Stop being a Plex cast target, now that the media no longer comes from Plex. A
+    /// Plex controller that found us would otherwise send us items we cannot play.
+    fn leave_plex_casting(&mut self) {
+        self.cast = None;
+        if let Some(target) = self.plex_target.take() {
+            tokio::spawn(target.shutdown());
+        }
     }
 
     pub fn screen(&self) -> Option<&Screen> {
@@ -276,37 +307,38 @@ impl App {
         }
         self.spawn(|_| async move {
             let cfg = Config::load()?;
-            let http = Http::new(&cfg.client_id)?;
-            let resources = http.resources(cfg.plex.token()?).await?;
-            // A Plex server is only the one in use while Jellyfin is not. Jellyfin's own
-            // servers join this list when switching to them is taught here.
-            let current = match cfg.chosen_jellyfin() {
-                Some(_) => None,
-                None => cfg.plex.server_id,
+            let plex = match cfg.plex.token.as_deref() {
+                Some(token) => Some(Http::new(&cfg.client_id)?.resources(token).await),
+                None => None,
             };
-            Ok(Load::Servers { resources, current })
+            Ok(Load::Servers(servers(&cfg, plex)?))
         });
     }
 
     /// Reach the chosen server and write it down, so the next run starts there too. The
     /// switch itself only happens once this lands, so a failure leaves the run untouched.
-    fn switch_to(&mut self, id: String, name: String) {
+    ///
+    /// Casting comes along. A Jellyfin server is offered us as it is reached; a Plex one
+    /// gets a cast target started here when there is none to point at it, so that it is
+    /// announcing by the time the switch lands.
+    fn switch_to(&mut self, kind: Backend, id: String, name: String) {
         if let Some(reason) = self.busy_playing() {
             self.status = Some(reason);
             return;
         }
         self.status = Some(format!("switching to {name}..."));
+        let casting = self.casting.clone();
+        let targeting = self.plex_target.is_some();
+        let tx = self.tx.clone();
         self.spawn(move |_| async move {
             let mut cfg = Config::load()?;
-            cfg.choose_plex(&id);
-            let http = Http::new(&cfg.client_id)?;
-            let (server, token) = plex::discover::discover(&http, &cfg.plex).await?;
-            cfg.plex.cache_connection(&server.base, &token);
+            let (server, cast) = reach(&mut cfg, kind, &id, casting, targeting, tx).await?;
             cfg.save()?;
             Ok(Load::Switched {
-                server: Box::new(server.into()),
+                server: Box::new(server),
                 id,
                 name,
+                cast,
             })
         });
     }
@@ -566,27 +598,30 @@ impl App {
                     Ok(request) => self.launch(request),
                 }
             }
-            Load::Servers { resources, current } => {
-                let rows = resources
-                    .into_iter()
-                    .filter(|resource| resource.provides.contains("server"))
-                    .map(|resource| Row::Server {
-                        current: current.as_deref() == Some(resource.client_identifier.as_str()),
-                        id: resource.client_identifier,
-                        name: resource.name,
-                    })
-                    .collect::<Vec<_>>();
+            Load::Servers(rows) => {
                 let total = rows.len() as i64;
                 self.place(Screen::new("Servers".into(), Source::Servers, rows, total));
             }
-            Load::Switched { server, id, name } => {
+            Load::Switched {
+                server,
+                id,
+                name,
+                cast,
+            } => {
                 self.server = *server;
-                // The feed only ever speaks for the server it was opened against.
+                // The feed only ever speaks for the server it was opened against. For a
+                // Jellyfin server it is also how controllers find us.
                 if self.events.is_some() {
                     self.watch_server();
                 }
-                if let Some(cast) = &self.cast {
-                    cast.retarget(cast::plex::Target::new(&id, self.server.base()));
+                match (&self.server, cast) {
+                    (_, Some(cast)) => self.hold(cast),
+                    (Server::Plex(_), None) => {
+                        if let Some(cast) = &self.cast {
+                            cast.retarget(cast::plex::Target::new(&id, self.server.base()));
+                        }
+                    }
+                    (Server::Jellyfin(_), None) => self.leave_plex_casting(),
                 }
                 // Rating keys only mean anything on the server they came from.
                 self.posters.clear();
@@ -751,6 +786,91 @@ mod mouse;
 pub use mouse::Hits;
 mod playing;
 mod remote;
+/// Reach a server from the Tab list, choosing it in `cfg` for the caller to write down.
+/// `casting` is how to be cast to, if at all; `targeting` says a Plex cast target is
+/// already running, and only wants pointing at the new server once this lands.
+async fn reach(
+    cfg: &mut Config,
+    kind: Backend,
+    id: &str,
+    casting: Option<cast::plex::Setup>,
+    targeting: bool,
+    tx: mpsc::Sender<Msg>,
+) -> Result<(Server, Option<cast::plex::Cast>)> {
+    match kind {
+        Backend::Plex => {
+            cfg.choose_plex(id);
+            let http = Http::new(&cfg.client_id)?;
+            let (server, token) = plex::discover::discover(&http, &cfg.plex).await?;
+            cfg.plex.cache_connection(&server.base, &token);
+            let Some(setup) = casting.filter(|_| !targeting) else {
+                return Ok((server.into(), None));
+            };
+            let target = cast::plex::Target::new(id, &server.base);
+            match cast::plex::start(setup, target, http, tx).await {
+                Ok((cast, address)) => {
+                    tracing::info!("listening for cast commands on {address}");
+                    Ok((server.into(), Some(cast)))
+                }
+                // As at startup: a failure costs casting, never the switch.
+                Err(e) => {
+                    tracing::warn!("casting is unavailable: {e:#}");
+                    Ok((server.into(), None))
+                }
+            }
+        }
+        Backend::Jellyfin => {
+            let known = (cfg.jellyfin.iter())
+                .find(|known| known.id == id)
+                .cloned()
+                .context("that Jellyfin server is no longer signed in to")?;
+            let mut server = crate::connect::jellyfin(cfg, &known).await?;
+            if let Some(setup) = &casting {
+                server = server.castable(&setup.player.name);
+            }
+            cfg.choose_jellyfin(known);
+            Ok((Server::Jellyfin(server), None))
+        }
+    }
+}
+
+/// Everything Tab can switch to: the Plex account's servers, then each Jellyfin server
+/// signed in to, with the one in use marked. `plex` is plex.tv's answer, if there is an
+/// account to ask about. Its not answering costs only its own rows - unless they would
+/// have been all there was.
+fn servers(cfg: &Config, plex: Option<Result<Vec<plex::client::Resource>>>) -> Result<Vec<Row>> {
+    let jellyfin_in_use = cfg.chosen_jellyfin().map(|known| known.id.as_str());
+    let mut rows = Vec::new();
+    match plex {
+        Some(Ok(resources)) => rows.extend(
+            resources
+                .into_iter()
+                .filter(|resource| resource.provides.contains("server"))
+                .map(|resource| Row::Server {
+                    kind: Backend::Plex,
+                    current: jellyfin_in_use.is_none()
+                        && cfg.plex.server_id.as_deref()
+                            == Some(resource.client_identifier.as_str()),
+                    id: resource.client_identifier,
+                    name: resource.name,
+                }),
+        ),
+        Some(Err(e)) if cfg.jellyfin.is_empty() => return Err(e),
+        Some(Err(e)) => tracing::warn!("plex.tv did not say which servers there are: {e:#}"),
+        None => {}
+    }
+    rows.extend(cfg.jellyfin.iter().map(|known| Row::Server {
+        kind: Backend::Jellyfin,
+        current: jellyfin_in_use == Some(known.id.as_str()),
+        id: known.id.clone(),
+        name: known.name.clone(),
+    }));
+    if rows.is_empty() {
+        bail!("not signed in anywhere - run `plexmpv login plex` or `plexmpv login jellyfin`");
+    }
+    Ok(rows)
+}
+
 use home::HomeRows;
 pub use playing::Playing;
 mod refine;
@@ -1338,11 +1458,82 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.handle(server_list());
 
-        assert_eq!(labels(&app), vec!["<poemu>", "<spare>"]);
-        let Some(Row::Server { current, .. }) = app.screen().unwrap().visible().next() else {
-            panic!("expected a server row");
+        assert_eq!(labels(&app), vec!["<poemu>", "<spare>", "<pharos>"]);
+        assert_eq!(in_use(&servers_of(&app)), vec!["server-1"]);
+    }
+
+    /// Which rows of the list are marked as the server in use, by id.
+    fn in_use(rows: &[Row]) -> Vec<&str> {
+        rows.iter()
+            .filter_map(|row| match row {
+                Row::Server {
+                    id, current: true, ..
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn servers_of(app: &App) -> Vec<Row> {
+        app.screen().unwrap().visible().cloned().collect()
+    }
+
+    fn kinds(rows: &[Row]) -> Vec<Backend> {
+        rows.iter()
+            .filter_map(|row| match row {
+                Row::Server { kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn jellyfin_servers_are_listed_beside_plex_ones_and_can_be_the_one_in_use() {
+        let cfg = signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" }));
+        let rows = servers(&cfg, Some(Ok(plex_resources()))).unwrap();
+
+        use Backend::{Jellyfin, Plex};
+        assert_eq!(kinds(&rows), vec![Plex, Plex, Jellyfin]);
+        assert_eq!(
+            in_use(&rows),
+            vec!["jf-1"],
+            "a Plex server is not in use while Jellyfin is"
+        );
+    }
+
+    #[test]
+    fn plex_tv_not_answering_costs_only_the_plex_servers() {
+        let cfg = signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" }));
+        let rows = servers(&cfg, Some(Err(anyhow::anyhow!("plex.tv is down")))).unwrap();
+        assert_eq!(kinds(&rows), vec![Backend::Jellyfin]);
+
+        let mut plex_only = cfg;
+        plex_only.jellyfin.clear();
+        let refused = servers(&plex_only, Some(Err(anyhow::anyhow!("plex.tv is down"))));
+        assert!(
+            refused.is_err(),
+            "with nothing else to show, the failure is the news"
+        );
+    }
+
+    #[test]
+    fn with_no_plex_account_the_list_is_the_jellyfin_servers() {
+        let rows = servers(
+            &signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" })),
+            None,
+        );
+        assert_eq!(kinds(&rows.unwrap()), vec![Backend::Jellyfin]);
+    }
+
+    #[test]
+    fn signed_in_nowhere_says_how_to_sign_in() {
+        let mut cfg = signed_in(serde_json::json!(null));
+        cfg.jellyfin.clear();
+        let Err(error) = servers(&cfg, None) else {
+            panic!("nothing to list should be an error");
         };
-        assert!(current, "the server in use should be marked");
+        let error = error.to_string();
+        assert!(error.contains("plexmpv login"), "{error}");
     }
 
     #[tokio::test]
@@ -1389,6 +1580,106 @@ mod tests {
             app.posters.claim("20472"),
             "the same rating key means something else now, so it must be asked about again"
         );
+    }
+
+    #[tokio::test]
+    async fn switching_between_plex_servers_sends_controllers_to_the_new_one() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+
+        app.handle(switched_to("spare", "server-2", "http://spare:32400"));
+        app.handle(started("Andor"));
+
+        let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
+        assert!(video.contains("machineIdentifier=\"server-2\""), "{video}");
+    }
+
+    /// Where Plex casting is, as launched: listening on loopback, on any free port.
+    fn loopback() -> cast::plex::Setup {
+        cast::plex::Setup {
+            player: cast::plex::Player::new("player-1", "workshop", 0),
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            interface: std::net::Ipv4Addr::UNSPECIFIED,
+        }
+    }
+
+    /// Launched on Jellyfin there is no Plex cast target. Switching to Plex brings one,
+    /// and switching away again takes it down, so Plex's cast menus only ever offer us
+    /// while Plex is where the media comes from.
+    #[tokio::test]
+    async fn plex_casting_comes_and_goes_with_the_plex_server() {
+        let (mut app, _rx) = test_app();
+        let (tx, _cast_rx) = mpsc::channel(4);
+        let target = cast::plex::Target::new("server-2", "http://spare:32400");
+        let (cast, _) =
+            cast::plex::start(loopback(), target, Http::new("test-client").unwrap(), tx)
+                .await
+                .expect("cast starts");
+        let Msg::Loaded(mut switched) = switched_to("spare", "server-2", "http://spare:32400")
+        else {
+            unreachable!()
+        };
+        if let Load::Switched { cast: slot, .. } = switched.as_mut() {
+            *slot = Some(cast);
+        }
+
+        app.handle(Msg::Loaded(switched));
+        assert!(
+            app.plex_target.is_some(),
+            "the target started for the switch is kept"
+        );
+        app.handle(started("Andor"));
+        let video = line(
+            &app.cast.as_ref().expect("mirrored").timeline(None),
+            "video",
+        );
+        assert!(video.contains("machineIdentifier=\"server-2\""), "{video}");
+
+        app.handle(switched_to_jellyfin("pharos", "jf-1", "http://pharos:8096"));
+        assert!(app.cast.is_none(), "nothing is mirrored to Plex any more");
+        assert!(
+            app.plex_target.is_none(),
+            "and the target is gone from Plex's cast menus"
+        );
+    }
+
+    /// A Jellyfin server offers us to its controllers only if told to, and a switch has
+    /// to tell the new one just as launching told the first.
+    #[tokio::test]
+    async fn reaching_a_jellyfin_server_offers_us_to_its_controllers() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/System/Info/Public"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "Id": "jf-1", "ServerName": "pharos", "Version": "12.1.0"
+            })))
+            .mount(&mock)
+            .await;
+        let mut cfg = signed_in(serde_json::json!({ "kind": "plex" }));
+        cfg.jellyfin[0].base = mock.uri();
+        let (tx, _rx) = mpsc::channel(4);
+
+        let (server, cast) = reach(
+            &mut cfg,
+            Backend::Jellyfin,
+            "jf-1",
+            Some(loopback()),
+            true,
+            tx.clone(),
+        )
+        .await
+        .expect("reached");
+        assert!(server.relays_casting());
+        assert!(cast.is_none(), "Jellyfin needs no target of our own");
+        assert_eq!(
+            cfg.chosen_jellyfin().map(|known| known.name.as_str()),
+            Some("pharos")
+        );
+
+        let (server, _) = reach(&mut cfg, Backend::Jellyfin, "jf-1", None, false, tx)
+            .await
+            .expect("reached");
+        assert!(!server.relays_casting(), "casting turned off stays off");
     }
 
     /// The way in to playlists, end to end: the entry that is always on home, the list of

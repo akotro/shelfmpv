@@ -364,9 +364,6 @@ async fn main() -> Result<()> {
         }
         Some(Command::Serve) => {
             let (server, castable) = castable(connect().await?, cli.cast.into())?;
-            if castable.is_none() && !server.relays_casting() {
-                bail!("casting is turned off, so there is nothing for `serve` to do");
-            }
             serve::run(server, castable, settings).await
         }
         None => {
@@ -789,8 +786,9 @@ fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Set
 /// environment, and the environment beating the config file.
 ///
 /// A Jellyfin server is handed back offering us to controllers itself; a Plex one needs
-/// a cast target of our own starting, which is what the setup is for.
-fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast::plex::Setup>)> {
+/// a cast target of our own starting, which is what the launch is for. It is there
+/// whichever server is in use, since a switch to Plex needs it just the same.
+fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast::plex::Launch>)> {
     let cfg = Config::load()?;
     let settings = cfg
         .cast
@@ -802,25 +800,25 @@ fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast
     if !settings.enabled {
         return Ok((server, None));
     }
-    let server = match server {
-        Server::Jellyfin(jellyfin) => {
-            return Ok((Server::Jellyfin(jellyfin.castable(&settings.name)), None))
-        }
-        plex => plex,
-    };
-    // Without knowing which server the media came from, a controller cannot make sense
-    // of our timeline, so there is nothing worth announcing.
-    let Some(server_id) = cfg.plex.server_id.clone() else {
-        return Ok((server, None));
-    };
-
-    let setup = Some(cast::plex::Setup {
+    let setup = cast::plex::Setup {
         player: cast::plex::Player::new(cfg.client_id, settings.name, settings.port),
-        target: cast::plex::Target::new(server_id, server.base()),
         bind: settings.bind,
         interface: settings.interface,
-    });
-    Ok((server, setup))
+    };
+    let (server, target) = match server {
+        Server::Jellyfin(jellyfin) => (
+            Server::Jellyfin(jellyfin.castable(&setup.player.name)),
+            None,
+        ),
+        // Without knowing which server the media came from, a controller cannot make
+        // sense of our timeline, so there is nothing worth announcing.
+        plex => {
+            let target = (cfg.plex.server_id.clone())
+                .map(|server_id| cast::plex::Target::new(server_id, plex.base()));
+            (plex, target)
+        }
+    };
+    Ok((server, Some(cast::plex::Launch { setup, target })))
 }
 
 async fn connect() -> Result<Server> {

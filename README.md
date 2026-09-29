@@ -129,7 +129,7 @@ rediscovers it.
 | `i`               | jump to a letter                |
 | `w`               | toggle watched                  |
 | `r`               | refresh this screen             |
-| `tab`             | switch Plex server              |
+| `tab`             | switch server                   |
 | `Q`               | picture quality                 |
 | `L`               | logs                        |
 | `<` / `>`         | previous / next episode (in mpv)|
@@ -137,8 +137,9 @@ rediscovers it.
 | `?`               | show keys                       |
 | `q`               | quit                            |
 
-`tab` lists the Plex account's servers only. To switch to or between Jellyfin servers, use
-`plexmpv use-server`.
+`tab` lists the Plex account's servers and every Jellyfin server signed in to, marking the
+one in use. Casting follows a switch: plexmpv leaves Plex's cast menus when switching to
+Jellyfin, and joins them again when switching back.
 
 ## Command line
 

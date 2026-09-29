@@ -207,13 +207,18 @@ impl App {
                 let (key, title) = (key.clone(), title.clone());
                 self.open_library(title, key);
             }
-            Some(Row::Server { id, name, current }) => {
+            Some(Row::Server {
+                kind,
+                id,
+                name,
+                current,
+            }) => {
                 if *current {
                     self.back();
                     return;
                 }
-                let (id, name) = (id.clone(), name.clone());
-                self.switch_to(id, name);
+                let (kind, id, name) = (*kind, id.clone(), name.clone());
+                self.switch_to(kind, id, name);
             }
             Some(Row::Choice {
                 pick: Pick::Quality(quality),

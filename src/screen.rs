@@ -11,6 +11,23 @@ use crate::event::Source;
 use crate::media::{Item, Letter, Listing, Sort};
 use crate::quality::Quality;
 
+/// Which kind of server a row in the Tab list is. The two are reached differently, and
+/// their ids are each other's strangers, so a row has to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Plex,
+    Jellyfin,
+}
+
+impl std::fmt::Display for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Backend::Plex => "plex",
+            Backend::Jellyfin => "jellyfin",
+        })
+    }
+}
+
 // Most rows are items, so boxing the big variant would not buy anything.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
@@ -29,6 +46,7 @@ pub enum Row {
     Item(Item),
     /// A server to switch to, from the Tab list.
     Server {
+        kind: Backend,
         id: String,
         name: String,
         /// The one already in use, so the list can say which.

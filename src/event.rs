@@ -8,8 +8,8 @@ use crate::details::Detail;
 use crate::media::events::News;
 use crate::media::{Choice, Facet, Letter, Listing, PageItems, Section, Shelf, Sort};
 use crate::playback::Kind;
-use crate::plex::client::Resource;
 use crate::plex::timeline::Slot;
+use crate::screen::Row;
 use crate::server::Server;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -269,16 +269,16 @@ pub enum Load {
         page: PageItems,
         chosen: Box<crate::cast::Chosen>,
     },
-    /// The account's servers, for the switcher.
-    Servers {
-        resources: Vec<Resource>,
-        current: Option<String>,
-    },
+    /// Every server there is to switch to, already made into the switcher's rows.
+    Servers(Vec<Row>),
     /// A different server, already reached and written down.
     Switched {
         server: Box<Server>,
         id: String,
         name: String,
+        /// A Plex cast target started for the new server, where there was none to point
+        /// at it: switching from Jellyfin, or after one failed to start.
+        cast: Option<cast::plex::Cast>,
     },
 }
 
