@@ -79,15 +79,17 @@ impl Reporter {
             | mpv::Event::Aid(_)
             | mpv::Event::Sid(_)
             | mpv::Event::Loaded => None,
-            mpv::Event::Seek => {
-                let state = if self.paused {
-                    State::Paused
-                } else {
-                    State::Playing
-                };
-                Some(self.post(state, now))
-            }
+            mpv::Event::Seek => Some(self.post(self.state(), now)),
         }
+    }
+
+    /// The ping a quiet stretch calls for, if any. mpv says nothing while paused, but
+    /// the server takes a play it has not heard from in a while to be over, so a paused
+    /// play still reports on the heartbeat, as Jellyfin's and Plex's own players do.
+    /// Nothing is said before the first report, since until then no play has started.
+    pub fn tick(&mut self, now: Instant) -> Option<Report> {
+        let last = self.last_post?;
+        (now.duration_since(last) >= self.heartbeat).then(|| self.post(self.state(), now))
     }
 
     pub fn stopped(&self) -> Report {
@@ -95,6 +97,14 @@ impl Reporter {
             state: State::Stopped,
             time_ms: self.position_ms,
             duration_ms: self.duration_ms,
+        }
+    }
+
+    fn state(&self) -> State {
+        if self.paused {
+            State::Paused
+        } else {
+            State::Playing
         }
     }
 
@@ -219,6 +229,37 @@ mod tests {
             None
         );
         assert_eq!(reporter.position_ms(), 60_000, "position still tracks");
+    }
+
+    #[test]
+    fn a_paused_play_is_still_reported_on_the_heartbeat() {
+        let base = Instant::now();
+        let mut reporter = Reporter::new(0, 0);
+        reporter.on_event(mpv::Event::TimePos(30.0), base);
+        reporter.on_event(mpv::Event::Pause(true), at(base, 1));
+
+        assert_eq!(reporter.tick(at(base, 5)), None, "not due yet");
+        assert_eq!(
+            reporter.tick(at(base, 11)),
+            Some(Report {
+                state: State::Paused,
+                time_ms: 30_000,
+                duration_ms: 0
+            })
+        );
+        assert_eq!(
+            reporter.tick(at(base, 12)),
+            None,
+            "the heartbeat should restart after a post"
+        );
+    }
+
+    #[test]
+    fn a_quiet_clock_says_nothing_before_the_play_has_started() {
+        let base = Instant::now();
+        let mut reporter = Reporter::new(0, 0);
+
+        assert_eq!(reporter.tick(at(base, 600)), None);
     }
 
     #[test]

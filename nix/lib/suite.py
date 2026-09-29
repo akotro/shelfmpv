@@ -53,6 +53,9 @@ if server.real:
 
 with subtest("a controller can pause and resume"):
     command(player, "playback/pause")
+    # Longer than any server's heartbeat: mpv says nothing while paused, and a server
+    # that hears nothing for long enough takes the play to be over.
+    player.sleep(12)
     command(player, "playback/play")
 
 with subtest("stopping puts mpv away"):
@@ -67,6 +70,9 @@ if reports is not None:
         states = [report.get("state") for report in reports]
         for expected in ["playing", "paused", "stopped"]:
             assert expected in states, f"{expected} was never reported: {states}"
+
+    with subtest("a paused play is still reported on the heartbeat"):
+        assert states.count("paused") >= 2, f"a pause was reported only as it began: {states}"
 
 if server.real:
     with subtest("an episode queues the ones before it, not only the ones after"):

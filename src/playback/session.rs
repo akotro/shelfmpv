@@ -1,6 +1,6 @@
 //! The live mpv session: start it, obey remote commands, report as it goes.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -24,6 +24,10 @@ use super::report::to_ms;
 
 /// How long an intro notice sits on mpv's OSD.
 const NOTICE_MS: i64 = 3_000;
+
+/// How often a quiet session asks whether a report is due. Well under any heartbeat, so a
+/// paused play keeps the pace a playing one does.
+const CLOCK: Duration = Duration::from_secs(1);
 
 /// Something to do to a playback that is already running. Commands arrive from the TUI
 /// and from remote controllers alike, and are carried out by the task that owns mpv
@@ -250,6 +254,10 @@ async fn session(
         .await;
     ipc.observe().await?;
 
+    // mpv falls silent while paused, so something else has to keep the reports coming.
+    let mut clock = tokio::time::interval(CLOCK);
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         let event = tokio::select! {
             event = ipc.next() => match event {
@@ -259,6 +267,12 @@ async fn session(
             },
             _ = mpv.wait() => break,
             _ = &mut stop => break,
+            _ = clock.tick() => {
+                if let Some(report) = reporter.tick(Instant::now()) {
+                    let _ = writes.send(Write::Timeline(playlist.current().item.clone(), report));
+                }
+                continue;
+            }
             Some(command) = commands.recv() => {
                 match command {
                     Command::Add { ids, next } => playlist.add(&server, &mut ipc, ids, next).await,
