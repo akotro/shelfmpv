@@ -1276,8 +1276,8 @@ async fn a_picked_value_is_sent_as_it_was_listed() {
     assert_eq!(query(&request, "sortBy").as_deref(), Some("SortName"));
 }
 
-/// Each library is offered what makes sense of what it lists: nobody is part way through
-/// an artist, and neither shows nor artists have a resolution.
+/// Each library is offered what makes sense of what it lists: an artist is never played,
+/// whatever of theirs was heard, and neither shows nor artists have a resolution.
 #[tokio::test]
 async fn each_kind_of_library_is_offered_what_makes_sense_of_it() {
     let stub = MockServer::start().await;
@@ -1290,7 +1290,7 @@ async fn each_kind_of_library_is_offered_what_makes_sense_of_it() {
     let music = params(server.filters("music:lib").await.expect("facets"));
     let movies = params(server.filters(MOVIES).await.expect("facets"));
 
-    assert_eq!(music, ["unplayed", "played", "favorite"]);
+    assert_eq!(music, ["favorite"]);
     assert_eq!(
         movies,
         ["unplayed", "played", "resumable", "favorite", "resolution"]
@@ -1341,30 +1341,19 @@ async fn a_resolution_is_asked_as_the_widths_that_bound_it() {
     }
 }
 
-/// The artists route ignores `isPlayed` and answers with every artist, so played state is
-/// asked through `filters=` there.
+/// Playing a track leaves its artist's own record of plays untouched, so an order by plays
+/// would only be an order by name.
 #[tokio::test]
-async fn played_artists_are_asked_for_in_the_words_their_route_knows() {
+async fn artists_are_not_ordered_by_plays_they_never_have() {
     let stub = MockServer::start().await;
-    answer(
-        &stub,
-        "GET",
-        "/Artists/AlbumArtists",
-        json!({ "Items": [] }),
-    )
-    .await;
-    let mut refine = Refine::new("music:lib".into(), "Music".into());
-    refine.filter = Some(Narrowing {
-        param: "unplayed".into(),
-        value: "1".into(),
-        label: "Unplayed".into(),
-    });
-
-    server(&stub).refined(&refine, None).await.expect("listed");
-
-    let request = only_request(&stub).await;
-    assert_eq!(query(&request, "filters").as_deref(), Some("IsUnplayed"));
-    assert_eq!(query(&request, "isPlayed"), None);
+    let keys: Vec<String> = server(&stub)
+        .sorts("music:lib")
+        .await
+        .expect("sorts")
+        .into_iter()
+        .map(|sort| sort.key)
+        .collect();
+    assert_eq!(keys, ["SortName", "DateCreated", "Random"]);
 }
 
 // Live updates.

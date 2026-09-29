@@ -56,14 +56,10 @@ const SHOWS: &[Ordering] = &[
     RANDOM,
 ];
 
-/// A music library lists its artists.
-const ARTISTS: &[Ordering] = &[
-    TITLE,
-    ADDED,
-    ("Last Played", "DatePlayed", true),
-    ("Plays", "PlayCount", true),
-    RANDOM,
-];
+/// A music library lists its artists. Playing a track leaves the artist's own record of
+/// plays untouched, so every artist reads as never played, whatever was heard, and
+/// ordering by plays would only order by name.
+const ARTISTS: &[Ordering] = &[TITLE, ADDED, RANDOM];
 
 /// Facets that are the whole of their own choice. The names are ours, and `narrowed`
 /// spells each as the query it stands for. Only the positive side of the server's
@@ -139,11 +135,13 @@ impl Server {
 
         let music = library.collection == "music";
         let shows = library.collection == "tvshows";
-        let mut facets = vec![flag(UNPLAYED), flag(PLAYED)];
-        // Nobody is part way through an artist.
-        if !music {
-            facets.push(flag(RESUMABLE));
-        }
+        // An artist is never played, whatever of theirs was heard (see `ARTISTS`), so
+        // narrowing artists by what was played would leave all of them or none.
+        let mut facets = if music {
+            Vec::new()
+        } else {
+            vec![flag(UNPLAYED), flag(PLAYED), flag(RESUMABLE)]
+        };
         facets.push(flag(FAVOURITE));
         facets.extend(
             [
@@ -244,11 +242,7 @@ impl Server {
         };
         let mut request = self.library(&refine.section, page, (&sort_by, sort_order))?;
         if let Some(filter) = &refine.filter {
-            let artists = matches!(
-                shape(Library::parse(&refine.section).collection),
-                Some(Shape::Artists)
-            );
-            request = request.query(&narrowed(&filter.param, &filter.value, artists));
+            request = request.query(&narrowed(&filter.param, &filter.value));
         }
         if let Some(letter) = &refine.letter {
             request = request.query(&[match letter.key.as_str() {
@@ -296,18 +290,13 @@ fn languages(languages: Vec<super::wire::Language>) -> Vec<Choice> {
 
 /// The query a narrowing stands for. A facet with values set its own parameter; the
 /// yes-or-no ones and resolution are named by us, and spelled here.
-///
-/// The artists route has no `isPlayed` and ignores it, answering with every artist, so
-/// played state is asked for there through `filters=`.
-fn narrowed<'a>(param: &'a str, value: &'a str, artists: bool) -> Vec<(&'a str, &'a str)> {
-    match (param, artists) {
-        ("unplayed", false) => vec![("isPlayed", "false")],
-        ("played", false) => vec![("isPlayed", "true")],
-        ("unplayed", true) => vec![("filters", "IsUnplayed")],
-        ("played", true) => vec![("filters", "IsPlayed")],
-        ("resumable", _) => vec![("filters", "IsResumable")],
-        ("favorite", _) => vec![("isFavorite", "true")],
-        ("resolution", _) => RESOLUTIONS
+fn narrowed<'a>(param: &'a str, value: &'a str) -> Vec<(&'a str, &'a str)> {
+    match param {
+        "unplayed" => vec![("isPlayed", "false")],
+        "played" => vec![("isPlayed", "true")],
+        "resumable" => vec![("filters", "IsResumable")],
+        "favorite" => vec![("isFavorite", "true")],
+        "resolution" => RESOLUTIONS
             .iter()
             .find(|&&(bucket, ..)| bucket == value)
             .map(|&(_, _, min, max)| {
