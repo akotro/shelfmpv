@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::event::Playback;
 use crate::media::progress::{Playing, Settled};
 pub use crate::media::Kind;
-use crate::media::{Follow, Item, Playable, Queue, Wanted};
+use crate::media::{Follow, Item, Method, Playable, Queue, Wanted};
 
 use super::markers::{Segment, Skipper};
 use super::tracks::Tracks;
@@ -124,6 +124,7 @@ impl Entry {
             kind: self.kind,
             headers: &playable.headers,
             sidecar: playable.sidecar.as_deref(),
+            converted: playable.method != Method::Direct,
         })
     }
 
@@ -427,6 +428,26 @@ mod tests {
         assert_eq!(wanted.media_index, entry.media_index);
         assert_eq!(wanted.quality, four);
         assert_eq!(wanted.file, Some("/library/parts/2/file.mkv"));
+    }
+
+    /// Whatever the server did not send as it stands arrives in segments, a repackaged
+    /// file as much as a converted one, and only those are read from ahead of the start.
+    #[test]
+    fn everything_but_the_file_itself_is_opened_as_a_conversion() {
+        let mut entry = Entry::from_metadata(&test_server(), &playable()).expect("playable");
+        for (method, converted) in [
+            (Method::Direct, false),
+            (Method::Remux, true),
+            (Method::DirectStream, true),
+            (Method::Transcode, true),
+        ] {
+            entry.settle(Playable {
+                method,
+                ..conversion("abc")
+            });
+            let opened = entry.opened().expect("settled");
+            assert_eq!(opened.converted, converted, "{method:?}");
+        }
     }
 
     #[test]

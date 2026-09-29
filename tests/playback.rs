@@ -165,7 +165,7 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
         subtitle: Subtitle::Off,
         ids: StreamIds::default(),
     };
-    let open = |url, title, start_secs, tracks, headers| Open {
+    let open = |url, title, start_secs, tracks, headers, converted| Open {
         url,
         title,
         start_secs,
@@ -173,17 +173,25 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
         kind: Kind::Video,
         headers,
         sidecar: None,
+        converted,
     };
     // A header mpv was not launched with, commas and all, as Jellyfin's is.
     let jellyfin = ["Authorization: MediaBrowser Client=\"plexmpv\", Token=\"T\"".to_string()];
     ipc.load(
-        open("http://s/1", "Andor - S01E01", 0.0, None, &[]),
+        open("http://s/1", "Andor - S01E01", 0.0, None, &[], false),
         Some(0),
     )
     .await
     .expect("insert");
     ipc.load(
-        open("http://s/2", "Andor - S01E02", 61.5, Some(&dubbed), &[]),
+        open(
+            "http://s/2",
+            "Andor - S01E02",
+            61.5,
+            Some(&dubbed),
+            &[],
+            false,
+        ),
         None,
     )
     .await
@@ -195,6 +203,7 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
             0.0,
             Some(&silent),
             &jellyfin,
+            true,
         ),
         None,
     )
@@ -218,7 +227,8 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
                 "force-media-title": "Andor - S01E01",
                 "start": "0",
                 "aid": "auto",
-                "sid": "auto"
+                "sid": "auto",
+                "hr-seek-demuxer-offset": "0"
             }
         ]),
         "episodes before the chosen one have to keep their order"
@@ -234,7 +244,8 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
                 "force-media-title": "Andor - S01E02",
                 "start": "61.5",
                 "aid": "1",
-                "sid": "2"
+                "sid": "2",
+                "hr-seek-demuxer-offset": "0"
             }
         ]),
         "a part-watched episode resumes where it was left"
@@ -247,6 +258,10 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
     assert_eq!(
         sent[2]["command"][4]["http-header-fields-append"], jellyfin[0],
         "a header one file needs is added for that file, whole"
+    );
+    assert_eq!(
+        sent[2]["command"][4]["hr-seek-demuxer-offset"], "6",
+        "a conversion is read from ahead of where it is sent, whatever the file before it was"
     );
     assert_eq!(
         sent[2]["command"][4]["start"], "0",
@@ -321,6 +336,7 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
+                converted: false,
             },
         ),
     )
@@ -348,6 +364,7 @@ async fn a_missing_player_says_so() {
             start_secs: 0.0,
             tracks: None,
             kind: Kind::Video,
+            converted: false,
         },
     )
     .await;

@@ -29,6 +29,18 @@ const SID: u64 = 6;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
 
+/// How far before where it is asked to go mpv starts reading a conversion, in seconds.
+///
+/// A conversion reaches mpv as HLS, and ffmpeg's HLS reader, sent to a moment, throws
+/// away everything up to the first keyframe at or after it. A converted picture has one
+/// only where each segment starts - every 3 seconds on Jellyfin - and a repackaged one
+/// only where the file had them, so a resume or a seek landed as much as a segment late
+/// and the seconds in between were never shown. Reading from this much earlier puts a
+/// keyframe before the target, and mpv decodes forward from it to the exact frame. 6
+/// covers Jellyfin's converted segments and the keyframe spacing of most files; the price
+/// is the server converting a segment or two nobody watches ahead of each start and seek.
+const CONVERSION_SEEK_LEAD: &str = "6";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     TimePos(f64),
@@ -128,6 +140,7 @@ impl Ipc {
             tracks,
             headers,
             sidecar,
+            converted,
             kind: _,
         } = open;
         // `start` is set even at zero: the first episode's resume point is a global
@@ -145,6 +158,12 @@ impl Ipc {
         options.insert(
             "sid".into(),
             json!(tracks.map_or("auto".into(), Tracks::subtitle_arg)),
+        );
+        // And again: set at launch for a conversion, it would carry over to a file that
+        // is not one.
+        options.insert(
+            "hr-seek-demuxer-offset".into(),
+            json!(if converted { CONVERSION_SEEK_LEAD } else { "0" }),
         );
         if let Some(url) = sidecar {
             options.insert("sub-files".into(), json!(url));
@@ -331,6 +350,8 @@ pub struct Open<'a> {
     pub headers: &'a [String],
     /// A subtitle file to fetch alongside it.
     pub sidecar: Option<&'a str>,
+    /// Whether it arrives as a conversion's segments rather than as the file itself.
+    pub converted: bool,
 }
 
 /// What one file has to say about headers, given the ones mpv was launched with.
@@ -387,6 +408,9 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
 
     if open.start_secs > 0.0 {
         args.push(format!("--start={}", open.start_secs));
+    }
+    if open.converted {
+        args.push(format!("--hr-seek-demuxer-offset={CONVERSION_SEEK_LEAD}"));
     }
     if let Some(tracks) = open.tracks {
         args.push(format!("--aid={}", tracks.audio_arg()));
@@ -547,6 +571,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Music,
+                converted: false,
             },
         );
 
@@ -583,6 +608,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
+                converted: false,
             },
         );
 
@@ -615,6 +641,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind,
+                converted: false,
             },
         )
     }
@@ -648,6 +675,7 @@ mod tests {
                 start_secs: 0.0,
                 tracks: None,
                 kind: Kind::Video,
+                converted: true,
             },
         );
 
@@ -709,9 +737,41 @@ mod tests {
                 start_secs: 61.5,
                 tracks: None,
                 kind: Kind::Video,
+                converted: false,
             },
         );
         assert!(args.contains(&"--start=61.5".into()), "{args:?}");
+    }
+
+    /// A conversion is only cut where its segments start, so mpv has to start reading
+    /// before the resume point to decode its way onto it. A file as it stands has no such
+    /// gaps and is read from where it was asked.
+    #[test]
+    fn a_conversion_is_read_from_ahead_of_where_it_resumes() {
+        let args = args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            Open {
+                headers: &[],
+                sidecar: None,
+                url: "http://server:8096/videos/1/master.m3u8",
+                title: "Stalker",
+                start_secs: 691.98,
+                tracks: None,
+                kind: Kind::Video,
+                converted: true,
+            },
+        );
+        assert!(
+            args.contains(&"--hr-seek-demuxer-offset=6".into()),
+            "{args:?}"
+        );
+        assert!(
+            !launched(Kind::Video)
+                .iter()
+                .any(|a| a.starts_with("--hr-seek-demuxer-offset")),
+            "a file as it stands is read from where it was asked"
+        );
     }
 
     #[test]
@@ -731,6 +791,7 @@ mod tests {
                     ids: Default::default(),
                 }),
                 kind: Kind::Video,
+                converted: false,
             },
         );
         assert!(args.contains(&"--aid=2".into()), "{args:?}");
@@ -760,6 +821,7 @@ mod tests {
                     ids: Default::default(),
                 }),
                 kind: Kind::Video,
+                converted: false,
             },
         );
         assert!(

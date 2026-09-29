@@ -636,6 +636,15 @@ subtitle lives on somebody else's server. mpv sends the header with everything i
 for the file, so rather than hand that server our token, such a file is fetched with no
 header at all and the key in our own url instead, where it only ever goes back to us.
 
+A conversion is also read from 6 seconds ahead of wherever it is sent
+(`--hr-seek-demuxer-offset`). It reaches mpv as HLS, and ffmpeg's HLS reader, sent to a
+moment, throws away everything up to the next keyframe - in a conversion, only where a
+segment starts - so a resume or a seek would land as much as a segment late and the seconds
+in between would never be shown. Starting early lets mpv decode forward onto the exact
+frame, at the price of the server converting a segment or two nobody watches. Like
+`--start`, it is said again for every file mpv is handed afterwards, so it never carries
+over from a conversion to a file played as it is.
+
 ### Skipping intros and credits
 
 Both servers know where an episode's intro and credits are, and each says so its own way.
