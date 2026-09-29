@@ -227,9 +227,15 @@ class Server(Backend):
         ]:
             self.post(
                 f"/Library/VirtualFolders?name={name}&collectionType={kind}"
-                + f"&paths={location.replace('/', '%2F')}&refreshLibrary=true",
+                + f"&paths={location.replace('/', '%2F')}&refreshLibrary=false",
                 {"LibraryOptions": {}},
             )
+        # One scan once every library exists, rather than one asked for with each. Since
+        # 12.1 a library's own request is dropped while any scan is running, on the
+        # grounds that the running one will pick the new library up. Here it did not: the
+        # shows, added while the films were being scanned, were never scanned at all. A
+        # refresh cancels whatever is running and starts again, so it sees all three.
+        self.post("/Library/Refresh")
 
         # The scan is what actually takes the time, and a library that exists with
         # nothing in it yet would fail every assertion below for the wrong reason.
