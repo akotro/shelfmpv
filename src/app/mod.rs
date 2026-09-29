@@ -48,6 +48,9 @@ pub struct App {
     /// gone wrong since without saying it forever afterwards.
     pub logs_seen: u64,
     pub playing: Option<Playing>,
+    /// What the server in use is called, once it has said. Kept apart from `server`
+    /// because the name arrives after it: asked for at the start, or brought by a switch.
+    pub server_name: Option<String>,
     pub pending: usize,
     pub tick: usize,
     pub quit: bool,
@@ -113,6 +116,7 @@ impl App {
             how: playback::How::default(),
             epoch: 0,
             events: None,
+            server_name: None,
         }
     }
 
@@ -123,6 +127,30 @@ impl App {
         if let Some(previous) = self.events.replace(listening.abort_handle()) {
             previous.abort();
         }
+    }
+
+    /// Which kind of server is in use.
+    pub fn backend(&self) -> Backend {
+        match self.server {
+            Server::Plex(_) => Backend::Plex,
+            Server::Jellyfin(_) => Backend::Jellyfin,
+        }
+    }
+
+    /// Ask the server what it is called, for the header. Only the start has to ask: a
+    /// switch arrives with the name the server was picked by. Nothing is said when it
+    /// will not tell, since the kind of server still goes up without it.
+    pub fn name_server(&self) {
+        let (server, tx) = (self.server.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let name = match server.name().await {
+                Ok(Some(name)) => name,
+                Ok(None) => return tracing::debug!("the server did not say what it is called"),
+                Err(e) => return tracing::debug!("could not ask the server its name: {e:#}"),
+            };
+            let base = server.base().to_string();
+            let _ = tx.send(Msg::Named { base, name }).await;
+        });
     }
 
     /// Stop mpv and wait for the final progress ping. Must be awaited before exit.
@@ -166,6 +194,13 @@ impl App {
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
             Msg::Refresh => self.catch_up(),
+            // Asked of the server in use at the start, which a quick switch can have
+            // replaced by the time it answers.
+            Msg::Named { base, name } => {
+                if self.server.base() == base {
+                    self.server_name = Some(name);
+                }
+            }
             // A session reports itself every few seconds for as long as it runs. That is
             // worth acting on only where sessions are what is on screen: anywhere else it
             // would rebuild the screen under the viewer for the length of a film. The
@@ -609,6 +644,7 @@ impl App {
                 cast,
             } => {
                 self.server = *server;
+                self.server_name = Some(name.clone());
                 // The feed only ever speaks for the server it was opened against. For a
                 // Jellyfin server it is also how controllers find us.
                 if self.events.is_some() {
@@ -1579,6 +1615,38 @@ mod tests {
         assert!(
             app.posters.claim("20472"),
             "the same rating key means something else now, so it must be asked about again"
+        );
+    }
+
+    /// The header names the server in use. A switch brings the name along; the one asked
+    /// for at the start belongs to the server it was asked of, and a switch made while
+    /// waiting for it has already said what the new one is called.
+    #[tokio::test]
+    async fn the_server_named_is_the_one_in_use() {
+        let (mut app, _rx) = test_app();
+        assert_eq!(
+            (app.backend(), app.server_name.as_deref()),
+            (Backend::Plex, None)
+        );
+        let keiko = || Msg::Named {
+            base: "http://server:32400".into(),
+            name: "keiko".into(),
+        };
+
+        app.handle(keiko());
+        assert_eq!(app.server_name.as_deref(), Some("keiko"));
+
+        app.handle(switched_to_jellyfin("pharos", "jf-1", "http://pharos:8096"));
+        assert_eq!(
+            (app.backend(), app.server_name.as_deref()),
+            (Backend::Jellyfin, Some("pharos"))
+        );
+
+        app.handle(keiko());
+        assert_eq!(
+            app.server_name.as_deref(),
+            Some("pharos"),
+            "a late answer from the server switched away from"
         );
     }
 

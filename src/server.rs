@@ -52,6 +52,14 @@ impl Server {
         }
     }
 
+    /// What the server is called, as whoever runs it named it.
+    pub async fn name(&self) -> Result<Option<String>> {
+        match self {
+            Self::Plex(plex) => plex.name().await,
+            Self::Jellyfin(jellyfin) => jellyfin.name().await,
+        }
+    }
+
     // Browsing.
 
     pub async fn sections(&self) -> Result<Vec<Section>> {

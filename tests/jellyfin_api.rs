@@ -98,6 +98,23 @@ async fn the_public_info_names_the_server_and_its_own_address_is_ignored() {
 }
 
 #[tokio::test]
+async fn the_server_is_named_as_its_administrator_named_it() {
+    let stub = MockServer::start().await;
+    answer(
+        &stub,
+        "GET",
+        "/System/Info/Public",
+        json!({ "Id": "server-id", "ServerName": "pharos" }),
+    )
+    .await;
+
+    assert_eq!(
+        server(&stub).name().await.expect("answers").as_deref(),
+        Some("pharos")
+    );
+}
+
+#[tokio::test]
 async fn something_that_is_not_jellyfin_says_so() {
     let stub = MockServer::start().await;
     Mock::given(method("GET"))

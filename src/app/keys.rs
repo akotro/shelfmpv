@@ -48,7 +48,8 @@ impl App {
                 self.maybe_load_more();
             }
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.activate(),
-            KeyCode::Char('w') => self.toggle_watched(),
+            KeyCode::Char('w') => self.mark_watched(true),
+            KeyCode::Char('u') => self.mark_watched(false),
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => self.back(),
             KeyCode::Char('/') => self.open_prompt(PromptKind::Filter),

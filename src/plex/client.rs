@@ -523,6 +523,11 @@ impl Server {
             .await?)
     }
 
+    /// What the server's owner named it.
+    pub async fn name(&self) -> Result<Option<String>> {
+        Ok(self.container("/", None).await?.friendly_name)
+    }
+
     pub async fn sections(&self) -> Result<Vec<Section>> {
         Ok(self
             .container("/library/sections/all", None)

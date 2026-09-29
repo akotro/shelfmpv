@@ -43,6 +43,9 @@ pub struct Container {
     /// naming the server, and the wrong name there is not an error, only an empty queue.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub machine_identifier: Option<String>,
+    /// What the server's owner named it, from the root. `/identity` does not say.
+    #[serde(default, deserialize_with = "de::opt_string")]
+    pub friendly_name: Option<String>,
 
     /// Plex writes these with a capital `ID`, which is not what `camelCase` produces
     /// from the field name. Named outright, because getting it wrong is not an error -

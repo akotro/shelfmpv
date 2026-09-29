@@ -127,7 +127,7 @@ rediscovers it.
 | `s`               | order the library by            |
 | `F`               | narrow the library to           |
 | `i`               | jump to a letter                |
-| `w`               | toggle watched                  |
+| `w` / `u`         | mark watched / unwatched        |
 | `r`               | refresh this screen             |
 | `tab`             | switch server                   |
 | `Q`               | picture quality                 |
@@ -138,7 +138,7 @@ rediscovers it.
 | `q`               | quit                            |
 
 `tab` lists the Plex account's servers and every Jellyfin server signed in to, marking the
-one in use. Casting follows a switch: plexmpv leaves Plex's cast menus when switching to
+one in use, which is also named in the top right. Casting follows a switch: plexmpv leaves Plex's cast menus when switching to
 Jellyfin, and joins them again when switching back.
 
 ## Command line

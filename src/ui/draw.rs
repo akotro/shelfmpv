@@ -63,7 +63,7 @@ const KEYS: [(&str, &str); 20] = [
     ("s", "order the library by"),
     ("F", "narrow the library to"),
     ("i", "jump to a letter"),
-    ("w", "toggle watched"),
+    ("w / u", "mark watched / unwatched"),
     ("r", "refresh this screen"),
     ("tab", "switch server"),
     ("Q", "picture quality"),
@@ -235,8 +235,8 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 }
 
-/// Who is driving from elsewhere, how much of the current screen is on show, and the
-/// spinner while more is on its way.
+/// Who is driving from elsewhere, how much of the current screen is on show, the spinner
+/// while more is on its way, and which server all of it is on.
 fn tally(app: &App) -> Line<'static> {
     let mut spans = Vec::new();
     let controllers = app
@@ -267,6 +267,22 @@ fn tally(app: &App) -> Line<'static> {
             false => shown.to_string(),
         };
         spans.push(Span::styled(text, Style::new().fg(theme::FAINT)));
+    }
+    // As the server list writes it, so the two read as the same server.
+    let kind = app.backend();
+    spans.push(Span::styled("  ", Style::new()));
+    match &app.server_name {
+        Some(name) => {
+            spans.push(Span::styled(name.clone(), Style::new().fg(theme::MUTED)));
+            spans.push(Span::styled(
+                format!(" ({kind})"),
+                Style::new().fg(theme::FAINT),
+            ));
+        }
+        None => spans.push(Span::styled(
+            kind.to_string(),
+            Style::new().fg(theme::FAINT),
+        )),
     }
     Line::from(spans)
 }
@@ -979,6 +995,24 @@ mod tests {
     fn a_bar_too_narrow_for_even_that_still_says_something() {
         assert_eq!(hints(0), CATALOGUE);
         assert_eq!(hints(3), CATALOGUE);
+    }
+
+    /// The server goes up by kind at once and by name once it has said, written the way
+    /// the server list writes it.
+    #[test]
+    fn the_header_ends_with_the_server_in_use() {
+        let (mut app, _rx) = crate::app::fixtures::test_app();
+        let said = |app: &App| -> String {
+            tally(app)
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        assert!(said(&app).ends_with("  plex"), "{:?}", said(&app));
+
+        app.server_name = Some("keiko".into());
+        assert!(said(&app).ends_with("  keiko (plex)"), "{:?}", said(&app));
     }
 
     use super::*;

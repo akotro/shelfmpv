@@ -245,6 +245,25 @@ async fn unpaginated_requests_omit_the_container_headers() {
     assert!(!request.headers.contains_key("X-Plex-Container-Start"));
 }
 
+/// `/identity`, which connecting asks, does not carry the name; the root does.
+#[tokio::test]
+async fn the_server_is_named_as_its_owner_named_it() {
+    let (stub, server) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(header("X-Plex-Token", "SERVER_TOKEN"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": { "friendlyName": "keiko", "machineIdentifier": "server-id" }
+        })))
+        .mount(&stub)
+        .await;
+
+    assert_eq!(
+        server.name().await.expect("answers").as_deref(),
+        Some("keiko")
+    );
+}
+
 #[tokio::test]
 async fn search_encodes_the_query_and_caps_the_result_count() {
     let (stub, server) = connected().await;

@@ -71,6 +71,7 @@ pub async fn run(
     }
 
     app.watch_server();
+    app.name_server();
     app.load_home();
     let mut terminal = ratatui::init();
     // Reported only if asked for, because taking the mouse takes it away from the

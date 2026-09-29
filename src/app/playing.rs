@@ -120,7 +120,10 @@ impl App {
         });
     }
 
-    pub(super) fn toggle_watched(&mut self) {
+    /// Say so whatever the row already shows. A row can be behind the server, and an item
+    /// watched before but started again is both watched and part way through; asking
+    /// again is what clears the resume point.
+    pub(super) fn mark_watched(&mut self, watched: bool) {
         let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
             return;
         };
@@ -128,12 +131,14 @@ impl App {
             self.status = Some("item has no ratingKey".into());
             return;
         };
-        let watched = !item.is_watched();
         let title = item.display_title();
 
         self.update_item(&id, |item| {
             item.offset_ms = None;
-            item.play_count = Some(watched as i64);
+            item.play_count = Some(match watched {
+                true => item.play_count.unwrap_or(0).max(1),
+                false => 0,
+            });
             item.played_leaves = item.leaves.map(|total| if watched { total } else { 0 });
         });
 
@@ -472,22 +477,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w_toggles_watched_state_immediately() {
+    async fn w_marks_watched_and_u_unwatched_whatever_the_row_said() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
+        let watched = |app: &App| match app.screen().and_then(Screen::selected) {
+            Some(Row::Item(item)) => (item.is_watched(), item.offset_ms),
+            _ => panic!("the movie should be selected"),
+        };
 
         press(&mut app, KeyCode::Char('w'));
-        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
-            panic!("the movie should be selected");
-        };
-        assert!(item.is_watched(), "a half-watched movie toggles to watched");
-        assert_eq!(item.offset_ms, None);
-
+        assert_eq!(
+            watched(&app),
+            (true, None),
+            "a half-watched movie is marked watched"
+        );
         press(&mut app, KeyCode::Char('w'));
-        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
-            panic!("the movie should be selected");
-        };
-        assert!(!item.is_watched(), "and back again");
+        assert_eq!(
+            watched(&app),
+            (true, None),
+            "and stays watched when asked again"
+        );
+
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(watched(&app), (false, None), "u takes it back");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(watched(&app), (false, None), "and it stays unwatched");
     }
 
     /// Replacing a playback does not stop the task behind the old one, and its ending

@@ -332,6 +332,11 @@ impl Server {
         Self::read(self.get(path), path).await
     }
 
+    /// What the server's administrator named it.
+    pub async fn name(&self) -> Result<Option<String>> {
+        Ok(self.http.info(&self.base).await?.server_name)
+    }
+
     /// The viewer's libraries, each carrying in its id what it holds.
     pub async fn sections(&self) -> Result<Vec<Section>> {
         let views: QueryResult = Self::read(

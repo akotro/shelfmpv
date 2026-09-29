@@ -28,6 +28,12 @@ pub enum Msg {
     /// The whole of an item whose listing described only part of it, together with what
     /// it is made of where it is a container rather than a file.
     Details(Box<Detail>),
+    /// What the server at `base` is called. Not a `Loaded`, which ends a load the
+    /// spinner is waiting on and clears the status line; asking a name does neither.
+    Named {
+        base: String,
+        name: String,
+    },
     /// A write landed on the server, so what home is showing is now out of date.
     Refresh,
     /// A session somewhere on the server moved on without settling - someone is part way
