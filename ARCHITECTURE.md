@@ -605,9 +605,10 @@ A Plex queue is an identity as well as an order. `Slot` (`src/plex/timeline.rs`)
 the queue's id and version together with the item's place in it, and the cast timeline
 reports all three alongside a `containerKey` of `/playQueues/{id}`. That is what lets a
 phone step through the same list the player is working through, rather than a list of one.
-A Jellyfin queue is only ever ours, so it is repeated back instead: every progress report
-carries the whole queue and the playing item's slot in it, which is where a Jellyfin
-controller gets "up next".
+A Jellyfin queue is only ever ours, so it is told to the server instead: every progress
+report carries the whole queue and the playing item's slot in it. Jellyfin 12 only takes
+it from the report that ends a play, though, so a Jellyfin controller never sees what is
+up next while something is playing.
 
 Replacing a playback does not stop the task behind the old one. It finishes in its own
 time and reports as it goes, so its ending arrives *after* its successor has started. Taken
@@ -839,9 +840,11 @@ the session and for `App.writes`.
 - **NixOS vm tests** (`nix/suite.nix`) are the only place a whole play-through runs. There
   is one suite, run once per backend: the subtests about plexmpv itself are written once
   (`nix/lib/suite.py`), and a backend (`nix/backends/`) says only how its server is brought
-  up and how it can be questioned (`nix/lib/backend.py`). Each boots the module's service
-  and a generated video, then drives it the way a controller does - playMedia, pause,
-  resume, stop - with a **real mpv**, headless on `--vo=null`. Everything else stubs the
+  up, how it can be questioned, and how its controllers give orders
+  (`nix/lib/backend.py`) - a Plex controller talks to the player, a Jellyfin one to the
+  server. Each boots the module's service and a generated library, then drives it the
+  way a controller does - play, pause, resume, stop - with a **real mpv**, headless on
+  `--vo=null`. Everything else stubs the
   player, which is why an intro-skip bug once shipped green: logic living inline in a
   session loop nothing plays through is logic nothing tests.
   - `checks.player` runs against a stub Plex (`nix/stub-plex.py`). A stub answers `200` to
@@ -855,8 +858,12 @@ the session and for `App.writes`.
     Server is unfree, so the flake allows that for this one check rather than for the
     package and devshell too.
 
-  There is no Jellyfin backend yet. The Jellyfin half is covered by the wiremock tests and
-  by running it against a real server by hand.
+  - `checks.jellyfin` runs Jellyfin itself, walked through its first-run wizard since
+    there is no account service for it to ask. It is the one check that gives orders
+    the way a Jellyfin controller does, through the server, so it is also the one that
+    exercises casting over the event socket. Where the servers disagree about what an
+    order means - asked for one episode, Plex queues the show and Jellyfin the rest of
+    it - the backend says which, and the suite holds the player to it.
 
 Test names are sentences describing the behaviour, not the function
 (`the_token_goes_in_a_header_the_user_cannot_clobber`).

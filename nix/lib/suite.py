@@ -18,8 +18,7 @@ if server.real:
 with subtest("the service starts and listens for controllers"):
     write_config(player, server.config())
     start_player(player)
-    resources = player.succeed("curl -sf http://localhost:32500/resources")
-    assert 'product="plexmpv"' in resources, resources
+    server.await_castable()
 
 with subtest("the firewall lets a controller in"):
     rules = player.succeed("nft list ruleset")
@@ -28,7 +27,7 @@ with subtest("the firewall lets a controller in"):
 
 with subtest("a controller can play a film"):
     film = server.film(FIXTURE["movie"]["title"])
-    play(player, server.play_key(film))
+    server.play(film)
 
     # The module writes mpvArgs out as --mpv-arg=--vo=null: a hyphen-leading value
     # attached with an equals sign, which is the shape most likely to be mangled between
@@ -49,17 +48,17 @@ if server.real:
     with subtest("the server records the progress plexmpv reports"):
         # The point of a real server: a stub accepts any progress report and a real one
         # rejects a malformed one, so if the request were wrong this would stay absent.
-        assert server.await_progress(player, film), "the server recorded no progress at all"
+        assert server.await_progress(film), "the server recorded no progress at all"
 
 with subtest("a controller can pause and resume"):
-    command(player, "playback/pause")
+    server.pause()
     # Longer than any server's heartbeat: mpv says nothing while paused, and a server
     # that hears nothing for long enough takes the play to be over.
     player.sleep(12)
-    command(player, "playback/play")
+    server.resume()
 
 with subtest("stopping puts mpv away"):
-    stop(player)
+    server.stop()
 
 reports = server.reports()
 if reports is not None:
@@ -72,45 +71,52 @@ if reports is not None:
             assert expected in states, f"{expected} was never reported: {states}"
 
     with subtest("a paused play is still reported on the heartbeat"):
-        assert states.count("paused") >= 2, f"a pause was reported only as it began: {states}"
+        assert states.count("paused") >= 2, (
+            f"a pause was reported only as it began: {states}"
+        )
 
 if server.real:
-    with subtest("an episode queues the ones before it, not only the ones after"):
-        # The regression this exists for: asking a server to queue the episode itself is
-        # answered with a queue starting at that episode, which is a correct answer to a
-        # question nobody meant to ask. The list has to be named and the item within it,
-        # and the only way to see which was asked is to count what came back.
+    with subtest("an episode queues what its server means by it"):
+        # What a controller asking for one episode means is the server's to say. On
+        # Plex it is the whole show, and the regression this exists for is there:
+        # asking a server to queue the episode itself is answered with a queue starting
+        # at that episode, which is a correct answer to a question nobody meant to ask.
+        # The list has to be named and the item within it, and the only way to see which
+        # was asked is to count what came back. A Jellyfin controller means "this one
+        # onward" and sends that list itself, and then the player's part is keeping to it.
         show = FIXTURE["show"]
+        count, before = server.episode_queue()
         episode = server.episode(
             show["title"], show["playing"]["season"], show["playing"]["episode"]
         )
-        play(player, server.play_key(episode))
+        server.play(episode)
 
-        queue = server.await_queue(player, "video")
-        assert len(queue) == show["total"], f"expected the whole show, got {queue}"
-        assert queue.index(episode) == show["before"], (
+        # A queue the server agrees with is no use if it never reached the player, and
+        # the entries before the playing one are inserted rather than appended - a
+        # different path through the code from the ones after it. Looked at first,
+        # because asking the server may end the play.
+        await_mpv_playlist(player, count, before)
+
+        queue = server.await_queue("video", episode)
+        assert len(queue) == count, f"expected {count} episodes, got {queue}"
+        assert queue.index(episode) == before, (
             f"the playing episode sits at {queue.index(episode)} of {len(queue)}, "
-            f"so the {show['before']} before it are missing"
+            f"where {before} were meant to be before it"
         )
-
-        # A queue the server built is no use if it never reached the player, and the
-        # entries before the playing one are inserted rather than appended - a different
-        # path through the code from the ones after it.
-        await_mpv_playlist(player, show["total"], show["before"])
-        stop(player)
+        server.stop()
 
     with subtest("a track queues its album, not itself"):
         # The same mistake is louder here: a server asked to queue one track answers with
         # a queue of that one track, so an album picked up this way plays and stops.
         album = FIXTURE["album"]
         track = server.track(album["artist"], album["title"], album["playing"])
-        play(player, server.play_key(track))
-
-        queue = server.await_queue(player, "music")
-        assert len(queue) == album["total"], f"expected the whole album, got {queue}"
-        assert (
-            queue.index(track) == album["before"]
-        ), f"the playing track sits at {queue.index(track)} of {len(queue)}"
+        server.play(track)
 
         await_mpv_playlist(player, album["total"], album["before"])
-        stop(player)
+
+        queue = server.await_queue("music", track)
+        assert len(queue) == album["total"], f"expected the whole album, got {queue}"
+        assert queue.index(track) == album["before"], (
+            f"the playing track sits at {queue.index(track)} of {len(queue)}"
+        )
+        server.stop()

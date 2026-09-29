@@ -99,6 +99,14 @@
           };
           backend = ./nix/backends/plex.nix;
         };
+
+        # Against Jellyfin itself, set up from nothing through its first-run wizard. The
+        # one check that drives plexmpv the way a Jellyfin controller does: through the
+        # server rather than to the player.
+        jellyfin = import ./nix/suite.nix {
+          inherit self pkgs;
+          backend = ./nix/backends/jellyfin.nix;
+        };
       });
 
       devShells = forAllSystems (pkgs: {
@@ -111,7 +119,19 @@
             pkgs.cargo-nextest
             pkgs.cargo-watch
             pkgs.pkg-config
+
+            (pkgs.python3.withPackages (_: pkgs.nixos-test-driver.propagatedBuildInputs))
+            pkgs.basedpyright
+            pkgs.ruff
           ];
+
+          # The vm test scripts drive machines the NixOS test driver defines, and
+          # `nix/__builtins__.pyi` names them from its `test_driver` package.
+          # basedpyright asks `python` where packages are, so this is how the scripts
+          # are checked against the real driver rather than a copy. The driver is an
+          # application, not a library, so a python env will take its dependencies but
+          # not the driver itself.
+          PYTHONPATH = "${pkgs.nixos-test-driver}/${pkgs.python3.sitePackages}";
         };
       });
 

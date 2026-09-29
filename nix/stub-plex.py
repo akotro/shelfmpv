@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import final, override
 from urllib.parse import parse_qs, urlparse
 
 MEDIA = sys.argv[1]
@@ -20,7 +21,7 @@ PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 32400
 DURATION_MS = 30_000
 PART_KEY = "/media/test.mp4"
 
-IDENTITY = {
+IDENTITY: dict[str, object] = {
     "MediaContainer": {
         "machineIdentifier": "stub-server",
         "version": "1.43.0",
@@ -28,7 +29,7 @@ IDENTITY = {
     }
 }
 
-METADATA = {
+METADATA: dict[str, object] = {
     "MediaContainer": {
         "size": 1,
         "Metadata": [
@@ -59,14 +60,16 @@ METADATA = {
 }
 
 
+@final
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt, *args):
-        sys.stderr.write("stub: " + (fmt % args) + "\n")
+    @override
+    def log_message(self, format: str, *args: object) -> None:
+        sys.stderr.write("stub: " + (format % args) + "\n")
         sys.stderr.flush()
 
-    def json(self, payload):
+    def json(self, payload: dict[str, object]) -> None:
         body = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -74,12 +77,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def empty(self, status=200):
+    def empty(self, status: int = 200) -> None:
         self.send_response(status)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def media(self):
+    def media(self) -> None:
         """mpv seeks, so ranges have to work rather than just the whole file."""
         size = os.path.getsize(MEDIA)
         start, end = 0, size - 1
@@ -102,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             f.seek(start)
             self.wfile.write(f.read(length))
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -120,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.empty()
         return self.empty(404)
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         return self.do_GET()
 
 

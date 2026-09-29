@@ -40,7 +40,7 @@ pub struct Playing {
     /// report. Empty until the file is settled.
     pub settled: Settled,
     /// This play's slot in the queue it is part of, and the whole of that queue, for a
-    /// server that wants it repeated back so a controller can show what is up next.
+    /// server that keeps no queue of its own and is told ours instead.
     /// Shared, since every entry in the queue holds the same one and it is sent with
     /// every report.
     pub slot: Option<String>,

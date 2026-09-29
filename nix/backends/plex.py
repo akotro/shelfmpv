@@ -6,6 +6,7 @@
 # half a stub cannot do.
 
 import json
+from typing import Required, TypedDict, final, override
 
 # Plex's own numbering for what a library row is. Passed as `type=` to filter a section
 # down to one kind, which is also the cheapest way to watch a scan finish.
@@ -15,7 +16,37 @@ EPISODE = 4
 TRACK = 10
 
 
-class Server(Backend):
+# What the suite reads of Plex's answers, which is far less than they hold. Every one
+# arrives wrapped in a `MediaContainer`; these are what is inside.
+
+
+class Metadata(TypedDict, total=False):
+    """One library row. Which of the rest it carries depends on what kind of row it is."""
+
+    ratingKey: Required[str]
+    title: Required[str]
+    grandparentTitle: str
+    parentTitle: str
+    parentIndex: int
+    index: int
+    # Milliseconds in, and only there once something has been played part of the way.
+    viewOffset: int
+
+
+class Directory(TypedDict):
+    """One library section."""
+
+    title: str
+    key: str
+
+
+class Container(TypedDict, total=False):
+    Metadata: list[Metadata]
+    Directory: list[Directory]
+
+
+@final
+class Server(PlexCast):
     """A real server, so everything it is asked can disagree with us."""
 
     real = True
@@ -29,16 +60,16 @@ class Server(Backend):
         "-H 'X-Plex-Product: suite'"
     )
 
-    def __init__(self, machine):
+    def __init__(self, machine: BaseMachine) -> None:
         super().__init__(machine)
-        self.sections = {}
+        self.sections: dict[str, str] = {}
 
     # --- asking -----------------------------------------------------------------
 
-    def raw(self, path):
+    def raw(self, path: str) -> str:
         return self.machine.succeed(f"curl -s {self.headers} '{self.base}{path}'")
 
-    def get(self, path, patience=12):
+    def get(self, path: str, patience: int = 12) -> Container:
         """A container, once the server is willing to answer with one.
 
         A server that is still coming up replies with an error page, an XML apology or
@@ -50,23 +81,29 @@ class Server(Backend):
         for attempt in range(patience):
             body = self.raw(path)
             try:
-                return json.loads(body)["MediaContainer"]
+                return cast(Container, json.loads(body)["MediaContainer"])
             except (json.JSONDecodeError, KeyError, TypeError):
                 if attempt + 1 == patience:
-                    raise Exception(f"GET {path} never answered with a container: {body[:300]}")
+                    raise Exception(
+                        f"GET {path} never answered with a container: {body[:300]}"
+                    )
                 self.machine.sleep(5)
         raise Exception(f"GET {path} was never asked")
 
-    def items(self, section, kind):
-        return self.get(f"/library/sections/{section}/all?type={kind}").get("Metadata", [])
+    def items(self, section: str, kind: int) -> list[Metadata]:
+        return self.get(f"/library/sections/{section}/all?type={kind}").get(
+            "Metadata", []
+        )
 
     # --- bringing it up ---------------------------------------------------------
 
-    def boot(self):
+    @override
+    def boot(self) -> None:
         self.machine.wait_for_unit("plex.service")
         self.machine.wait_for_open_port(32400, timeout=180)
 
-    def config(self):
+    @override
+    def config(self) -> dict[str, object]:
         return {
             "client_id": "11111111-2222-3333-4444-555555555555",
             "token": "unclaimed",
@@ -75,7 +112,8 @@ class Server(Backend):
             "server_token": "unclaimed",
         }
 
-    def prepare(self):
+    @override
+    def prepare(self) -> None:
         """Make a library of each kind and wait for the scanner to find everything.
 
         A fresh server refuses writes while it comes up, and in more than one way: 503
@@ -84,7 +122,13 @@ class Server(Backend):
         """
         wanted = [
             ("Films", "movie", "tv.plex.agents.movie", "Plex Movie", PATHS["movies"]),
-            ("Shows", "show", "tv.plex.agents.series", "Plex TV Series", PATHS["shows"]),
+            (
+                "Shows",
+                "show",
+                "tv.plex.agents.series",
+                "Plex TV Series",
+                PATHS["shows"],
+            ),
             ("Music", "artist", "tv.plex.agents.music", "Plex Music", PATHS["music"]),
         ]
 
@@ -95,6 +139,7 @@ class Server(Backend):
                 f"&scanner={scanner.replace(' ', '%20')}&language=en-US"
                 f"&location={location.replace('/', '%2F')}'"
             )
+            answer = ""
             for _ in range(60):
                 answer = self.machine.succeed(create)
                 # Read back as text rather than as a container: this runs while the server
@@ -104,11 +149,13 @@ class Server(Backend):
                     break
                 self.machine.sleep(5)
             else:
-                raise Exception(f"plex never accepted a {name} library; last answer: {answer[:300]}")
+                raise Exception(
+                    f"plex never accepted a {name} library; last answer: {answer[:300]}"
+                )
 
         self.sections = {
             section["title"]: section["key"]
-            for section in self.get("/library/sections")["Directory"]
+            for section in self.get("/library/sections").get("Directory", [])
         }
 
         # The scan is what actually takes the time, and a section that exists with nothing
@@ -119,6 +166,7 @@ class Server(Backend):
             ("Music", TRACK, FIXTURE["album"]["total"]),
         ]:
             section = self.sections[name]
+            found = 0
             for _ in range(60):
                 found = len(self.items(section, kind))
                 if found >= expected:
@@ -129,16 +177,15 @@ class Server(Backend):
 
     # --- finding things ---------------------------------------------------------
 
-    def play_key(self, item):
-        return f"/library/metadata/{item}"
-
-    def film(self, title):
+    @override
+    def film(self, title: str) -> str:
         for item in self.items(self.sections["Films"], MOVIE):
             if item["title"] == title:
                 return item["ratingKey"]
         raise Exception(f"no film called {title}")
 
-    def episode(self, show, season, number):
+    @override
+    def episode(self, show: str, season: int, number: int) -> str:
         for item in self.items(self.sections["Shows"], EPISODE):
             if (
                 item.get("grandparentTitle") == show
@@ -148,7 +195,8 @@ class Server(Backend):
                 return item["ratingKey"]
         raise Exception(f"no {show} s{season}e{number}")
 
-    def track(self, artist, album, number):
+    @override
+    def track(self, artist: str, album: str, number: int) -> str:
         for item in self.items(self.sections["Music"], TRACK):
             if (
                 item.get("grandparentTitle") == artist
@@ -158,23 +206,32 @@ class Server(Backend):
                 return item["ratingKey"]
         raise Exception(f"no {artist} / {album} track {number}")
 
+    @override
+    def episode_queue(self) -> tuple[int, int]:
+        # The whole show, which Plex builds as the play queue when asked properly.
+        show = FIXTURE["show"]
+        return show["total"], show["before"]
+
     # --- reading back what it thinks happened -----------------------------------
 
-    def await_progress(self, machine, item, timeout=150):
+    @override
+    def await_progress(self, item: str, timeout: int = 150) -> int | None:
         """The position the server remembers for an item, once it remembers one."""
         for _ in range(timeout // 5):
-            metadata = self.get(f"/library/metadata/{item}")["Metadata"][0]
-            if metadata.get("viewOffset"):
-                return metadata["viewOffset"]
-            machine.sleep(5)
+            metadata = self.get(f"/library/metadata/{item}").get("Metadata", [])[0]
+            offset = metadata.get("viewOffset")
+            if offset:
+                return offset
+            self.machine.sleep(5)
         return None
 
-    def await_queue(self, machine, kind: str) -> list:
+    @override
+    def await_queue(self, kind: str, item: str) -> list[str]:
         """The server's own copy of the play queue, item ids in the order it holds them.
 
         Plex builds the queue itself and names it on the timeline, so the player's
         timeline says which queue to go and read.
         """
-        line = await_timeline(machine, "playQueueID", kind)
+        line = self.await_timeline("playQueueID", kind)
         queue = self.get(f"/playQueues/{line['playQueueID']}")
         return [item["ratingKey"] for item in queue.get("Metadata", [])]

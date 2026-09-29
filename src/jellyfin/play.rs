@@ -488,8 +488,10 @@ struct Progress<'a> {
     audio_stream_index: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     subtitle_stream_index: Option<i64>,
-    /// What a controller draws as up next, and where this play sits in it. Sent with
-    /// every report because the server keeps only the last one it was told.
+    /// What is up next, and where this play sits in it. Jellyfin 12 only takes this from
+    /// the report that ends a play, so no controller sees it while the play is going;
+    /// sent with every report regardless, since it is the one place a queue can be told
+    /// and a play can end without a report of its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     now_playing_queue: Vec<InQueue<'a>>,
 }

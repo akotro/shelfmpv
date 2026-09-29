@@ -461,13 +461,13 @@ turning on for Plex: the failure when the ports are shut reads like anything but
 
 ```
 just test        # the rust suite
-nix flake check  # that, plus two vm tests that cast a real video into a real mpv
+nix flake check  # that, plus three vm tests that cast a real video into a real mpv
 ```
 
 One vm test plays out of a stub server that records what it is sent, so a timeline report
-can be asserted exactly. The other plays out of Plex Media Server itself, which shows only
-its side effects but will reject anything malformed - the only test that says the wire
-format is right rather than merely self-consistent.
+can be asserted exactly. The other two play out of Plex Media Server and Jellyfin
+themselves, which show only their side effects but will reject anything malformed - the
+only tests that say the wire format is right rather than merely self-consistent.
 
 Both need a builder offering the `kvm` and `nixos-test` system features. Plex Media Server
 is unfree, and the flake allows that for its one check rather than everywhere.

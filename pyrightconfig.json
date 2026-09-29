@@ -1,0 +1,8 @@
+{
+  "include": ["nix"],
+  // Where `__builtins__.pyi` is looked for, and what `lib.driver` is relative to.
+  "executionEnvironments": [{ "root": "nix" }],
+  // A test script runs commands for what they do far more often than for what they
+  // print, and the driver hands back the output of every one of them regardless.
+  "reportUnusedCallResult": "none"
+}

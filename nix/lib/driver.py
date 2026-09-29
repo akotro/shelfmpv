@@ -1,25 +1,34 @@
-# Talking to plexmpv, as a controller would.
+# Setting plexmpv up and looking inside the mpv it starts.
 #
-# Nothing in here knows which server plexmpv is pointed at. plexmpv presents the same cast
-# surface whatever it is browsing, which is what lets one suite of assertions run against
-# every backend: the questions a controller asks are about the player, and the player is
-# the part that does not change.
+# Nothing in here knows which server plexmpv is pointed at, or how a controller reaches
+# it - that differs by server, so it is the backend's to say. What is here is the part
+# that does not change: the unit, the config file it reads, and mpv, whose own view of
+# what it was handed is the one thing every backend can be checked against the same way.
 #
 # Read by every suite via `builtins.readFile`, so these are plain functions over a test
 # driver `Machine` rather than anything that needs importing.
 
 import json
-import xml.etree.ElementTree as ElementTree
+from typing import TypedDict, cast
 
-CAST = "http://localhost:32500"
 HOME = "/home/alice/.config/plexmpv"
 
-# Plex's protocol wants a command id that only ever goes up, and a player is entitled to
-# ignore one that repeats. Kept here so no caller has to remember it.
-_commands = iter(range(1, 10_000))
+
+class Entry(TypedDict):
+    """One entry of mpv's playlist, as much of it as anything here reads."""
+
+    filename: str
+    # Handed out in the order entries were made, never reused.
+    id: int
 
 
-def write_config(machine, config):
+class Reply(TypedDict, total=False):
+    """A line from mpv's ipc socket. Events arrive on it too, and carry no `data`."""
+
+    data: list[Entry]
+
+
+def write_config(machine: BaseMachine, config: dict[str, object]) -> None:
     """Leave behind the cached connection that signing in would have left.
 
     `plexmpv login` is an interactive flow against an account service that a test VM
@@ -32,63 +41,25 @@ def write_config(machine, config):
     machine.succeed("chown -R alice:users /home/alice/.config")
 
 
-def start_player(machine):
+def start_player(machine: BaseMachine) -> None:
     machine.wait_for_unit("user@1000.service")
     user = "su alice -c 'XDG_RUNTIME_DIR=/run/user/1000 systemctl --user {}'"
     machine.succeed(user.format("start plexmpv"))
-    machine.wait_for_open_port(32500)
 
 
-def command(machine, path, **params):
-    """One controller command, with the rising command id the protocol asks for."""
-    params["commandID"] = next(_commands)
-    query = "&".join(f"{k}={v}" for k, v in params.items())
-    return machine.succeed(f"curl -sf '{CAST}/player/{path}?{query}'")
-
-
-def play(machine, key, offset=0):
-    command(machine, "playback/playMedia", key=key, offset=offset)
+def await_mpv(machine: BaseMachine) -> None:
     machine.wait_until_succeeds("pgrep -x mpv", timeout=60)
 
 
-def stop(machine):
-    command(machine, "playback/stop")
+def await_no_mpv(machine: BaseMachine) -> None:
     machine.wait_until_fails("pgrep -x mpv", timeout=60)
 
 
-def timeline(machine, kind="video"):
-    """The attributes of one `Timeline` element, as a dict of strings.
-
-    A player publishes one element per media type and controllers read whichever they
-    care about, so this picks the one asked for rather than the first.
-    """
-    document = command(machine, "timeline/poll")
-    for line in ElementTree.fromstring(document):
-        if line.get("type") == kind:
-            return line.attrib
-    raise Exception(f"no {kind} timeline in {document}")
-
-
-def await_timeline(machine, key, kind="video", timeout=60):
-    """The timeline once it carries a value for `key`.
-
-    Several of the things a timeline reports are settled after playback starts rather than
-    with it - the play queue is built once mpv is already running - so a poll that happens
-    to be early is expected rather than a failure.
-    """
-    for _ in range(timeout // 2):
-        line = timeline(machine, kind)
-        if line.get(key):
-            return line
-        machine.sleep(2)
-    raise Exception(f"{key} never appeared on the {kind} timeline: {timeline(machine, kind)}")
-
-
-def mpv_cmdline(machine):
+def mpv_cmdline(machine: BaseMachine) -> str:
     return machine.succeed("tr '\\0' ' ' < /proc/$(pgrep -x mpv)/cmdline")
 
 
-def mpv_socket(machine):
+def mpv_socket(machine: BaseMachine) -> str:
     """Where mpv is listening, taken from mpv rather than guessed at.
 
     Read out of the running process and then reached through its own view of the
@@ -103,7 +74,7 @@ def mpv_socket(machine):
     raise Exception(f"mpv was started without an ipc socket: {arguments}")
 
 
-def mpv_playlist(machine):
+def mpv_playlist(machine: BaseMachine) -> list[Entry]:
     """What mpv was actually handed, in order.
 
     The player's own record rather than the server's, which is what makes it worth
@@ -119,13 +90,15 @@ def mpv_playlist(machine):
         f"echo '{ask}' | socat -T2 - UNIX-CONNECT:{socket}", timeout=30
     )
     for line in answer.splitlines():
-        parsed = json.loads(line)
+        parsed = cast(Reply, json.loads(line))
         if "data" in parsed:
             return parsed["data"]
     raise Exception(f"mpv would not say what its playlist is: {answer}")
 
 
-def await_mpv_playlist(machine, count, position, timeout=120):
+def await_mpv_playlist(
+    machine: BaseMachine, count: int, position: int, timeout: int = 120
+) -> list[Entry]:
     """mpv's playlist once it holds `count` entries with the chosen one at `position`.
 
     A queue is filled behind playback that has already started: the file being watched is
@@ -138,7 +111,7 @@ def await_mpv_playlist(machine, count, position, timeout=120):
     it has since been shuffled to. That is the question worth asking here: were the
     earlier episodes put in front of the one already playing, or only after it.
     """
-    playlist = []
+    playlist: list[Entry] = []
     for _ in range(timeout // 2):
         playlist = mpv_playlist(machine)
         if len(playlist) >= count:
@@ -148,5 +121,5 @@ def await_mpv_playlist(machine, count, position, timeout=120):
         machine.sleep(2)
     raise Exception(
         f"mpv settled on {json.dumps(playlist)}, which is not {count} entries "
-        f"with the chosen one at {position}"
+        + f"with the chosen one at {position}"
     )

@@ -34,9 +34,10 @@ let
 
     cd $(mktemp -d)
 
-    # Five minutes, because a server discards progress through anything only seconds
-    # long - which makes a client that reports it correctly look broken.
-    video "movies/Test Movie (2026)/Test Movie (2026).mp4" 300
+    # Six minutes, because a server discards progress through anything short - which
+    # makes a client that reports it correctly look broken. Jellyfin's line is five
+    # minutes exactly, and a file generated to be five minutes can land either side of it.
+    video "movies/Test Movie (2026)/Test Movie (2026).mp4" 360
 
     # A show of two seasons, so a queue built from the sixth episode has five episodes
     # before it and has to carry on into a second season to be complete.
