@@ -567,9 +567,20 @@ which is the server's to set up and is asked for as the first one was.
 Changing quality is therefore a restart rather than a switch - the stream carries exactly
 one variant, so there is nothing for mpv to choose between - and `App::choose_quality`
 (`src/app/playing.rs`) fetches what was playing again and starts it at the point reached. A
-subtitle inside the file is burned in by the server, named by the server's own id for it,
-because a conversion throws the track numbering `--sid` counts in away. Sidecars are
-untouched.
+subtitle inside the file is kept by the server, named by the server's own id for it,
+because a conversion throws the track numbering `--sid` counts in away: Plex burns it in,
+and Jellyfin burns in a picture subtitle and hands text back as a file mpv fetches, which
+is `handed_over` in `src/jellyfin/play.rs`. Sidecars are untouched.
+
+Changing tracks mid-conversion is therefore another conversion. `Playlist::retrack` asks for
+one on the new tracks from where the viewer is - telling Plex's file first, since Plex
+converts whichever sound track the file remembers - and `Ipc::swap` puts it in place of
+the old one: loaded straight after it, then the old one removed, so mpv's playlist position
+never moves and the session does not read the change as moving on. The old conversion is
+ended only after that, so a server that will not make the new one leaves the old one
+playing. Plex ends it the usual way; Jellyfin, which ends a conversion on the stopped
+report, is told by `DELETE /Videos/ActiveEncodings` instead, since no stopped report is
+sent for a play that is carrying on. That is jellyfin-web's own order of things.
 
 The ladder is a picture-quality ladder, so music is exempt from it and always plays as the
 file it is. That is decided per entry rather than at the menu, so a queue holding both
@@ -645,6 +656,13 @@ in between would never be shown. Starting early lets mpv decode forward onto the
 frame, at the price of the server converting a segment or two nobody watches. Like
 `--start`, it is said again for every file mpv is handed afterwards, so it never carries
 over from a conversion to a file played as it is.
+
+A sidecar cannot be said again that way: mpv's option for it is a list, which a later file
+could only add to. So the first file's goes in mpv's per-file group (`--{ --sub-file=...
+url --}`) and ends with that file, and every later one appends its own as a single item
+(`sub-files-append`) - given as the list itself, a url is split at its colons and none of
+it loads. Each file opens with its own subtitle and nobody else's, which is also what lets
+a conversion swapped in on other tracks show the subtitle it was asked for.
 
 ### Skipping intros and credits
 

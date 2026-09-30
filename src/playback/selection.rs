@@ -104,6 +104,12 @@ impl Selection {
         if !slot.changed(n) {
             return None;
         }
+        // mpv counts a conversion's tracks, not the file's, so its number names no stream
+        // of the server's. The way to other tracks there is to ask for another conversion.
+        if self.converted.is_some() {
+            tracing::debug!(audio, track = n, "not the file's numbering: a conversion");
+            return None;
+        }
 
         let part_id = self.part_id.clone()?;
         let ids = if audio {
@@ -211,6 +217,22 @@ mod tests {
             selection.picked(),
             picked("102", Pick::Stream("201".into()))
         );
+    }
+
+    /// mpv's second sound track in a conversion is no track of the file's; written back,
+    /// it would name the file's second one to the server.
+    #[test]
+    fn nothing_mpv_changes_in_a_conversion_is_written_back() {
+        let mut entry = playing(Some(tracks(Some(1), Subtitle::Off)));
+        entry.playable = Some(conversion("abc"));
+        let mut selection = Selection::new(&entry);
+
+        settled(&mut selection);
+        assert_eq!(
+            selection.on_event(mpv::Event::Aid(mpv::Track::Number(2))),
+            None
+        );
+        assert_eq!(selection.picked().audio.as_deref(), Some("101"));
     }
 
     #[test]

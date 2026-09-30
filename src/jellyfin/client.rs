@@ -90,6 +90,11 @@ impl Http {
         })
     }
 
+    /// What the server knows this player by, and files its conversions under.
+    pub(super) fn device_id(&self) -> &str {
+        &self.client_id
+    }
+
     /// The one header Jellyfin reads everything about a client off, token included.
     ///
     /// `DeviceId` is the same stable id Plex is given, because Jellyfin attributes
@@ -275,6 +280,10 @@ impl Server {
 
     pub(super) fn get(&self, path: &str) -> RequestBuilder {
         self.request(Verb::GET, path)
+    }
+
+    pub(super) fn device_id(&self) -> &str {
+        self.http.device_id()
     }
 
     /// The header every request is let in by, for handing to mpv.

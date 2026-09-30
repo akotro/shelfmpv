@@ -25,6 +25,10 @@ pub struct StreamIds {
     /// The server's id for the sidecar handed to mpv, if one was. mpv numbers it straight
     /// after the subtitles in the file.
     pub sidecar: Option<String>,
+    /// Where that sidecar is fetched from. Kept apart from the subtitle chosen, so that a
+    /// conversion switched off the sidecar and onto a subtitle inside the file can be
+    /// switched back again.
+    pub sidecar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,9 +46,9 @@ impl Tracks {
         if part.streams.is_empty() {
             return None;
         }
+        let subtitle = subtitle(server, &part.streams);
         Some(Self {
             audio: position(&part.streams, Track::Audio),
-            subtitle: subtitle(server, &part.streams),
             ids: StreamIds {
                 audio: ids(&part.streams, Track::Audio),
                 subtitle: ids(&part.streams, Track::Subtitle),
@@ -54,8 +58,59 @@ impl Tracks {
                     .find(|s| s.kind == Some(Track::Subtitle) && s.selected == Some(true))
                     .filter(|s| s.external.is_some())
                     .and_then(|s| s.id.clone()),
+                sidecar_url: match &subtitle {
+                    Subtitle::External(url) => Some(url.clone()),
+                    _ => None,
+                },
             },
+            subtitle,
         })
+    }
+
+    /// The same tracks with a controller's picks made, by the server's ids. A pick that
+    /// names nothing this file has is left unmade, and said so.
+    ///
+    /// The only sidecar that can be picked is the one handed to mpv at the start, since
+    /// that is the only one whose url is known.
+    pub fn picking(&self, audio: Option<&str>, subtitle: Option<&Pick>) -> Tracks {
+        let mut tracks = self.clone();
+        if let Some(id) = audio {
+            match self.number(Track::Audio, id) {
+                Some(n) => tracks.audio = Some(n),
+                None => tracing::info!("no audio track {id} in this file"),
+            }
+        }
+        match subtitle {
+            None => {}
+            Some(Pick::Off) => tracks.subtitle = Subtitle::Off,
+            Some(Pick::Stream(id)) => match self.number(Track::Subtitle, id) {
+                Some(n) => tracks.subtitle = Subtitle::Embedded(n),
+                None => match (&self.ids.sidecar, &self.ids.sidecar_url) {
+                    (Some(sidecar), Some(url)) if sidecar == id => {
+                        tracks.subtitle = Subtitle::External(url.clone());
+                    }
+                    _ => tracing::info!("no subtitle track {id} in this file"),
+                },
+            },
+        }
+        tracks
+    }
+
+    /// What mpv is told to select, as `aid` and `sid`, for a file handed over with a
+    /// subtitle file of its own or without.
+    ///
+    /// A conversion holds only the tracks the server put in it: the one sound track asked
+    /// for, and no subtitle tracks at all. Numbered as in the file, the second sound track
+    /// would be `aid=2` in a stream that has one - which mpv answers by selecting no sound
+    /// at all. So there mpv takes what it is given, and shows a subtitle only where it
+    /// was handed one to fetch - a sidecar, or one the server lifted out of the file for
+    /// the conversion. Anything else asked for is burned into the picture, or is off.
+    pub fn args(&self, converted: bool, sidecar: bool) -> [String; 2] {
+        if !converted {
+            return [self.audio_arg(), self.subtitle_arg()];
+        }
+        let subtitle = if sidecar { "auto" } else { "no" };
+        ["auto".into(), subtitle.into()]
     }
 
     pub fn audio_arg(&self) -> String {
@@ -73,10 +128,11 @@ impl Tracks {
 
     /// The server's id for the chosen subtitle, where it is a track inside the file.
     ///
-    /// What the server has to be told to burn one in, which is the only way to keep a
-    /// subtitle through a conversion: `sid` counts tracks in the original file, and a
-    /// re-encoded stream does not have them. A sidecar needs none of this - mpv fetches
-    /// it itself and lays it over whatever it is playing.
+    /// What the server has to be told to keep one through a conversion: `sid` counts
+    /// tracks in the original file, and a converted stream does not have them. Plex burns
+    /// it into the picture; Jellyfin burns in a picture subtitle and hands text back as a
+    /// file of its own. A sidecar needs none of this - mpv fetches it itself and lays it
+    /// over whatever it is playing.
     pub fn burned(&self) -> Option<&str> {
         match self.subtitle {
             Subtitle::Embedded(n) => self
@@ -359,5 +415,62 @@ mod tests {
     #[test]
     fn a_listing_without_streams_leaves_mpv_to_its_own_defaults() {
         assert_eq!(Tracks::from_part(&test_server(), &part(vec![])), None);
+    }
+
+    #[test]
+    fn a_controller_picks_tracks_by_the_servers_ids() {
+        let tracks = tracks(Some(1), Subtitle::Off);
+
+        let picked = tracks.picking(Some("102"), Some(&Pick::Stream("201".into())));
+
+        assert_eq!(picked.audio, Some(2));
+        assert_eq!(picked.subtitle, Subtitle::Embedded(1));
+        assert_eq!(picked.ids, tracks.ids, "still the same file");
+    }
+
+    #[test]
+    fn a_pick_of_nothing_in_the_file_is_left_unmade() {
+        let tracks = tracks(Some(1), Subtitle::Embedded(2));
+
+        let picked = tracks.picking(Some("999"), Some(&Pick::Stream("998".into())));
+
+        assert_eq!(picked, tracks);
+    }
+
+    /// A conversion can be switched off the sidecar and onto something else, and then
+    /// back, because where the sidecar comes from outlives its being chosen.
+    #[test]
+    fn the_sidecar_can_be_picked_again_once_it_was_left() {
+        let url = "http://server/subs.srt".to_string();
+        let tracks = tracks(Some(1), Subtitle::External(url.clone()));
+
+        let off = tracks.picking(None, Some(&Pick::Off));
+        assert_eq!(off.subtitle, Subtitle::Off);
+        assert_eq!(off.sub_file(), None, "no stale sidecar left on");
+
+        let back = off.picking(None, Some(&Pick::Stream("900".into())));
+        assert_eq!(back.subtitle, Subtitle::External(url));
+        assert_eq!(back.audio, Some(1), "the sound was not asked about");
+    }
+
+    /// A conversion carries one sound track and no subtitle tracks, so the file's numbers
+    /// would point mpv at tracks the stream does not have.
+    #[test]
+    fn mpv_takes_what_a_conversion_holds_rather_than_the_files_numbering() {
+        let embedded = tracks(Some(2), Subtitle::Embedded(2));
+        assert_eq!(
+            embedded.args(false, false),
+            ["2".to_string(), "2".to_string()]
+        );
+        assert_eq!(
+            embedded.args(true, false),
+            ["auto".to_string(), "no".to_string()],
+            "burned into the picture"
+        );
+        assert_eq!(
+            embedded.args(true, true),
+            ["auto".to_string(), "auto".to_string()],
+            "lifted out of the file, and fetched and selected by mpv"
+        );
     }
 }

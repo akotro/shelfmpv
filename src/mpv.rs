@@ -154,22 +154,21 @@ impl Ipc {
         options.insert("start".into(), json!(start_secs.to_string()));
         // Same reasoning as `start`: --aid/--sid are global, so a queued episode has to
         // state its own tracks or it inherits the first episode's.
-        options.insert(
-            "aid".into(),
-            json!(tracks.map_or("auto".into(), Tracks::audio_arg)),
-        );
-        options.insert(
-            "sid".into(),
-            json!(tracks.map_or("auto".into(), Tracks::subtitle_arg)),
-        );
+        let [aid, sid] = tracks.map_or(["auto".into(), "auto".into()], |t| {
+            t.args(converted, sidecar.is_some())
+        });
+        options.insert("aid".into(), json!(aid));
+        options.insert("sid".into(), json!(sid));
         // And again: set at launch for a conversion, it would carry over to a file that
         // is not one.
         options.insert(
             "hr-seek-demuxer-offset".into(),
             json!(if converted { CONVERSION_SEEK_LEAD } else { "0" }),
         );
+        // Appended as one item: `sub-files` is a list mpv splits at every colon, which
+        // takes a url apart at its scheme and never loads any of it.
         if let Some(url) = sidecar {
-            options.insert("sub-files".into(), json!(url));
+            options.insert("sub-files-append".into(), json!(url));
         }
         if let Some((option, value)) = per_file(&self.headers, headers) {
             options.insert(option.into(), json!(value));
@@ -180,6 +179,18 @@ impl Ipc {
         };
         self.send(json!(["loadfile", url, flag, index, options]))
             .await
+    }
+
+    /// Put a file in place of the one at `pos`, which is the one playing.
+    ///
+    /// The new file goes in straight after it, and taking the old one out plays whatever
+    /// follows - the new one. mpv's playlist position never moves, so nothing reads this
+    /// as moving on to the next entry. The old one is named by position rather than as
+    /// the current one, so that if mpv had moved on in the meantime it is still the old
+    /// one that goes and the rest stay where they are.
+    pub async fn swap(&mut self, open: Open<'_>, pos: usize) -> Result<()> {
+        self.load(open, Some(pos + 1)).await?;
+        self.send(json!(["playlist-remove", pos])).await
     }
 
     pub async fn set_pause(&mut self, paused: bool) -> Result<()> {
@@ -424,11 +435,9 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
         args.push(format!("--hr-seek-demuxer-offset={CONVERSION_SEEK_LEAD}"));
     }
     if let Some(tracks) = open.tracks {
-        args.push(format!("--aid={}", tracks.audio_arg()));
-        args.push(format!("--sid={}", tracks.subtitle_arg()));
-    }
-    if let Some(url) = open.sidecar {
-        args.push(format!("--sub-file={url}"));
+        let [aid, sid] = tracks.args(open.converted, open.sidecar.is_some());
+        args.push(format!("--aid={aid}"));
+        args.push(format!("--sid={sid}"));
     }
     // Last, so where they collide with ours the user's win, and before the url, which
     // mpv takes as the thing to play rather than as an option.
@@ -440,7 +449,19 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
     for header in open.headers {
         args.push(format!("--http-header-fields-append={header}"));
     }
-    args.push(open.url.into());
+    // The sidecar is this file's alone. Given plainly, `--sub-file` is global like the
+    // rest, and every file after it - the next episode, or this one on other tracks -
+    // would open with this subtitle as well as its own. mpv's per-file group keeps it to
+    // the one url.
+    match open.sidecar {
+        Some(sidecar) => args.extend([
+            "--{".into(),
+            format!("--sub-file={sidecar}"),
+            open.url.into(),
+            "--}".into(),
+        ]),
+        None => args.push(open.url.into()),
+    }
     args
 }
 
@@ -829,6 +850,32 @@ mod tests {
         );
     }
 
+    /// The second sound track of the file is the only one in its conversion, and
+    /// `--aid=2` there would play it silent.
+    #[test]
+    fn a_conversion_is_opened_on_the_tracks_it_holds() {
+        let args = args(
+            &Settings::default(),
+            std::path::Path::new("/tmp/plexmpv.sock"),
+            Open {
+                headers: &[],
+                sidecar: None,
+                url: "http://server:8096/videos/x/master.m3u8",
+                title: "Stalker",
+                start_secs: 0.0,
+                tracks: Some(&Tracks {
+                    audio: Some(2),
+                    subtitle: crate::playback::Subtitle::Off,
+                    ids: Default::default(),
+                }),
+                kind: Kind::Video,
+                converted: true,
+            },
+        );
+        assert!(args.contains(&"--aid=auto".into()), "{args:?}");
+        assert!(args.contains(&"--sid=no".into()), "{args:?}");
+    }
+
     #[test]
     fn a_subtitle_that_is_its_own_file_is_handed_to_mpv_as_a_url() {
         let args = args(
@@ -851,9 +898,15 @@ mod tests {
                 converted: false,
             },
         );
-        assert!(
-            args.contains(&"--sub-file=http://server:32400/subs.srt".into()),
-            "{args:?}"
+        assert_eq!(
+            args[args.len() - 4..],
+            [
+                "--{",
+                "--sub-file=http://server:32400/subs.srt",
+                "http://server:32400/file.mkv",
+                "--}",
+            ],
+            "for this file only, not every one after it"
         );
     }
 }

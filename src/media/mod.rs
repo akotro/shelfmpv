@@ -144,13 +144,14 @@ pub struct Wanted<'a> {
     pub file: Option<&'a str>,
     /// Where to start, so a conversion can begin there rather than at the top.
     pub start_ms: i64,
-    /// Whether the tracks below are known at all. Without it, no subtitle to burn in
-    /// would read the same as nobody having said.
+    /// Whether the tracks below are known at all. Without it, no subtitle to keep would
+    /// read the same as nobody having said.
     pub tracks_known: bool,
     /// The sound track to play, by the server's id for it.
     pub audio: Option<String>,
-    /// A subtitle to burn into the picture, where one is wanted and mpv cannot lay it over
-    /// the top itself. Only ever a stream of the file being converted.
+    /// A subtitle to keep through a conversion, which the server either burns into the
+    /// picture or hands back as a file of its own. Only ever a stream of the file being
+    /// converted.
     pub subtitle: Option<String>,
     /// A subtitle file to fetch alongside, already a url.
     pub sidecar: Option<&'a str>,

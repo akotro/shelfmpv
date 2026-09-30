@@ -4,13 +4,13 @@ use crate::event::Playback;
 use std::sync::Arc;
 
 use crate::media::progress::Placed;
-use crate::media::{Built, Follow, Item};
+use crate::media::{Built, Change, Follow, Item, Pick};
 use crate::mpv::Ipc;
 use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 
 use super::entry::with_markers;
-use super::{gone, Entry};
+use super::{gone, Entry, Tracks};
 use crate::server::Server;
 
 /// The files handed to mpv, and which one is playing. Kept in step with mpv's own
@@ -100,6 +100,66 @@ impl Playlist {
         let previous = self.entries[self.pos].clone();
         self.pos = pos;
         Some(previous)
+    }
+
+    /// Go on with what is playing on other tracks, from `at_ms`, by asking the server for
+    /// it afresh and swapping that in for the file mpv has. For a conversion, whose tracks
+    /// are the server's to put in it: mpv has only the ones it was sent.
+    ///
+    /// The old conversion is ended only once the new one is in mpv's hands, so a server
+    /// that will not make the new one leaves the play going as it was. `false` when
+    /// nothing changed.
+    pub(super) async fn retrack(
+        &mut self,
+        server: &Server,
+        ipc: &mut Ipc,
+        tracks: Tracks,
+        at_ms: i64,
+    ) -> bool {
+        let mut entry = self.entries[self.pos].clone();
+        // Plex converts whichever sound track the file has been told to remember, so the
+        // choice has to be made there before the conversion is asked for.
+        if let Some(part_id) = entry.part_id.clone() {
+            let picked = tracks.asked();
+            let change = Change {
+                part_id,
+                audio_stream_id: picked.audio,
+                subtitle_stream_id: picked.subtitle.map(|pick| match pick {
+                    // Plex's spelling of no subtitle.
+                    Pick::Off => "0".into(),
+                    Pick::Stream(id) => id,
+                }),
+            };
+            if let Err(e) = server.select_streams(&change).await {
+                tracing::warn!("could not remember the tracks for {}: {e:#}", entry.title);
+            }
+        }
+        entry.tracks = Some(tracks);
+        entry.start_ms = at_ms;
+        let playable = match server.resolve(&entry.wanted(self.quality)).await {
+            Ok(playable) => playable,
+            Err(e) => {
+                tracing::warn!("could not change the tracks of {}: {e:#}", entry.title);
+                return false;
+            }
+        };
+        entry.settle(playable);
+        let Some(open) = entry.opened() else {
+            return false;
+        };
+        if let Err(e) = ipc.swap(open, self.pos).await {
+            tracing::warn!("could not change the tracks of {}: {e:#}", entry.title);
+            return false;
+        }
+        entry.log_how();
+
+        let old = std::mem::replace(&mut self.entries[self.pos], entry);
+        if let Some(session) = old.playable.and_then(|playable| playable.session) {
+            if let Err(e) = server.abandon(&session).await {
+                tracing::warn!("could not stop converting {}: {e:#}", old.title);
+            }
+        }
+        true
     }
 
     /// Ask the server what follows the chosen item and hand mpv the lot. Working out
@@ -697,6 +757,207 @@ mod tests {
             ]
         );
         assert_eq!(playlist.current().item.queue.len(), 6, "the queue is told");
+    }
+
+    /// Every command mpv was sent, in order.
+    async fn commands(mpv: tokio::net::UnixStream) -> Vec<serde_json::Value> {
+        let mut sent = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(mpv), &mut sent)
+            .await
+            .expect("readable");
+        sent.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["command"].clone())
+            .collect()
+    }
+
+    /// The second of two entries, playing as a Jellyfin conversion under `ps1` on the
+    /// first of its two sound tracks.
+    fn converting(server: &Server) -> Playlist {
+        let converted = |id: &str, n: i64| {
+            let mut entry = Entry::from_metadata(server, &episode(id, n)).expect("playable");
+            entry.part_id = Some("src".into());
+            entry.tracks = Some(Tracks {
+                ids: crate::playback::StreamIds {
+                    audio: vec!["1".into(), "2".into()],
+                    subtitle: vec!["3".into()],
+                    ..Default::default()
+                },
+                ..tracks(Some(1), crate::playback::Subtitle::Off)
+            });
+            entry.settle(conversion("ps1"));
+            entry
+        };
+        let mut playlist = Playlist::new(converted("w", 1), None, Quality::Original);
+        playlist.push_for_test(converted("x", 2));
+        playlist.move_to(1);
+        playlist
+    }
+
+    /// Other tracks in a conversion are another conversion: asked for from where the
+    /// viewer is, put in place of the file mpv has, and the old one ended - after, so
+    /// that the play does not stop while the new one is set up.
+    #[tokio::test]
+    async fn other_tracks_in_a_conversion_are_a_new_conversion_in_its_place() {
+        use wiremock::matchers::{body_partial_json, query_param};
+
+        let jellyfin = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/Items/x/PlaybackInfo"))
+            .and(body_partial_json(json!({
+                "MediaSourceId": "src",
+                "AudioStreamIndex": 2,
+                "SubtitleStreamIndex": 3,
+                "StartTimeTicks": 900_000_000,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "PlaySessionId": "ps2",
+                "MediaSources": [{
+                    "Id": "src",
+                    "SupportsDirectPlay": false,
+                    "SupportsDirectStream": false,
+                    "TranscodingUrl": "/videos/x/master.m3u8?PlaySessionId=ps2",
+                    "MediaStreams": [{
+                        "Type": "Subtitle",
+                        "Index": 3,
+                        "DeliveryMethod": "External",
+                        "DeliveryUrl": "/Videos/x/src/Subtitles/3/0/Stream.subrip",
+                    }],
+                }],
+            })))
+            .expect(1)
+            .mount(&jellyfin)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/Videos/ActiveEncodings"))
+            .and(query_param("deviceId", "plexmpv-test"))
+            .and(query_param("playSessionId", "ps1"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&jellyfin)
+            .await;
+        let server = jellyfin_at(&jellyfin);
+        let mut playlist = converting(&server);
+        let wanted = playlist.current().tracks.as_ref().unwrap();
+        let wanted = wanted.picking(Some("2"), Some(&Pick::Stream("3".into())));
+
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        let changed = playlist.retrack(&server, &mut ipc, wanted, 90_000).await;
+        drop(ipc);
+
+        assert!(changed);
+        let sent = commands(theirs).await;
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0][0], "loadfile");
+        assert!(
+            sent[0][1].as_str().unwrap().contains("PlaySessionId=ps2"),
+            "{sent:?}"
+        );
+        assert_eq!(sent[0][3], 2, "straight after the one playing");
+        assert_eq!(sent[0][4]["aid"], "auto", "{sent:?}");
+        let subtitle = format!(
+            "{}/Videos/x/src/Subtitles/3/0/Stream.subrip",
+            jellyfin.uri()
+        );
+        assert_eq!(
+            sent[0][4]["sub-files-append"], subtitle,
+            "lifted out of the file"
+        );
+        assert_eq!(sent[0][4]["sid"], "auto", "and shown");
+        assert_eq!(sent[1], json!(["playlist-remove", 1]));
+
+        let current = playlist.current();
+        assert_eq!(current.item.id, "x");
+        assert_eq!(current.tracks.as_ref().unwrap().audio, Some(2));
+        assert_eq!(current.start_ms, 90_000);
+        assert_eq!(
+            current.item.settled.play_session.as_deref(),
+            Some("ps2"),
+            "reported on"
+        );
+        assert_eq!(keys(&playlist.entries), ["w", "x"]);
+    }
+
+    /// Plex converts whichever sound track the file remembers, so the choice is made on
+    /// the file before the new conversion is asked for, and the old one is stopped by the
+    /// name it was started under.
+    #[tokio::test]
+    async fn plex_is_told_the_tracks_before_it_is_asked_to_convert_again() {
+        use wiremock::matchers::query_param;
+
+        let plex = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/library/parts/77"))
+            .and(query_param("audioStreamID", "102"))
+            .and(query_param("subtitleStreamID", "0"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&plex)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/stop"))
+            .and(query_param("session", "abc"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&plex)
+            .await;
+        let server = against(&plex);
+        let mut entry = playing(Some(tracks(Some(1), crate::playback::Subtitle::Off)));
+        entry.settle(conversion("abc"));
+        let mut playlist = Playlist::new(entry, None, Quality::Capped(crate::quality::LADDER[3]));
+        let wanted = playlist.current().tracks.as_ref().unwrap();
+        let wanted = wanted.picking(Some("102"), None);
+
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        assert!(playlist.retrack(&server, &mut ipc, wanted, 5_000).await);
+        drop(ipc);
+
+        let sent = commands(theirs).await;
+        let url = sent[0][1].as_str().unwrap();
+        assert!(url.contains("/transcode/universal/start.m3u8"), "{url}");
+        assert!(
+            !url.contains("session=abc"),
+            "a conversion of its own: {url}"
+        );
+        assert_eq!(sent[1], json!(["playlist-remove", 0]));
+    }
+
+    /// A server that will not make the new conversion leaves the old one playing, on
+    /// the tracks it was on.
+    #[tokio::test]
+    async fn a_conversion_the_server_will_not_make_leaves_the_old_one_going() {
+        let jellyfin = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/Items/x/PlaybackInfo"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&jellyfin)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/Videos/ActiveEncodings"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&jellyfin)
+            .await;
+        let server = jellyfin_at(&jellyfin);
+        let mut playlist = converting(&server);
+        let wanted = playlist
+            .current()
+            .tracks
+            .as_ref()
+            .unwrap()
+            .picking(Some("2"), None);
+
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let mut ipc = Ipc::new(ours);
+        let changed = playlist.retrack(&server, &mut ipc, wanted, 90_000).await;
+        drop(ipc);
+
+        assert!(!changed);
+        assert_eq!(commands(theirs).await, Vec::<serde_json::Value>::new());
+        let current = playlist.current();
+        assert_eq!(current.tracks.as_ref().unwrap().audio, Some(1));
+        assert_eq!(current.item.settled.play_session.as_deref(), Some("ps1"));
     }
 
     /// Something that was never in a queue is given a place in the one it now heads, or

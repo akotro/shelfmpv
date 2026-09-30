@@ -289,6 +289,17 @@ impl Server {
         }
     }
 
+    /// End a conversion that playback has moved off while it goes on - the one a change of
+    /// tracks leaves behind. On Plex that is the same as the end of a play. Jellyfin ends a
+    /// conversion on the stopped report, and none is sent for this one, so it is ended by
+    /// name, as jellyfin-web does on the same change.
+    pub async fn abandon(&self, session: &Session) -> Result<()> {
+        match self {
+            Self::Plex(plex) => plex.stop(session).await,
+            Self::Jellyfin(jellyfin) => jellyfin.abandon(session).await,
+        }
+    }
+
     /// Remember a track choice, where the server can.
     pub async fn select_streams(&self, change: &Change) -> Result<()> {
         match self {

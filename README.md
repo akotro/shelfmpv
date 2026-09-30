@@ -271,10 +271,13 @@ settled when it is asked for, so changing one means asking for another.
 
 Two things to know before turning it on:
 
-- A subtitle inside the file is painted into the picture by the server, because a
-  conversion throws the original track numbering away. Changing subtitle track is then a
-  restart rather than a keypress in mpv. Sidecar subtitles are unaffected: mpv fetches
-  those itself and lays them over whatever it is playing.
+- A conversion carries only the tracks asked for, so switching audio or subtitle track
+  in mpv itself does nothing useful. Pick them from a controller (the Plex or Jellyfin
+  app) instead: the server is asked for a new conversion, and playback carries on from
+  the same point after a moment. A subtitle inside the file is painted into the picture
+  by the server, or on Jellyfin, where it is text, handed over as a file of its own.
+  Sidecar subtitles are unaffected: mpv fetches those itself and lays them over whatever
+  it is playing.
 - Converting is work your server does, for as long as you watch. `original` asks nothing
   of it.
 

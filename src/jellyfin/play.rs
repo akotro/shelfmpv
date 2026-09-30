@@ -105,6 +105,10 @@ impl Server {
                 let (video, audio, reasons) = targets(path);
                 let method = method(&source, &video, &audio, &reasons, wanted.audio.as_deref());
                 let mut playable = self.fetched(wanted, format!("{}{path}", self.base), None);
+                if playable.sidecar.is_none() {
+                    playable.sidecar = handed_over(&source, wanted.subtitle.as_deref())
+                        .map(|path| format!("{}{path}", self.base));
+                }
                 playable.method = method;
                 playable.reasons = reasons;
                 playable.source = id;
@@ -187,6 +191,22 @@ impl Server {
 
     /// Nothing to end: the stopped report is what makes the server stop converting.
     pub async fn stop(&self, _session: &Session) -> Result<()> {
+        Ok(())
+    }
+
+    /// End a conversion no stopped report will be sent for. The server files conversions
+    /// by the device and the play session they were asked for under.
+    pub async fn abandon(&self, session: &Session) -> Result<()> {
+        let path = "/Videos/ActiveEncodings";
+        self.request(Verb::DELETE, path)
+            .query(&[
+                ("deviceId", self.device_id()),
+                ("playSessionId", session.id()),
+            ])
+            .send()
+            .await
+            .with_context(|| format!("DELETE {path}"))?
+            .error_for_status()?;
         Ok(())
     }
 
@@ -353,17 +373,36 @@ fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
         if let Some(audio) = audio {
             body.insert("AudioStreamIndex".into(), json!(audio));
         }
+        // The converted stream carries no subtitle tracks for mpv to show, so the server
+        // keeps one through a conversion its own way, and says which in its answer: text
+        // lifted out as a file of its own, a picture burned in. It will burn text in too
+        // if asked to always burn, but only where it re-encodes the picture, which is
+        // not known until the conversion starts - so the answer would still say "a file",
+        // and mpv would show both.
         if let Some(subtitle) = subtitle {
             body.insert("SubtitleStreamIndex".into(), json!(subtitle));
-            // A subtitle to keep through a conversion has to be in the picture: the
-            // converted stream carries no tracks of its own for mpv to show.
-            body.insert("AlwaysBurnInSubtitleWhenTranscoding".into(), json!(true));
         }
     } else if wanted.tracks_known && wanted.subtitle.is_none() && wanted.quality.converts() {
         // "No subtitle" is true of every version, so it pins none.
         body.insert("SubtitleStreamIndex".into(), json!(-1));
     }
     Value::Object(body)
+}
+
+/// The subtitle a conversion was asked to keep, where the server lifted it out of the file
+/// rather than burning it in: the path to fetch it at.
+///
+/// Only a subtitle inside the file gets here, so the path is always one of the server's
+/// own - one given whole is some other server's, and is not fetched with our token.
+fn handed_over(source: &MediaSource, subtitle: Option<&str>) -> Option<String> {
+    let index = subtitle?.parse::<i64>().ok()?;
+    source
+        .media_streams
+        .iter()
+        .find(|stream| stream.index == Some(index))
+        .filter(|stream| stream.delivery_method.as_deref() == Some("External"))
+        .and_then(|stream| stream.delivery_url.clone())
+        .filter(|url| url.starts_with('/'))
 }
 
 /// Which version to play: the best one the server will send as it stands, and failing that
@@ -565,6 +604,10 @@ mod tests {
         }
     }
 
+    fn body_lacks(body: &Value, key: &str) -> bool {
+        body.get(key).is_none()
+    }
+
     fn source(json: Value) -> MediaSource {
         serde_json::from_value(json).expect("parses")
     }
@@ -623,7 +666,10 @@ mod tests {
         );
         assert_eq!(burned["SubtitleStreamIndex"], 3);
         assert_eq!(burned["MediaSourceId"], "src");
-        assert_eq!(burned["AlwaysBurnInSubtitleWhenTranscoding"], true);
+        assert!(
+            body_lacks(&burned, "AlwaysBurnInSubtitleWhenTranscoding"),
+            "the server's own choice, which its answer describes"
+        );
     }
 
     #[test]
@@ -712,6 +758,53 @@ mod tests {
             "user".into(),
             "TOKEN".into(),
         )
+    }
+
+    /// A text subtitle kept through a conversion comes back as a file of its own - which
+    /// mpv then has to be given, or the conversion plays with none. One the server burns
+    /// in says so. Measured against a live 12.1 server.
+    #[test]
+    fn a_subtitle_lifted_out_for_a_conversion_is_handed_to_mpv() {
+        let converted = |method: &str| {
+            source(json!({
+                "Id": "src",
+                "TranscodingUrl": "/videos/m1/master.m3u8?VideoCodec=h264&AudioCodec=aac",
+                "MediaStreams": [
+                    { "Type": "Video", "Index": 0, "Codec": "h264" },
+                    { "Type": "Audio", "Index": 1, "Codec": "aac" },
+                    { "Type": "Subtitle", "Index": 3, "Codec": "subrip",
+                      "DeliveryMethod": "External",
+                      "DeliveryUrl": "/Videos/m1/src/Subtitles/3/0/Stream.subrip" },
+                    { "Type": "Subtitle", "Index": 4, "Codec": "subrip",
+                      "DeliveryMethod": method,
+                      "DeliveryUrl": "/Videos/m1/src/Subtitles/4/0/Stream.subrip" },
+                ]
+            }))
+        };
+        let asked = Wanted {
+            quality: "4 Mbps".parse().unwrap(),
+            subtitle: Some("4".into()),
+            ..wanted()
+        };
+
+        let handed = somewhere().settle(&asked, converted("External"));
+        assert_eq!(
+            handed.sidecar.as_deref(),
+            Some("https://jf.example/Videos/m1/src/Subtitles/4/0/Stream.subrip"),
+            "the one asked for, not the first on offer"
+        );
+
+        let burned = somewhere().settle(&asked, converted("Encode"));
+        assert_eq!(burned.sidecar, None, "in the picture already");
+
+        let none = somewhere().settle(
+            &Wanted {
+                subtitle: None,
+                ..asked
+            },
+            converted("External"),
+        );
+        assert_eq!(none.sidecar, None, "none was asked for");
     }
 
     /// When the token can travel in a header, and where it goes when it cannot.

@@ -253,6 +253,9 @@ pub struct MediaStream {
     pub is_default: Option<bool>,
     pub is_external: Option<bool>,
     pub delivery_url: Option<String>,
+    /// How `PlaybackInfo` means a subtitle to reach the player: `External` as a file of
+    /// its own at `DeliveryUrl`, `Encode` burned into the picture.
+    pub delivery_method: Option<String>,
     /// Where a sidecar lives. A url for a subtitle held somewhere else entirely, which is
     /// what `IsExternalUrl` says.
     pub path: Option<String>,

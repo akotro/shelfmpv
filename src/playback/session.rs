@@ -170,15 +170,13 @@ async fn obey(ipc: &mut Ipc, command: Command, paused: bool, current: &Entry) {
         Command::SetStreams { audio, subtitle } => {
             // mpv numbers the tracks of each kind in the file from one, and knows nothing
             // of the server's ids. A conversion has only the tracks the server put in it,
-            // numbered afresh, so the file's order says nothing about them.
-            let tracks = current.tracks.as_ref().filter(|_| {
-                current
-                    .playable
-                    .as_ref()
-                    .is_none_or(|playable| playable.method == Method::Direct)
-            });
-            let Some(tracks) = tracks else {
+            // numbered afresh, so its tracks are changed by asking for another one.
+            if converted(current) {
                 tracing::info!("cannot change tracks: the stream is not the file as it stands");
+                return;
+            }
+            let Some(tracks) = &current.tracks else {
+                tracing::info!("cannot change tracks: this file's are not known");
                 return;
             };
             let mut result = Ok(());
@@ -279,6 +277,23 @@ async fn session(
             Some(command) = commands.recv() => {
                 match command {
                     Command::Add { ids, next } => playlist.add(&server, &mut ipc, ids, next).await,
+                    Command::SetStreams { audio, subtitle } if converted(playlist.current()) => {
+                        let current = playlist.current();
+                        let Some(tracks) = &current.tracks else {
+                            tracing::info!("cannot change tracks: this file's are not known");
+                            continue;
+                        };
+                        let wanted = tracks.picking(audio.as_deref(), subtitle.as_ref());
+                        if wanted == *tracks {
+                            continue;
+                        }
+                        let at_ms = reporter.position_ms();
+                        if playlist.retrack(&server, &mut ipc, wanted, at_ms).await {
+                            // Asked afresh, so mpv's first word on the new file's tracks is
+                            // confirmation, as it is for any file.
+                            selection = Selection::new(playlist.current());
+                        }
+                    }
                     command => obey(&mut ipc, command, reporter.paused(), playlist.current()).await,
                 }
                 continue;
@@ -403,6 +418,14 @@ async fn session(
     Ok((report, item))
 }
 
+/// Whether mpv is being sent a conversion of this entry rather than the file as it stands.
+fn converted(entry: &Entry) -> bool {
+    entry
+        .playable
+        .as_ref()
+        .is_some_and(|playable| playable.method != Method::Direct)
+}
+
 /// The play as a report should describe it: on the tracks mpv is on now, which the viewer
 /// may have changed since it started.
 fn reported(item: &Playing, selection: &Selection) -> Playing {
@@ -495,7 +518,8 @@ mod tests {
         assert_eq!(sent, Vec::<String>::new());
     }
 
-    /// A conversion carries only the tracks the server put in it, numbered afresh.
+    /// A conversion carries only the tracks the server put in it, numbered afresh, so the
+    /// file's numbering is no way to switch between them.
     #[tokio::test]
     async fn a_remotes_track_choice_is_not_guessed_at_in_a_conversion() {
         let mut current = fixtures::playing(Some(fixtures::tracks(Some(1), Subtitle::Off)));
