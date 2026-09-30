@@ -354,6 +354,18 @@ impl Server {
         }
     }
 
+    /// An item played to its end, told to a server that would not otherwise count it
+    /// watched. Plex marks a play watched by a rule of its own over the reports, and a
+    /// real one was seen not to for a film reported stopped a fifth of a second from its
+    /// end - so a player has to say, as plex-mpv-shim does. Jellyfin's stopped report is
+    /// enough: it counts anything stopped near the end.
+    pub async fn finished(&self, id: &str) -> Result<()> {
+        match self {
+            Self::Plex(plex) => plex.mark(id, true).await,
+            Self::Jellyfin(_) => Ok(()),
+        }
+    }
+
     pub async fn mark(&self, id: &str, watched: bool) -> Result<()> {
         match self {
             Self::Plex(plex) => plex.mark(id, watched).await,

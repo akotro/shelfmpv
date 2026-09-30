@@ -425,8 +425,11 @@ async fn a_progress_ping_carries_everything_plex_needs_to_resume() {
     assert!(requests[0].headers.contains_key("x-plex-token"));
 }
 
+/// Where the play ended, which is what Plex resumes from. It is not what makes a play
+/// count as watched: a real server was seen not to count one reported stopped a fifth of
+/// a second from the end, so a file played out is scrobbled as well.
 #[tokio::test]
-async fn the_stopped_ping_is_what_records_the_watch() {
+async fn the_stopped_ping_says_where_the_play_ended() {
     let stub = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/:/timeline"))

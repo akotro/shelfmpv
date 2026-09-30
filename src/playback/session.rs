@@ -239,6 +239,7 @@ async fn session(
 
     let mut selection = Selection::new(playlist.current());
     let mut sought = Sought::default();
+    ipc.settled().await;
     playlist.fill(&server, &mut ipc).await;
 
     // Building the queue is a round trip and the file does not wait for it, so what is
@@ -303,6 +304,13 @@ async fn session(
         if let mpv::Event::Failed(why) = &event {
             tracing::warn!("could not play {}: {why}", playlist.current().title);
             failed = true;
+            continue;
+        }
+
+        // Queued behind the reports, so the server hears the play before it hears that
+        // the play is over.
+        if let mpv::Event::Ended = event {
+            let _ = writes.send(Write::Finished(playlist.current().item.id.clone()));
             continue;
         }
 

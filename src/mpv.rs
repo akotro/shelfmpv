@@ -4,6 +4,7 @@
 //! (position, pause state, duration) arrives as an event, so command replies can be
 //! parsed and dropped. That keeps the socket a plain event stream.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -28,6 +29,15 @@ const SID: u64 = 6;
 /// mpv creates its socket a moment after starting, so the first connects will fail.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
+
+/// The request id of the one question plexmpv asks mpv and waits for the answer to. Any
+/// other: a command sent without one is answered under 0.
+const PLAYING_REQUEST: u64 = 7;
+/// How long mpv is given to start on the file it was launched with, and how often it is
+/// asked whether it has. It starts in milliseconds; a player that never does is on its
+/// way out, and the wait ends with it.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+const SETTLE_RETRY: Duration = Duration::from_millis(10);
 
 /// How far before where it is asked to go mpv starts reading a conversion, in seconds.
 ///
@@ -56,6 +66,9 @@ pub enum Event {
     /// A file would not play, in mpv's words. mpv says so before its playlist position
     /// moves on, so the entry still current is the one that failed.
     Failed(String),
+    /// A file was played to its end, rather than left for another or stopped. Said at the
+    /// same moment as `Failed`, so the entry still current is the one that ended.
+    Ended,
 }
 
 /// A track mpv has settled on, in mpv's own numbering.
@@ -81,6 +94,8 @@ pub struct Ipc {
     /// The headers mpv was launched with, which every file it opens sends unless told
     /// otherwise for that file.
     headers: Vec<String>,
+    /// Events that arrived while waiting for an answer, handed out by `next` first.
+    held: VecDeque<Event>,
 }
 
 impl Ipc {
@@ -90,6 +105,7 @@ impl Ipc {
             lines: BufReader::new(reader).lines(),
             writer,
             headers: Vec::new(),
+            held: VecDeque::new(),
         }
     }
 
@@ -231,9 +247,65 @@ impl Ipc {
         self.send(json!(["set_property", "sid", id])).await
     }
 
+    /// Where in its playlist mpv is playing, or `None` while it is playing nothing - which
+    /// it is, for a moment after its socket opens, before it starts on the first file.
+    /// Events that arrive before the answer are kept for `next`.
+    pub async fn playing(&mut self) -> Result<Option<i64>> {
+        let ask = json!({
+            "command": ["get_property", "playlist-playing-pos"],
+            "request_id": PLAYING_REQUEST,
+        });
+        let mut line = serde_json::to_vec(&ask)?;
+        line.push(b'\n');
+        self.writer.write_all(&line).await?;
+        self.writer.flush().await?;
+        while let Some(line) = self.lines.next_line().await? {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value.get("request_id").and_then(Value::as_u64) == Some(PLAYING_REQUEST) {
+                return Ok(value
+                    .get("data")
+                    .and_then(Value::as_i64)
+                    .filter(|at| *at >= 0));
+            }
+            if let Some(event) = parse(&value) {
+                self.held.push_back(event);
+            }
+        }
+        bail!("mpv closed its socket before saying what it was playing")
+    }
+
+    /// Wait until mpv has started on the file it was launched with.
+    ///
+    /// Until it has, it has not settled which entry of its playlist that is, and takes
+    /// the first: a file put in ahead of it in that moment is played instead of it. So
+    /// a queue that goes in before the playing entry waits for this, or an episode picked
+    /// from the middle of a show plays the show from its start.
+    pub async fn settled(&mut self) {
+        let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;
+        loop {
+            match self.playing().await {
+                Ok(Some(_)) => return,
+                Ok(None) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(SETTLE_RETRY).await
+                }
+                Ok(None) => {
+                    tracing::warn!("mpv never started on its first file");
+                    return;
+                }
+                // Gone, which the event loop will find out for itself.
+                Err(_) => return,
+            }
+        }
+    }
+
     /// Next event worth acting on, or `None` once mpv closes the socket. Command
     /// replies and uninteresting events are skipped.
     pub async fn next(&mut self) -> Result<Option<Event>> {
+        if let Some(event) = self.held.pop_front() {
+            return Ok(Some(event));
+        }
         while let Some(line) = self.lines.next_line().await? {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -250,13 +322,17 @@ fn parse(value: &Value) -> Option<Event> {
     match value.get("event")?.as_str()? {
         "seek" => Some(Event::Seek),
         "file-loaded" => Some(Event::Loaded),
-        "end-file" if value.get("reason")?.as_str()? == "error" => Some(Event::Failed(
-            value
-                .get("file_error")
-                .and_then(Value::as_str)
-                .unwrap_or("no reason given")
-                .to_string(),
-        )),
+        "end-file" => match value.get("reason")?.as_str()? {
+            "error" => Some(Event::Failed(
+                value
+                    .get("file_error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no reason given")
+                    .to_string(),
+            )),
+            "eof" => Some(Event::Ended),
+            _ => None,
+        },
         "property-change" => {
             // A property with no value yet reports null; there is nothing to act on.
             let data = value.get("data")?;
@@ -569,6 +645,35 @@ mod tests {
         );
     }
 
+    /// mpv answers "nothing" for a moment after its socket opens, and anything it says
+    /// meanwhile is still said once the waiting is over.
+    #[tokio::test]
+    async fn waiting_for_mpv_to_start_keeps_what_it_said_meanwhile() {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let mpv = tokio::spawn(async move {
+            let (reader, mut writer) = theirs.into_split();
+            let mut asked = BufReader::new(reader).lines();
+            let answers = [
+                "{\"event\":\"seek\"}\n{\"request_id\":7,\"error\":\"success\",\"data\":-1}\n",
+                "{\"request_id\":7,\"error\":\"success\",\"data\":0}\n",
+            ];
+            // Hangs up after the last answer, so a question too many is not answered.
+            for answer in answers {
+                asked.next_line().await.expect("read").expect("a question");
+                writer.write_all(answer.as_bytes()).await.expect("answer");
+            }
+        });
+
+        let mut ipc = Ipc::new(ours);
+        ipc.settled().await;
+        assert_eq!(ipc.next().await.expect("read"), Some(Event::Seek));
+        tokio::time::timeout(Duration::from_secs(5), mpv)
+            .await
+            .expect("asked until mpv was playing")
+            .expect("and no more");
+        assert_eq!(ipc.next().await.expect("read"), None);
+    }
+
     #[test]
     fn command_replies_and_other_events_are_skipped() {
         assert_eq!(
@@ -576,7 +681,10 @@ mod tests {
             None
         );
         assert_eq!(event(r#"{"event":"start-file"}"#), None);
-        assert_eq!(event(r#"{"event":"end-file","reason":"eof"}"#), None);
+        assert_eq!(
+            event(r#"{"event":"end-file","reason":"eof"}"#),
+            Some(Event::Ended)
+        );
         assert_eq!(event(r#"{"event":"end-file","reason":"stop"}"#), None);
         assert_eq!(
             event(r#"{"event":"property-change","id":99,"name":"volume","data":50}"#),

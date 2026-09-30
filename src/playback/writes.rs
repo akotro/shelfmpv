@@ -12,6 +12,8 @@ use crate::server::Server;
 pub(super) enum Write {
     Timeline(Playing, Report),
     Streams(Change),
+    /// This item was played to its end.
+    Finished(String),
 }
 
 /// One task drains the queue in order. Two timeline posts that crossed would leave
@@ -31,6 +33,11 @@ pub(super) fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, Joi
                     .await
                     .err()
                     .map(|e| format!("could not save the track choice: {e:#}")),
+                Write::Finished(id) => server
+                    .finished(id)
+                    .await
+                    .err()
+                    .map(|e| format!("could not mark {id} watched: {e:#}")),
             };
             if let Some(message) = failed {
                 tracing::warn!("{message}");
@@ -123,6 +130,37 @@ mod tests {
             sent[1]
         );
         assert!(sent[2].contains("audioStreamID=102"), "{:?}", sent[2]);
+    }
+
+    /// Plex was seen not to count a film played out as watched from the reports alone,
+    /// so it is told. Jellyfin counts it from the stopped report, and hears nothing more.
+    #[tokio::test]
+    async fn an_item_played_to_its_end_is_marked_watched_where_the_reports_are_not_enough() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/:/scrobble"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&mock)
+            .await;
+        for server in [stub_server(&mock), jellyfin_at(&mock)] {
+            let (writes, writer) = spawn_writes(server);
+            writes
+                .send(Write::Finished("20472".into()))
+                .expect("queued");
+            drop(writes);
+            writer.await.expect("the writer finishes the queue");
+        }
+
+        let sent: Vec<String> = mock
+            .received_requests()
+            .await
+            .expect("recorded")
+            .iter()
+            .map(|r| format!("{}?{}", r.url.path(), r.url.query().unwrap_or("")))
+            .collect();
+        assert_eq!(sent.len(), 1, "only plex is told: {sent:?}");
+        assert!(sent[0].starts_with("/:/scrobble?"), "{sent:?}");
+        assert!(sent[0].contains("key=20472"), "{sent:?}");
     }
 
     #[tokio::test]

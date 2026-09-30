@@ -79,7 +79,8 @@ impl Reporter {
             | mpv::Event::Aid(_)
             | mpv::Event::Sid(_)
             | mpv::Event::Loaded
-            | mpv::Event::Failed(_) => None,
+            | mpv::Event::Failed(_)
+            | mpv::Event::Ended => None,
             mpv::Event::Seek => Some(self.post(self.state(), now)),
         }
     }

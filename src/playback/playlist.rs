@@ -669,17 +669,6 @@ mod tests {
         assert!(loaded[1].0.contains("/Videos/d/"), "{loaded:?}");
     }
 
-    fn jellyfin_at(stub: &MockServer) -> Server {
-        crate::jellyfin::Server::new(
-            crate::jellyfin::Http::new("plexmpv-test").expect("client"),
-            stub.uri(),
-            "s".into(),
-            "u".into(),
-            "token".into(),
-        )
-        .into()
-    }
-
     /// Every file mpv was handed, as the url and where it was to go.
     async fn loaded(mpv: tokio::net::UnixStream) -> Vec<(String, serde_json::Value)> {
         let mut sent = String::new();

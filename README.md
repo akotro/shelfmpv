@@ -475,8 +475,10 @@ only tests that say the wire format is right rather than merely self-consistent.
 Both need a builder offering the `kvm` and `nixos-test` system features. Plex Media Server
 is unfree, and the flake allows that for its one check rather than everywhere.
 
-Jellyfin has no vm test yet. `tests/jellyfin_api.rs` checks what is sent to it and read
-back from it against a mock server, so its wire format is only as right as that mock.
+The two real servers are driven the way a phone would drive them: play, pause, seek, skip,
+add to the queue, pick tracks - in the file as it is and in a conversion of it - and each
+asked afterwards what it thinks happened: where to resume, what was watched, what is
+playing.
 
 ## License
 

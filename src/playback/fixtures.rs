@@ -21,6 +21,17 @@ pub(crate) fn stub_server(mock: &MockServer) -> Server {
     ))
 }
 
+pub(crate) fn jellyfin_at(stub: &MockServer) -> Server {
+    crate::jellyfin::Server::new(
+        crate::jellyfin::Http::new("plexmpv-test").expect("client"),
+        stub.uri(),
+        "s".into(),
+        "u".into(),
+        "token".into(),
+    )
+    .into()
+}
+
 pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {
     let sidecar_url = match &subtitle {
         Subtitle::External(url) => Some(url.clone()),
