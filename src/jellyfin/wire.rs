@@ -178,8 +178,9 @@ pub struct MediaSource {
     pub media_streams: Vec<MediaStream>,
     /// The tracks the server would start this viewer on, weighing their language and
     /// subtitle settings and what they picked last time. Named by stream index. The audio
-    /// one is there whenever the server made a choice, so a subtitle missing beside it is
-    /// the server choosing none.
+    /// one is there whenever the server made a choice for a file with sound, so a subtitle
+    /// missing beside it is the server choosing none. A file with no sound has only the
+    /// subtitle to say a choice was made.
     pub default_audio_stream_index: Option<i64>,
     pub default_subtitle_stream_index: Option<i64>,
 
@@ -557,11 +558,12 @@ impl From<MediaSource> for media::Media {
             wire.media_streams.iter().map(media::Stream::from).collect();
         // The server's choice outranks the file's own flags, which know nothing of the
         // viewer, where it has made one.
-        if let Some(audio) = wire.default_audio_stream_index {
-            let subtitle = wire.default_subtitle_stream_index;
+        let audio = wire.default_audio_stream_index;
+        let subtitle = wire.default_subtitle_stream_index;
+        if audio.is_some() || subtitle.is_some() {
             for (stream, told) in streams.iter_mut().zip(&wire.media_streams) {
                 let chosen = match stream.kind {
-                    Some(media::Track::Audio) => Some(audio),
+                    Some(media::Track::Audio) => audio,
                     Some(media::Track::Subtitle) => subtitle,
                     _ => continue,
                 };
@@ -952,6 +954,20 @@ mod tests {
         let (on, audio) = chosen(serde_json::json!({ "Id": "src", "MediaStreams": streams }));
         assert_eq!(on, [1, 3], "with no choice made, the file's flags stand");
         assert_eq!(audio.as_deref(), Some("ac3"));
+    }
+
+    /// A file with no sound has no audio for the server to choose, which leaves the
+    /// subtitle alone to say it chose - a subtitle file beside a silent video, say.
+    #[test]
+    fn the_servers_subtitle_is_taken_for_a_file_with_no_sound() {
+        let (on, _) = chosen(serde_json::json!({
+            "Id": "src", "DefaultSubtitleStreamIndex": 0,
+            "MediaStreams": [
+                { "Type": "Subtitle", "Index": 0, "Codec": "srt", "IsExternal": true },
+                { "Type": "Video", "Index": 1, "Codec": "mpeg4" }
+            ]
+        }));
+        assert_eq!(on, [0]);
     }
 
     /// One media source is both the version and its file, and its streams are named by
