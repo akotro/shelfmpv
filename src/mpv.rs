@@ -41,7 +41,7 @@ const CONNECT_RETRY: Duration = Duration::from_millis(25);
 /// is the server converting a segment or two nobody watches ahead of each start and seek.
 const CONVERSION_SEEK_LEAD: &str = "6";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     TimePos(f64),
     Pause(bool),
@@ -53,6 +53,9 @@ pub enum Event {
     /// A file has been opened. mpv follows this with a seek of its own, to where the file
     /// starts, which nobody asked for.
     Loaded,
+    /// A file would not play, in mpv's words. mpv says so before its playlist position
+    /// moves on, so the entry still current is the one that failed.
+    Failed(String),
 }
 
 /// A track mpv has settled on, in mpv's own numbering.
@@ -236,6 +239,13 @@ fn parse(value: &Value) -> Option<Event> {
     match value.get("event")?.as_str()? {
         "seek" => Some(Event::Seek),
         "file-loaded" => Some(Event::Loaded),
+        "end-file" if value.get("reason")?.as_str()? == "error" => Some(Event::Failed(
+            value
+                .get("file_error")
+                .and_then(Value::as_str)
+                .unwrap_or("no reason given")
+                .to_string(),
+        )),
         "property-change" => {
             // A property with no value yet reports null; there is nothing to act on.
             let data = value.get("data")?;
@@ -299,9 +309,10 @@ impl Mpv {
         Ok((mpv, ipc))
     }
 
-    pub async fn wait(&mut self) -> Result<()> {
-        self.child.wait().await?;
-        Ok(())
+    /// Wait for mpv to exit by itself, and say how, where it said. 2 is every file it was
+    /// handed failing and 3 some of them.
+    pub async fn wait(&mut self) -> Result<Option<i32>> {
+        Ok(self.child.wait().await?.code())
     }
 
     /// Kill mpv and wait until it has actually gone.
@@ -545,9 +556,25 @@ mod tests {
         );
         assert_eq!(event(r#"{"event":"start-file"}"#), None);
         assert_eq!(event(r#"{"event":"end-file","reason":"eof"}"#), None);
+        assert_eq!(event(r#"{"event":"end-file","reason":"stop"}"#), None);
         assert_eq!(
             event(r#"{"event":"property-change","id":99,"name":"volume","data":50}"#),
             None
+        );
+    }
+
+    /// As mpv 0.41 reports a url that would not open.
+    #[test]
+    fn a_file_that_would_not_play_says_why_in_mpvs_words() {
+        assert_eq!(
+            event(
+                r#"{"event":"end-file","reason":"error","playlist_entry_id":1,"file_error":"loading failed"}"#
+            ),
+            Some(Event::Failed("loading failed".into()))
+        );
+        assert_eq!(
+            event(r#"{"event":"end-file","reason":"error"}"#),
+            Some(Event::Failed("no reason given".into()))
         );
     }
 

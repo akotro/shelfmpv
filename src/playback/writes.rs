@@ -1,4 +1,4 @@
-//! The one ordered queue every Plex write goes through.
+//! The one ordered queue every write to the server goes through.
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -7,7 +7,7 @@ use crate::media::progress::{Playing, Report};
 use crate::media::Change;
 use crate::server::Server;
 
-/// A write to Plex, queued rather than awaited: the event loop is the only thing
+/// A write to the server, queued rather than awaited: the event loop is the only thing
 /// reading mpv's socket, and mpv stalls once that socket fills up.
 pub(super) enum Write {
     Timeline(Playing, Report),
@@ -15,7 +15,7 @@ pub(super) enum Write {
 }
 
 /// One task drains the queue in order. Two timeline posts that crossed would leave
-/// Plex holding the older position.
+/// the server holding the older position.
 pub(super) fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, JoinHandle<()>) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Write>();
     let task = tokio::spawn(async move {

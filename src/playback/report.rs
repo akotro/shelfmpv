@@ -1,4 +1,4 @@
-//! Turning mpv's event stream into progress pings, at the pace Plex expects.
+//! Turning mpv's event stream into progress pings, at the pace the server expects.
 
 use std::time::{Duration, Instant};
 
@@ -78,7 +78,8 @@ impl Reporter {
             | mpv::Event::PlaylistPos(_)
             | mpv::Event::Aid(_)
             | mpv::Event::Sid(_)
-            | mpv::Event::Loaded => None,
+            | mpv::Event::Loaded
+            | mpv::Event::Failed(_) => None,
             mpv::Event::Seek => Some(self.post(self.state(), now)),
         }
     }

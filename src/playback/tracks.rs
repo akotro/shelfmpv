@@ -1,12 +1,12 @@
-//! What Plex says a file contains, and which tracks to start it on.
+//! What the server says a file contains, and which tracks to start it on.
 
 use crate::media::progress::Picked;
 use crate::media::{Part, Pick, Stream, Track};
 use crate::server::Server;
 
-/// The tracks Plex has remembered for an item, in the form mpv wants them: `aid` and
+/// The tracks the server would start an item on, in the form mpv wants them: `aid` and
 /// `sid` are 1-based positions among the tracks of that type in the file, which is not
-/// the same thing as the stream ids Plex uses.
+/// the same thing as the stream ids the server uses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tracks {
     pub audio: Option<i64>,
@@ -14,8 +14,8 @@ pub struct Tracks {
     pub ids: StreamIds,
 }
 
-/// The Plex stream ids of the tracks inside the file, in the order mpv numbers them,
-/// so a track mpv reports can be named back to Plex. Sidecar subtitles are left out:
+/// The server's stream ids of the tracks inside the file, in the order mpv numbers them,
+/// so a track mpv reports can be named back to the server. Sidecar subtitles are left out:
 /// mpv puts those after the embedded ones, so their numbering depends on what we handed
 /// it rather than on the file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -298,7 +298,7 @@ mod tests {
     }
 
     /// A conversion throws the original track numbering away, so the only way to keep a
-    /// subtitle is to have the server paint it on - and that is asked for by Plex's id,
+    /// subtitle is to have the server paint it on - and that is asked for by the server's id,
     /// not by the position mpv would have counted.
     #[test]
     fn the_chosen_subtitle_is_named_to_plex_by_its_own_id_for_burning_in() {

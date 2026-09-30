@@ -1,4 +1,4 @@
-//! Ties an mpv session to Plex progress reporting.
+//! Ties an mpv session to the server's progress reporting.
 //!
 //! Split by concern, each layer only depending on the ones above it: what a file
 //! contains (`tracks`), what to play (`entry`), what mpv settled on (`selection`), what

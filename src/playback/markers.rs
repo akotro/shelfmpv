@@ -10,7 +10,7 @@ use crate::media::{Item, Marker};
 /// told that was what a seek would do.
 pub const OFFER: Duration = Duration::from_secs(10);
 
-/// Which stretch of an episode this is.
+/// Which stretch of a video this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stretch {
     Intro,
@@ -36,7 +36,7 @@ impl Stretch {
     }
 }
 
-/// A stretch worth stepping over, in milliseconds from the start of the episode.
+/// A stretch worth stepping over, in milliseconds from the start of the video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment {
     pub stretch: Stretch,
@@ -189,8 +189,8 @@ fn seconds(left: Duration) -> u64 {
     left.as_millis().div_ceil(1000) as u64
 }
 
-/// Watches the play position against an episode's markers. One per entry, because the
-/// playlist moves on to episodes with markers of their own.
+/// Watches the play position against a video's markers. One per entry, because the
+/// playlist moves on to entries with markers of their own.
 pub struct Skipper {
     parts: Vec<Reached>,
     skip: Skip,
@@ -209,7 +209,7 @@ impl Skipper {
         Self { parts, skip }
     }
 
-    /// The stretches of this episode the server found, in the order it listed them.
+    /// The stretches of this video the server found, in the order it listed them.
     pub fn segments_of(item: &Item) -> Vec<Segment> {
         Self::segments(&item.markers)
     }
@@ -310,7 +310,7 @@ impl Skipper {
     }
 
     /// Whether an offer still stands. Moving to the next file leaves the notice behind on
-    /// mpv's screen, and it would be about the wrong episode.
+    /// mpv's screen, and it would be about the wrong video.
     pub fn offering(&self, now: Instant) -> bool {
         self.parts.iter().any(|part| part.offer.stands(now))
     }

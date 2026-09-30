@@ -226,6 +226,7 @@ async fn session(
     with_markers(&server, &mut entry).await;
     let playable = server.resolve(&entry.wanted(how.quality)).await?;
     entry.settle(playable);
+    entry.log_how();
     let open = entry
         .opened()
         .context("the server settled nothing to open")?;
@@ -253,6 +254,9 @@ async fn session(
     let mut clock = tokio::time::interval(CLOCK);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    let mut exited = None;
+    let mut failed = false;
+
     loop {
         let event = tokio::select! {
             event = ipc.next() => match event {
@@ -260,7 +264,10 @@ async fn session(
                 // Socket closed or unreadable: mpv is on its way out either way.
                 _ => break,
             },
-            _ = mpv.wait() => break,
+            code = mpv.wait() => {
+                exited = code.ok().flatten();
+                break;
+            }
             _ = &mut stop => break,
             _ = clock.tick() => {
                 if let Some(report) = reporter.tick(Instant::now()) {
@@ -278,12 +285,18 @@ async fn session(
             }
         };
 
+        if let mpv::Event::Failed(why) = &event {
+            tracing::warn!("could not play {}: {why}", playlist.current().title);
+            failed = true;
+            continue;
+        }
+
         if let mpv::Event::PlaylistPos(pos) = event {
             let Some(previous) = playlist.move_to(pos) else {
                 continue;
             };
 
-            // Each episode is its own item to Plex, so the outgoing one has to be
+            // Each entry is its own item to the server, so the outgoing one has to be
             // closed off before the next starts reporting.
             let report = reporter.stopped();
             let _ = writes.send(Write::Timeline(
@@ -306,11 +319,12 @@ async fn session(
             reporter = Reporter::new(current.start_ms, current.duration_ms).every(heartbeat);
             skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
+            current.log_how();
             let _ = tx.send(Msg::Playback(playlist.started())).await;
             continue;
         }
 
-        if let Some(change) = selection.on_event(event) {
+        if let Some(change) = selection.on_event(event.clone()) {
             let _ = writes.send(Write::Streams(change));
         }
 
@@ -368,12 +382,18 @@ async fn session(
         }));
     }
 
+    // mpv exits by itself once nothing it was handed will play, and that can reach this
+    // loop before mpv's own word on which file it was.
+    if let (Some(code @ (2 | 3)), false) = (exited, failed) {
+        tracing::warn!("mpv could not play what it was handed (exit code {code})");
+    }
+
     // Whatever ended the loop, mpv is not wanted any more. Waited on rather than left to
     // be dropped, so that by the time this call is over there is really no mpv left.
     mpv.quit().await;
     end_conversions(&server, &playlist).await;
 
-    // The whole point of the feature: tell Plex where the viewer got to. Queued like
+    // The whole point of the feature: tell the server where the viewer got to. Queued like
     // the rest so it lands after them, then waited on so it actually goes out.
     let report = reporter.stopped();
     let item = reported(&playlist.current().item, &selection);
@@ -396,7 +416,8 @@ fn reported(item: &Playing, selection: &Selection) -> Playing {
 ///
 /// All of them rather than only the one that played, because mpv is handed the whole
 /// queue at once and may have opened several. An entry mpv never reached never registered
-/// its session, so stopping it is a no-op - which is what makes the whole sweep safe.
+/// its session, and the server stopping one it does not hold is no failure - which is what
+/// makes the whole sweep safe.
 ///
 /// A failure here is logged and no more: playback is over, the viewer is owed nothing
 /// further, and the server times a stray session out on its own.

@@ -537,7 +537,8 @@ fetched without it is not the stream that was agreed. `offset=0` is always sent 
 own seeking decides where playback begins, because seeking works inside a live session; one
 mechanism rather than two. When playback ends, every entry that named a session is stopped,
 not just the one that played: mpv was handed the whole queue and may have opened several,
-and an entry it never reached never registered anything, so stopping that one is a no-op.
+and an entry it never reached never registered anything. The server answers `404` for a
+session it does not hold, and that is taken as nothing left to stop rather than a failure.
 
 **Jellyfin** is asked what to play, and hands the url back. `resolve` posts
 `/Items/{id}/PlaybackInfo` with the tracks and ceiling wanted and a device profile

@@ -150,6 +150,27 @@ impl Entry {
         self.playable = Some(playable);
     }
 
+    /// Put in the log how the server is having this played, and why it converts where it
+    /// said. Once as the entry starts rather than as it is settled: a season is settled all
+    /// at once, and most of it is never reached.
+    pub fn log_how(&self) {
+        let Some(playable) = &self.playable else {
+            return;
+        };
+        let how = match playable.method {
+            Method::Direct => return tracing::info!("playing {} as it stands", self.title),
+            Method::Remux => "repackaged",
+            Method::DirectStream => "with its sound re-encoded",
+            Method::Transcode => "re-encoded",
+        };
+        if playable.reasons.is_empty() {
+            tracing::info!("playing {} {how}", self.title);
+        } else {
+            let reasons = playable.reasons.join(", ");
+            tracing::info!("playing {} {how}, because {reasons}", self.title);
+        }
+    }
+
     /// How this entry announces itself to the rest of the program.
     pub fn started(&self, queued: Option<Slot>) -> Playback {
         Playback::Started {
@@ -237,7 +258,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// Play an item from wherever Plex says it was left.
+    /// Play an item from wherever the server says it was left.
     pub fn new(server: &Server, item: &Item) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item)?,
@@ -245,7 +266,7 @@ impl Request {
         })
     }
 
-    /// The same, for an item a controller chose. Its offset wins over Plex's stored
+    /// The same, for an item a controller chose. Its offset wins over the server's stored
     /// resume point, because it is what the person just picked.
     pub fn starting_at(server: &Server, item: &Item, offset_ms: i64) -> Result<Self, String> {
         let mut request = Request::new(server, item)?;
@@ -267,7 +288,7 @@ impl Request {
 }
 
 /// The row we were handed came from a listing, so mpv would otherwise start on whichever
-/// tracks it picks for itself rather than the ones Plex remembers.
+/// tracks it picks for itself rather than the ones the server would start it on.
 ///
 /// A row that did not even say which files the item has learns that here too, from the
 /// same answer.

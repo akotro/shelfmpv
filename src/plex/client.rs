@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
-use reqwest::{Method as Verb, RequestBuilder};
+use reqwest::{Method as Verb, RequestBuilder, StatusCode};
 use serde::Deserialize;
 
 use super::wire::{Container, Envelope};
@@ -781,8 +781,9 @@ impl Server {
     /// End a conversion. Nothing else tidies up after us: a session left alone holds an
     /// encoder open on the server until it times out on its own.
     ///
-    /// A session mpv never reached was never registered, so stopping one is a no-op rather
-    /// than an error, which is what makes stopping all of them at the end safe.
+    /// The server answers 404 for a session it does not hold - one mpv never reached, or
+    /// one that has already ended. Either way there is nothing left to stop, so that is
+    /// success, which is what makes stopping all of them at the end safe.
     pub async fn stop(&self, session: &Session) -> Result<()> {
         let path = format!(
             "/{}/:/transcode/universal/stop?session={}",
@@ -790,7 +791,9 @@ impl Server {
             encode(session.id())
         );
         let response = self.get(&path).send().await?;
-        response.error_for_status()?;
+        if response.status() != StatusCode::NOT_FOUND {
+            response.error_for_status()?;
+        }
         Ok(())
     }
 
@@ -1608,6 +1611,39 @@ mod tests {
         ] {
             assert!(!url.contains(absent), "{absent} should not be in {url}");
         }
+    }
+
+    /// A session the server does not hold is already as stopped as it will get.
+    #[tokio::test]
+    async fn stopping_a_conversion_the_server_does_not_hold_is_no_failure() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/stop"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&plex)
+            .await;
+
+        against(&plex)
+            .stop(&Session::new("abc-123", "video"))
+            .await
+            .expect("nothing was left to stop");
+    }
+
+    /// Any other refusal is still one, so a conversion that is left running is heard of.
+    #[tokio::test]
+    async fn a_conversion_the_server_refuses_to_stop_is_a_failure() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/video/:/transcode/universal/stop"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&plex)
+            .await;
+
+        against(&plex)
+            .stop(&Session::new("abc-123", "video"))
+            .await
+            .expect_err("the conversion may still be running");
     }
 
     /// Nothing else tidies up after us: a session left alone holds an encoder open.

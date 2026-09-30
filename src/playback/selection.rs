@@ -1,4 +1,4 @@
-//! Which tracks mpv actually settled on, and what of that is worth telling Plex.
+//! Which tracks mpv actually settled on, and what of that is worth telling the server.
 
 use crate::media::progress::Picked;
 use crate::media::{Change, Method, Pick};
@@ -6,8 +6,9 @@ use crate::mpv;
 
 use super::{Entry, StreamIds, Subtitle, Tracks};
 
-/// Follows the tracks mpv actually has selected, so a change made in the player can be
-/// remembered against the file the way the Plex apps do.
+/// Follows the tracks mpv actually has selected, so a change made in the player reaches
+/// the server: Plex is told to remember it against the file, the way its own apps do
+/// (`on_event`), and Jellyfin reads it from the progress reports (`picked`).
 pub struct Selection {
     part_id: Option<String>,
     ids: StreamIds,
@@ -20,7 +21,7 @@ pub struct Selection {
 
 /// One track kind. mpv reports the current value as soon as the property is observed
 /// and again on every new file, so the first report is only ever confirmation: it is
-/// recorded but never written back. That also keeps a disagreement between Plex's
+/// recorded but never written back. That also keeps a disagreement between the server's
 /// numbering and mpv's from overwriting a choice nobody made.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Slot {
@@ -111,7 +112,7 @@ impl Selection {
             &self.ids.subtitle
         };
         let Some(stream_id) = stream_id(ids, n) else {
-            tracing::debug!(audio, track = n, "no plex stream matches that mpv track");
+            tracing::debug!(audio, track = n, "no server stream matches that mpv track");
             return None;
         };
 
