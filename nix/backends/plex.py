@@ -20,6 +20,29 @@ TRACK = 10
 # arrives wrapped in a `MediaContainer`; these are what is inside.
 
 
+class Stream(TypedDict, total=False):
+    id: Required[int]
+    # 1 video, 2 audio, 3 subtitle.
+    streamType: Required[int]
+    title: str
+    selected: bool
+    # Only on a stream in a file of its own, which is where it is fetched from.
+    key: str
+
+
+class Part(TypedDict):
+    id: int
+    Stream: list[Stream]
+
+
+class Media(TypedDict):
+    Part: list[Part]
+
+
+# How Plex numbers the kinds of stream the suite names.
+STREAM_TYPES = {"audio": 2, "subtitle": 3}
+
+
 class Metadata(TypedDict, total=False):
     """One library row. Which of the rest it carries depends on what kind of row it is."""
 
@@ -31,6 +54,9 @@ class Metadata(TypedDict, total=False):
     index: int
     # Milliseconds in, and only there once something has been played part of the way.
     viewOffset: int
+    # Only there once something has been watched to the end.
+    viewCount: int
+    Media: list[Media]
 
 
 class Directory(TypedDict):
@@ -66,8 +92,10 @@ class Server(PlexCast):
 
     # --- asking -----------------------------------------------------------------
 
-    def raw(self, path: str) -> str:
-        return self.machine.succeed(f"curl -s {self.headers} '{self.base}{path}'")
+    def raw(self, path: str, method: str = "GET") -> str:
+        return self.machine.succeed(
+            f"curl -s -X {method} {self.headers} '{self.base}{path}'"
+        )
 
     def get(self, path: str, patience: int = 12) -> Container:
         """A container, once the server is willing to answer with one.
@@ -89,6 +117,22 @@ class Server(PlexCast):
                     )
                 self.machine.sleep(5)
         raise Exception(f"GET {path} was never asked")
+
+    def metadata(self, item: str) -> Metadata:
+        return self.get(f"/library/metadata/{item}").get("Metadata", [])[0]
+
+    def part(self, item: str) -> Part:
+        """The one file behind an item, which is where Plex keeps its streams."""
+        media = self.metadata(item).get("Media")
+        assert media, f"plex holds no file for {item}"
+        return media[0]["Part"][0]
+
+    def streams(self, item: str, kind: str) -> list[Stream]:
+        return [
+            stream
+            for stream in self.part(item)["Stream"]
+            if stream["streamType"] == STREAM_TYPES[kind]
+        ]
 
     def items(self, section: str, kind: int) -> list[Metadata]:
         return self.get(f"/library/sections/{section}/all?type={kind}").get(
@@ -161,7 +205,7 @@ class Server(PlexCast):
         # The scan is what actually takes the time, and a section that exists with nothing
         # in it yet would fail every assertion below for the wrong reason.
         for name, kind, expected in [
-            ("Films", MOVIE, 1),
+            ("Films", MOVIE, FIXTURE["films"]),
             ("Shows", EPISODE, FIXTURE["show"]["total"]),
             ("Music", TRACK, FIXTURE["album"]["total"]),
         ]:
@@ -207,6 +251,14 @@ class Server(PlexCast):
         raise Exception(f"no {artist} / {album} track {number}")
 
     @override
+    def stream(self, item: str, kind: str, title: str) -> str:
+        streams = self.streams(item, kind)
+        for stream in streams:
+            if stream.get("title") == title:
+                return str(stream["id"])
+        raise Exception(f"no {kind} {title} among {streams}")
+
+    @override
     def episode_queue(self) -> tuple[int, int]:
         # The whole show, which Plex builds as the play queue when asked properly.
         show = FIXTURE["show"]
@@ -215,15 +267,31 @@ class Server(PlexCast):
     # --- reading back what it thinks happened -----------------------------------
 
     @override
-    def await_progress(self, item: str, timeout: int = 150) -> int | None:
-        """The position the server remembers for an item, once it remembers one."""
-        for _ in range(timeout // 5):
-            metadata = self.get(f"/library/metadata/{item}").get("Metadata", [])[0]
-            offset = metadata.get("viewOffset")
-            if offset:
-                return offset
-            self.machine.sleep(5)
+    def position(self, item: str) -> int | None:
+        return self.metadata(item).get("viewOffset")
+
+    @override
+    def played(self, item: str) -> bool:
+        return self.metadata(item).get("viewCount", 0) > 0
+
+    @override
+    def chosen(self, item: str, kind: str) -> str | None:
+        for stream in self.streams(item, kind):
+            if stream.get("selected"):
+                return str(stream["id"])
         return None
+
+    @override
+    def prefer_subtitles(self, items: list[str]) -> None:
+        # Plex remembers a pick per file, and the pick is what the player is handed.
+        for item in items:
+            files = [s for s in self.streams(item, "subtitle") if s.get("key")]
+            assert files, f"plex found no subtitle file beside {item}"
+            part = self.part(item)["id"]
+            self.raw(
+                f"/library/parts/{part}?subtitleStreamID={files[0]['id']}&allParts=1",
+                "PUT",
+            )
 
     @override
     def await_queue(self, kind: str, item: str) -> list[str]:

@@ -22,8 +22,8 @@ PLAYER = "11111111-2222-3333-4444-555555555555"
 USER = "suite"
 PASSWORD = "suite"
 
-# Jellyfin counts time in ticks: a ten-millionth of a second.
-TICKS = 10_000_000
+# Jellyfin counts time in ticks: a ten-thousandth of a millisecond.
+TICKS_PER_MS = 10_000
 
 
 # What the suite reads of Jellyfin's answers, which is far less than they hold.
@@ -45,25 +45,63 @@ class Items(TypedDict):
     Items: list[Item]
 
 
+class Stream(TypedDict, total=False):
+    Index: Required[int]
+    # `Audio`, `Subtitle`, and so on.
+    Type: Required[str]
+    Title: str
+    IsExternal: bool
+
+
+class Source(TypedDict):
+    MediaStreams: list[Stream]
+
+
+class Detailed(TypedDict):
+    """One library item asked for by itself, which is when it says what is in it."""
+
+    MediaSources: list[Source]
+
+
+# How Jellyfin names the kinds of stream the suite names.
+STREAM_TYPES = {"audio": "Audio", "subtitle": "Subtitle"}
+
+
 class Queued(TypedDict):
     Id: str
+
+
+class PlayState(TypedDict, total=False):
+    AudioStreamIndex: int
+    SubtitleStreamIndex: int
 
 
 class Session(TypedDict, total=False):
     """A device signed in and seen lately. What it can do is only there once it says."""
 
     Id: Required[str]
+    # Whether it holds a socket open for commands to arrive on.
+    SupportsRemoteControl: bool
     PlayableMediaTypes: list[str]
     SupportedCommands: list[str]
     NowPlayingQueue: list[Queued]
+    NowPlayingItem: Queued
+    PlayState: PlayState
 
 
 class UserData(TypedDict, total=False):
     PlaybackPositionTicks: int
+    Played: bool
 
 
 class User(TypedDict):
     Id: str
+
+
+class Signed(TypedDict):
+    """A user asked for by id, which is how their settings are read."""
+
+    Configuration: dict[str, object]
 
 
 class SignedIn(TypedDict):
@@ -151,6 +189,14 @@ class Server(Backend):
         """Every item of one kind, however deep in the libraries it sits."""
         path = f"/Items?userId={self.user}&Recursive=true&IncludeItemTypes={kind}"
         return cast(Items, self.get(path))["Items"]
+
+    def streams(self, item: str, kind: str) -> list[Stream]:
+        detailed = cast(Detailed, self.get(f"/Items/{item}?userId={self.user}"))
+        return [
+            stream
+            for stream in detailed["MediaSources"][0]["MediaStreams"]
+            if stream["Type"] == STREAM_TYPES[kind]
+        ]
 
     def session(self) -> Session | None:
         """plexmpv's session, as a controller would find it: by the device it runs on."""
@@ -240,7 +286,7 @@ class Server(Backend):
         # The scan is what actually takes the time, and a library that exists with
         # nothing in it yet would fail every assertion below for the wrong reason.
         for kind, expected in [
-            ("Movie", 1),
+            ("Movie", FIXTURE["films"]),
             ("Episode", FIXTURE["show"]["total"]),
             ("Audio", FIXTURE["album"]["total"]),
         ]:
@@ -306,6 +352,14 @@ class Server(Backend):
         raise Exception(f"no {artist} / {album} track {number} among {found}")
 
     @override
+    def stream(self, item: str, kind: str, title: str) -> str:
+        streams = self.streams(item, kind)
+        for stream in streams:
+            if stream.get("Title") == title:
+                return str(stream["Index"])
+        raise Exception(f"no {kind} {title} among {streams}")
+
+    @override
     def episode_queue(self) -> tuple[int, int]:
         # A controller sending one episode is answered with it and everything after it
         # in the show: the server rewrites the list on the way through, for a viewer
@@ -320,7 +374,16 @@ class Server(Backend):
         "pause": "Pause",
         "resume": "Unpause",
         "stop": "Stop",
+        "next": "NextTrack",
+        "previous": "PreviousTrack",
     }
+
+    # Anything a controller can add to a queue, since there is no queue on the server
+    # for it to be added to - the ids go to the player, as a play does.
+    adds = True
+
+    # Its transcoder is the ffmpeg it ships with, which needs nothing from outside.
+    converts = True
 
     @override
     def await_castable(self) -> None:
@@ -334,6 +397,7 @@ class Server(Backend):
             session = self.session()
             if (
                 session
+                and session.get("SupportsRemoteControl")
                 and "Video" in session.get("PlayableMediaTypes", [])
                 and session.get("SupportedCommands")
             ):
@@ -342,37 +406,113 @@ class Server(Backend):
         raise Exception(f"plexmpv was never offered to controllers: {self.session()}")
 
     @override
-    def send_play(self, item: str) -> None:
+    def await_uncastable(self) -> None:
+        # The server closes a session once its last socket is gone, and a command sent
+        # to one on its way out is lost.
+        for _ in range(30):
+            session = self.session()
+            if not session or not session.get("SupportsRemoteControl"):
+                return
+            self.machine.sleep(2)
+        raise Exception(f"plexmpv was still offered to controllers: {self.session()}")
+
+    def target(self) -> str:
+        """The session a controller would pick plexmpv by."""
+        session = self.session()
+        assert session, "plexmpv has no session to be told anything"
+        return session["Id"]
+
+    @override
+    def send_play(self, item: str, offset_ms: int = 0) -> None:
         # One id, the way a controller asks for a single thing, which leaves what follows
         # it to the player - the question the queue subtests are asking.
-        session = self.session()
-        assert session, "plexmpv has no session to be told to play"
         self.post(
-            f"/Sessions/{session['Id']}/Playing?playCommand=PlayNow&itemIds={item}"
+            f"/Sessions/{self.target()}/Playing?playCommand=PlayNow&itemIds={item}"
+            + f"&startPositionTicks={offset_ms * TICKS_PER_MS}"
         )
 
     @override
     def send(self, verb: str) -> None:
-        session = self.session()
-        assert session, "plexmpv has no session to be told anything"
-        self.post(f"/Sessions/{session['Id']}/Playing/{self.VERBS[verb]}")
+        self.post(f"/Sessions/{self.target()}/Playing/{self.VERBS[verb]}")
+
+    @override
+    def seek(self, ms: int) -> None:
+        self.post(
+            f"/Sessions/{self.target()}/Playing/Seek"
+            + f"?seekPositionTicks={ms * TICKS_PER_MS}"
+        )
+
+    @override
+    def send_streams(
+        self, audio: str | None = None, subtitle: str | None = None
+    ) -> None:
+        # One command for each, as a controller sends them.
+        for name, index in [
+            ("SetAudioStreamIndex", audio),
+            ("SetSubtitleStreamIndex", "-1" if subtitle == OFF else subtitle),
+        ]:
+            if index is not None:
+                self.post(
+                    f"/Sessions/{self.target()}/Command",
+                    {"Name": name, "Arguments": {"Index": index}},
+                )
+
+    @override
+    def add(self, item: str, next: bool) -> None:
+        command = "PlayNext" if next else "PlayLast"
+        self.post(
+            f"/Sessions/{self.target()}/Playing?playCommand={command}&itemIds={item}"
+        )
 
     # --- reading back what it thinks happened -----------------------------------
 
-    @override
-    def await_progress(self, item: str, timeout: int = 150) -> int | None:
-        """The position the server remembers for an item, once it remembers one.
+    def user_data(self, item: str) -> UserData:
+        return cast(
+            UserData, self.get(f"/UserItems/{item}/UserData?userId={self.user}")
+        )
 
-        Jellyfin forgets a position in the first few percent of anything, so this is
-        waited for rather than read once.
-        """
-        for _ in range(timeout // 5):
-            path = f"/UserItems/{item}/UserData?userId={self.user}"
-            ticks = cast(UserData, self.get(path)).get("PlaybackPositionTicks")
-            if ticks:
-                return ticks // TICKS
-            self.machine.sleep(5)
-        return None
+    @override
+    def position(self, item: str) -> int | None:
+        ticks = self.user_data(item).get("PlaybackPositionTicks")
+        return ticks // TICKS_PER_MS if ticks is not None else None
+
+    @override
+    def played(self, item: str) -> bool:
+        return self.user_data(item).get("Played", False)
+
+    @override
+    def now_playing(self) -> str | None:
+        session = self.session()
+        playing = session.get("NowPlayingItem") if session else None
+        return playing["Id"] if playing else None
+
+    @override
+    def chosen(self, item: str, kind: str) -> str | None:
+        # What the player last reported, which is all Jellyfin keeps of a pick while it
+        # is being played.
+        session = self.session()
+        if not session or self.now_playing() != item:
+            return None
+        state = session.get("PlayState", {})
+        index = (
+            state.get("AudioStreamIndex")
+            if kind == "audio"
+            else state.get("SubtitleStreamIndex")
+        )
+        return str(index) if index is not None else None
+
+    @override
+    def prefer_subtitles(self, items: list[str]) -> None:
+        # Jellyfin decides per user rather than per file: always show one, in English,
+        # which every subtitle file here is.
+        for item in items:
+            files = [s for s in self.streams(item, "subtitle") if s.get("IsExternal")]
+            assert files, f"jellyfin found no subtitle file beside {item}"
+        user = cast(Signed, self.get(f"/Users/{self.user}"))
+        settings = user["Configuration"]
+        settings["SubtitleMode"] = "Always"
+        settings["SubtitleLanguagePreference"] = "eng"
+        self.post(f"/Users/Configuration?userId={self.user}", settings)
 
     @override
     def await_queue(self, kind: str, item: str, timeout: int = 60) -> list[str]:

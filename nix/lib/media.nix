@@ -47,6 +47,42 @@ let
     for episode in 1 2; do
       video "tv/Test Show (2026)/Season 02/Test Show (2026) - S02E0$episode.mp4" $((310 + episode))
     done
+    # A subtitle file beside two of the episodes but not the one between them, so walking
+    # the queue shows each file with its own subtitle, and one with none - which is how a
+    # subtitle handed to the first file and never taken away would show itself.
+    # One line, up on screen until the end given or the end of any episode.
+    subtitle() {
+      printf '1\n00:00:00,000 --> %s,000\n%s\n' "''${3:-00:09:00}" "$2" > "$1"
+    }
+    subtitle "tv/Test Show (2026)/Season 01/Test Show (2026) - S01E06.en.srt" "SIXTH"
+    subtitle "tv/Test Show (2026)/Season 02/Test Show (2026) - S02E02.en.srt" "EIGHTH"
+
+    # A film with a choice to make: two audio tracks and two subtitles, each titled, since
+    # a title is the one thing about a stream that mpv and both servers all read back the
+    # same way. Noise, and a rate well over the lowest quality ceiling, so that asking for
+    # that ceiling means a conversion - a test pattern alone compresses to nearly nothing
+    # and would be played as it is.
+    film="movies/Tracks Film (2026)"
+    mkdir -p "$film"
+    # Cues that end inside the film: one that ran past it would be the film's length as
+    # far as the container is concerned, and spread over that the rate looks low enough
+    # to play as it is.
+    subtitle english.srt "ENGLISH" 00:02:00
+    subtitle french.srt "FRANCAIS" 00:02:00
+    ffmpeg -loglevel error \
+      -f lavfi -i testsrc=duration=150:size=320x240:rate=10,noise=alls=30:allf=t \
+      -f lavfi -i sine=frequency=440:duration=150 \
+      -f lavfi -i sine=frequency=1500:duration=150 \
+      -i english.srt -i french.srt \
+      -map 0 -map 1 -map 2 -map 3 -map 4 -t 150 \
+      -pix_fmt yuv420p -c:v mpeg4 -b:v 1500k -c:a aac -b:a 96k -c:s srt \
+      -metadata:s:a:0 language=eng -metadata:s:a:0 title=English \
+      -metadata:s:a:1 language=fra -metadata:s:a:1 title=French \
+      -metadata:s:s:0 language=eng -metadata:s:s:0 "title=English subtitles" \
+      -metadata:s:s:1 language=fra -metadata:s:s:1 "title=French subtitles" \
+      -disposition:a:0 default -disposition:a:1 0 \
+      -disposition:s:0 default -disposition:s:1 0 \
+      "$film/Tracks Film (2026).mkv"
 
     # An album of four tracks, so a queue built from the third has two either side.
     album="music/Test Artist/Test Album (2026)"
@@ -74,9 +110,23 @@ in
   # What the assertions are entitled to expect, in the words a test script wants them.
   # Handed to the script as JSON rather than spelled into it twice.
   facts = {
+    # How many films there are, which is what a scan has to find before it is finished.
+    films = 2;
     movie = {
       title = "Test Movie";
       year = 2026;
+    };
+    tracks = {
+      title = "Tracks Film";
+      # In the order the file holds them, the first of each being its default.
+      audio = [
+        "English"
+        "French"
+      ];
+      subtitles = [
+        "English subtitles"
+        "French subtitles"
+      ];
     };
     show = {
       title = "Test Show";
@@ -88,6 +138,25 @@ in
       before = 5;
       after = 2;
       total = 8;
+      # The playing episode and the ones after it, and which have a subtitle file beside
+      # them.
+      walk = [
+        {
+          season = 1;
+          episode = 6;
+          subtitled = true;
+        }
+        {
+          season = 2;
+          episode = 1;
+          subtitled = false;
+        }
+        {
+          season = 2;
+          episode = 2;
+          subtitled = true;
+        }
+      ];
     };
     album = {
       artist = "Test Artist";

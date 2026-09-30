@@ -600,7 +600,10 @@ them around the chosen one, a hundred ids to a request because a few hundred ove
 url. Either way building it is a round trip and the file does not wait for it, so what is
 playing is announced first and the queue catches up a moment later on its own
 `Playback::Queued` message - re-announcing everything would walk the reported position back
-to zero.
+to zero. The one thing it does wait for is mpv starting on the file (`Ipc::settled`, asking
+`playlist-playing-pos`): for a moment after its socket opens mpv has not settled which entry
+it is playing, and an episode put in ahead of it then is played instead - so a show picked
+from its sixth episode played from its first.
 
 What the queue is *of* travels with the request, as `Follow` (`src/media/mod.rs`). It names
 a list rather than the item, because that is the only question a server can answer: asked
@@ -713,15 +716,18 @@ Everything a playback must tell the server goes through **one unbounded ordered 
 (`spawn_writes`, `src/playback/writes.rs`):
 
 ```rust
-enum Write { Timeline(Playing, Report), Streams(Change) }
+enum Write { Timeline(Playing, Report), Streams(Change), Finished(String) }
 ```
 
 One queue means a playback's writes cannot race each other: a track change cannot overtake
 the report before it, and the final `stopped` report lands after everything else. A track
 change is its own write on Plex; Jellyfin's verb for it does nothing, since the next report
-carries the tracks anyway. The session waits for the queue to drain before it ends, so
-`Handle::shutdown` returning means the `stopped` report has gone out. Marking something
-watched has no playback behind it and goes as a task in `App.writes` instead, which
+carries the tracks anyway. A file mpv plays to its end (`end-file` with reason `eof`) is
+a `Finished` write: Plex is told the item was watched, as plex-mpv-shim tells it, because a
+real server was seen not to count a film reported stopped a fifth of a second from its end;
+Jellyfin counts it from the stopped report and hears nothing more. The session waits for
+the queue to drain before it ends, so `Handle::shutdown` returning means the `stopped`
+report has gone out. Marking something watched from the list has no playback behind it and goes as a task in `App.writes` instead, which
 `App::shutdown` drains too, before the terminal is restored.
 
 ### Casting
@@ -892,6 +898,14 @@ the session and for `App.writes`.
     exercises casting over the event socket. Where the servers disagree about what an
     order means - asked for one episode, Plex queues the show and Jellyfin the rest of
     it - the backend says which, and the suite holds the player to it.
+
+  Against both real servers the suite reads mpv's own properties over its socket - the
+  file, the position, the chosen tracks - and asks the server what it made of the reports,
+  so a subtest fails on either side of the wire. The library holds a film with two audio
+  tracks and two subtitles at a rate over the lowest quality ceiling, so the same film is
+  played as it stands and then as a conversion, and episodes with a subtitle file beside
+  some of them. It is where Plex was found not to count a film played out as watched from
+  the reports alone, which no mock could have said.
 
 Test names are sentences describing the behaviour, not the function
 (`the_token_goes_in_a_header_the_user_cannot_clobber`).

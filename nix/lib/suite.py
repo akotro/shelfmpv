@@ -15,8 +15,12 @@ server.boot()
 if server.real:
     server.prepare()
 
+# Signed in to once and kept, so that plexmpv can be started again with a setting changed
+# and still be the player the server knows.
+settings = server.config()
+
 with subtest("the service starts and listens for controllers"):
-    write_config(player, server.config())
+    write_config(player, settings)
     start_player(player)
     server.await_castable()
 
@@ -57,8 +61,22 @@ with subtest("a controller can pause and resume"):
     player.sleep(12)
     server.resume()
 
+if server.real:
+    with subtest("a controller's seek lands where it was sent"):
+        server.seek(200_000)
+        _ = await_mpv_position(player, 200)
+
 with subtest("stopping puts mpv away"):
     server.stop()
+
+if server.real:
+    with subtest("the server resumes from where the play was stopped"):
+        # Not merely that some progress arrived, which the first report would show, but
+        # that the last one said where playback really was.
+        position = server.await_position(film, 200_000)
+        assert position is not None and abs(position - 200_000) <= 10_000, (
+            f"the server would resume at {position}ms, not about 200000ms"
+        )
 
 reports = server.reports()
 if reports is not None:
@@ -120,3 +138,148 @@ if server.real:
             f"the playing track sits at {queue.index(track)} of {len(queue)}"
         )
         server.stop()
+
+if server.real:
+    with subtest("a film asked for part way in starts there"):
+        server.play(film, offset_ms=330_000)
+        _ = await_mpv_position(player, 330, slack=10)
+
+    with subtest("a film played to its end is counted as watched"):
+        # Each server decides for itself from the report that ends a play, so this is
+        # the one place a position reported slightly wrong at the end shows.
+        await_no_mpv(player)
+        assert server.await_played(film), "the server never counted the film as watched"
+
+if server.real:
+    show = FIXTURE["show"]
+    walk = [
+        (
+            server.episode(show["title"], step["season"], step["episode"]),
+            step["subtitled"],
+        )
+        for step in show["walk"]
+    ]
+    server.prefer_subtitles([episode for episode, subtitled in walk if subtitled])
+
+    with subtest("each episode in a queue shows its own subtitle file and no other"):
+        # The first file mpv is started on and the ones it is handed later are handed
+        # their subtitles two different ways, and each way has failed on its own: one by
+        # leaving the first file's subtitle on every file after it, the other by never
+        # reaching mpv at all. The episode with none between two with one is what shows
+        # the first; the second with a subtitle, the other.
+        server.play(walk[0][0])
+        path: str | None = None
+        seen: list[str] = []
+        for episode, subtitled in walk:
+            if path is not None:
+                server.next()
+            path = await_mpv_file(player, path)
+            server.await_now_playing(episode)
+            files = [
+                track for track in mpv_tracks(player, "sub") if track.get("external")
+            ]
+            if not subtitled:
+                assert not files, f"{path} was handed another file's subtitle: {files}"
+                continue
+            assert len(files) == 1, f"{path} was not handed its one subtitle: {files}"
+            assert files[0].get("selected"), f"{path}'s subtitle is not shown: {files}"
+            name = files[0].get("external-filename", "")
+            assert name not in seen, f"{path} was handed a subtitle seen before: {name}"
+            seen.append(name)
+
+    with subtest("a controller can go back through the queue"):
+        server.previous()
+        _ = await_mpv_file(player, path)
+        server.await_now_playing(walk[1][0])
+        server.stop()
+
+if server.real and server.adds:
+    with subtest("a controller can add to what is playing"):
+        # Added last and then next, so the one added second has to be put in front of
+        # the one added first rather than simply after it.
+        later = server.episode(FIXTURE["show"]["title"], 1, 2)
+        sooner = server.episode(FIXTURE["show"]["title"], 1, 1)
+        server.play(film)
+        server.add(later, next=False)
+        server.add(sooner, next=True)
+        playlist = await_mpv_playlist(player, 3, 0)
+        names = [entry["filename"] for entry in playlist]
+        assert sooner in names[1] and later in names[2], names
+        server.stop()
+
+if server.real:
+    tracks = FIXTURE["tracks"]
+    english, french = tracks["audio"]
+    english_subtitles, french_subtitles = tracks["subtitles"]
+    chooser = server.film(tracks["title"])
+    ids = {
+        title: server.stream(chooser, kind, title)
+        for kind, titles in [
+            ("audio", tracks["audio"]),
+            ("subtitle", tracks["subtitles"]),
+        ]
+        for title in titles
+    }
+
+    with subtest("a controller's pick of tracks is played"):
+        server.play(chooser)
+        path = await_mpv_file(player)
+        assert ".m3u8" not in path, f"a file this player can play was converted: {path}"
+        await_mpv_chosen(player, "audio", english)
+        server.send_streams(audio=ids[french])
+        await_mpv_chosen(player, "audio", french)
+        server.send_streams(subtitle=ids[french_subtitles])
+        await_mpv_chosen(player, "sub", french_subtitles)
+        server.send_streams(subtitle=OFF)
+        await_mpv_chosen(player, "sub", None)
+
+    with subtest("a pick made in mpv is told to the server"):
+        # The first of mpv's audio tracks, which is the English one.
+        mpv_set(player, "aid", 1)
+        server.await_chosen(chooser, "audio", ids[english])
+        server.stop()
+
+    if server.converts:
+        with subtest("a ceiling under a file's rate plays a conversion of it"):
+            # Stopped and started again rather than restarted, so that the server has let
+            # go of the player it had before a command is sent to the one it has now.
+            start_player(player, "stop")
+            server.await_uncastable()
+            write_config(player, {**settings, "quality": "720 kbps"})
+            start_player(player)
+            server.await_castable()
+            server.play(chooser)
+            path = await_mpv_file(player)
+            assert ".m3u8" in path, (
+                f"a file over the ceiling was played as it is: {path}"
+            )
+
+        with subtest("a seek in a conversion lands where it was sent"):
+            # A conversion is cut into pieces and mpv lands on the start of one unless
+            # told better, which puts it seconds short of where it was sent.
+            server.seek(60_000)
+            _ = await_mpv_position(player, 60, slack=2)
+
+        with subtest("other tracks in a conversion are a new conversion in its place"):
+            # A conversion holds only the tracks it was made with, so another pick is
+            # another conversion - swapped in where the old one was, from where the old
+            # one had got.
+            for audio, subtitle in [
+                (ids[french], None),
+                (None, ids[french_subtitles]),
+                (None, OFF),
+            ]:
+                before = mpv_position(player) or 0
+                server.send_streams(audio=audio, subtitle=subtitle)
+                path = await_mpv_file(player, path)
+                playlist = mpv_playlist(player)
+                assert len(playlist) == 1, (
+                    f"the old conversion was left behind: {playlist}"
+                )
+                # Numbered as in the file, the one track a conversion holds is not picked,
+                # and it plays in silence.
+                assert mpv_chosen(player, "audio"), f"{path} plays with no sound"
+                after = mpv_position(player) or 0
+                assert after >= before - 5, f"it went back to {after}s from {before}s"
+            assert mpv_chosen(player, "sub") is None, "a subtitle is still shown"
+            server.stop()

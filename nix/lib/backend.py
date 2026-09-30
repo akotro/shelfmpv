@@ -19,6 +19,9 @@ from collections.abc import Iterator
 from typing import ClassVar, override
 from xml.etree import ElementTree
 
+# What `send_streams` is given to mean no subtitle, which each server says its own way.
+OFF = "off"
+
 
 class Backend:
     """A server the suite can drive and then question."""
@@ -27,6 +30,15 @@ class Backend:
     # to anything, so an assertion against one says only that we sent what we decided to
     # send - the suite reads this and skips the subtests that would mean nothing.
     real: bool = False
+
+    # Whether a controller of this server can add to what is playing. Plex's can, by
+    # telling the player its queue changed, but plexmpv does not listen for that yet.
+    adds: bool = False
+
+    # Whether this server can make a conversion of a file here. Plex fetches even its
+    # decoders from plex.tv the first time one is wanted, and a test VM has no network,
+    # so a Plex conversion here fails to start for a reason that is nothing to do with us.
+    converts: bool = False
 
     base: str = ""
 
@@ -68,6 +80,13 @@ class Backend:
     def track(self, artist: str, album: str, number: int) -> str:
         raise self.unanswerable(f"find {artist} / {album} track {number}")
 
+    def stream(self, item: str, kind: str, title: str) -> str:
+        """The id a controller names one of an item's streams by, found by its title.
+
+        `kind` is `audio` or `subtitle`.
+        """
+        raise self.unanswerable(f"find the {kind} stream {title} of {item}")
+
     def episode_queue(self) -> tuple[int, int]:
         """What a controller asking for the fixture's episode is meant to get queued: how
         many episodes, and how many of them before the one asked for.
@@ -84,16 +103,35 @@ class Backend:
         """Wait until a controller could find plexmpv and tell it what to do."""
         raise self.unanswerable("be a controller")
 
-    def send_play(self, item: str) -> None:
+    def await_uncastable(self) -> None:
+        """Wait until a controller could no longer reach plexmpv - so that, started
+        again, the one it can reach is the new one."""
+        raise self.unanswerable("be a controller")
+
+    def send_play(self, item: str, offset_ms: int = 0) -> None:
         """Ask for an item to be played, the way this server's controllers do."""
-        raise self.unanswerable(f"ask for {item} to be played")
+        raise self.unanswerable(f"ask for {item} to be played from {offset_ms}ms")
 
     def send(self, verb: str) -> None:
-        """One of `pause`, `resume` or `stop`, the way this server's controllers say it."""
+        """One of `pause`, `resume`, `stop`, `next` or `previous`, the way this server's
+        controllers say it."""
         raise self.unanswerable(f"say {verb}")
 
-    def play(self, item: str) -> None:
-        self.send_play(item)
+    def seek(self, ms: int) -> None:
+        raise self.unanswerable(f"seek to {ms}ms")
+
+    def send_streams(
+        self, audio: str | None = None, subtitle: str | None = None
+    ) -> None:
+        """Pick tracks by the ids `stream` finds, or `OFF` for no subtitle."""
+        raise self.unanswerable(f"pick audio {audio} and subtitle {subtitle}")
+
+    def add(self, item: str, next: bool) -> None:
+        """Add to what is playing: straight after the playing item, or at the end."""
+        raise self.unanswerable(f"add {item} {'next' if next else 'last'}")
+
+    def play(self, item: str, offset_ms: int = 0) -> None:
+        self.send_play(item, offset_ms)
         await_mpv(self.machine)
 
     def pause(self) -> None:
@@ -106,11 +144,87 @@ class Backend:
         self.send("stop")
         await_no_mpv(self.machine)
 
+    def next(self) -> None:
+        self.send("next")
+
+    def previous(self) -> None:
+        self.send("previous")
+
     # --- reading back what it thinks happened -----------------------------------
 
-    def await_progress(self, item: str) -> int | None:
-        """The position the server remembers for an item, or nothing if it never did."""
+    def position(self, item: str) -> int | None:
+        """The milliseconds into an item the server would resume it from, if any."""
         raise self.unanswerable(f"say how far into {item} it got")
+
+    def played(self, item: str) -> bool:
+        """Whether the server counts an item as watched."""
+        raise self.unanswerable(f"say whether {item} was watched")
+
+    def chosen(self, item: str, kind: str) -> str | None:
+        """The id of the stream of one kind the server believes is picked for an item."""
+        raise self.unanswerable(f"say which {kind} stream of {item} is picked")
+
+    def now_playing(self) -> str | None:
+        """The item the server believes plexmpv is playing, as a controller sees it."""
+        raise self.unanswerable("say what is playing")
+
+    def prefer_subtitles(self, items: list[str]) -> None:
+        """Have the server pick the subtitle file beside each of these items to be shown
+        with it, which no server does for a new user on its own."""
+        raise self.unanswerable(f"be told to show subtitles with {items}")
+
+    def await_progress(self, item: str, timeout: int = 150) -> int | None:
+        """The position the server remembers for an item, once it remembers one.
+
+        A server forgets a position in the first few percent of anything, so this is
+        waited for rather than read once.
+        """
+        for _ in range(timeout // 5):
+            ms = self.position(item)
+            if ms:
+                return ms
+            self.machine.sleep(5)
+        return None
+
+    def await_position(self, item: str, ms: int, slack_ms: int = 10_000) -> int | None:
+        """The position the server remembers for an item, once it is near `ms` - or the
+        last one it had, if it never is."""
+        last: int | None = None
+        for _ in range(30):
+            last = self.position(item)
+            if last is not None and abs(last - ms) <= slack_ms:
+                return last
+            self.machine.sleep(2)
+        return last
+
+    def await_played(self, item: str, timeout: int = 60) -> bool:
+        for _ in range(timeout // 2):
+            if self.played(item):
+                return True
+            self.machine.sleep(2)
+        return False
+
+    def await_now_playing(self, item: str, timeout: int = 60) -> None:
+        playing: str | None = None
+        for _ in range(timeout // 2):
+            playing = self.now_playing()
+            if playing == item:
+                return
+            self.machine.sleep(2)
+        raise Exception(f"the server never showed {item} playing: it shows {playing}")
+
+    def await_chosen(
+        self, item: str, kind: str, stream: str, timeout: int = 60
+    ) -> None:
+        chosen: str | None = None
+        for _ in range(timeout // 2):
+            chosen = self.chosen(item, kind)
+            if chosen == stream:
+                return
+            self.machine.sleep(2)
+        raise Exception(
+            f"the server never took {kind} {stream} as picked: it has {chosen}"
+        )
 
     def await_queue(self, kind: str, item: str) -> list[str]:
         """The server's copy of the play queue `item` is playing in, ids in its order.
@@ -152,6 +266,8 @@ class PlexCast(Backend):
         "pause": "playback/pause",
         "resume": "playback/play",
         "stop": "playback/stop",
+        "next": "playback/skipNext",
+        "previous": "playback/skipPrevious",
     }
 
     def command(self, path: str, **params: str | int) -> str:
@@ -167,12 +283,39 @@ class PlexCast(Backend):
         assert 'product="plexmpv"' in resources, resources
 
     @override
-    def send_play(self, item: str) -> None:
-        self.command("playback/playMedia", key=f"/library/metadata/{item}", offset=0)
+    def await_uncastable(self) -> None:
+        self.machine.wait_for_closed_port(32500)
+
+    @override
+    def send_play(self, item: str, offset_ms: int = 0) -> None:
+        self.command(
+            "playback/playMedia", key=f"/library/metadata/{item}", offset=offset_ms
+        )
 
     @override
     def send(self, verb: str) -> None:
         self.command(self.VERBS[verb])
+
+    @override
+    def seek(self, ms: int) -> None:
+        self.command("playback/seekTo", offset=ms)
+
+    @override
+    def send_streams(
+        self, audio: str | None = None, subtitle: str | None = None
+    ) -> None:
+        picked: dict[str, str | int] = {}
+        if audio is not None:
+            picked["audioStreamID"] = audio
+        if subtitle is not None:
+            # There is no stream 0, which is how Plex says none.
+            picked["subtitleStreamID"] = "0" if subtitle == OFF else subtitle
+        self.command("playback/setStreams", **picked)
+
+    @override
+    def now_playing(self) -> str | None:
+        line = self.timeline()
+        return line.get("ratingKey") if line.get("state") != "stopped" else None
 
     def timeline(self, kind: str = "video") -> dict[str, str]:
         """The attributes of one `Timeline` element, as a dict of strings.
