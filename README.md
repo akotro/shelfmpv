@@ -1,50 +1,26 @@
 # shelfmpv
 
-A terminal UI for browsing Plex or Jellyfin and playing it in mpv, with watch progress
-reported back to the server.
+A terminal UI for browsing Plex or Jellyfin and playing it in mpv.
 
 ## Features
 
-- A home screen with the same shelves the server's own apps show, then library sections
-  down through shows, seasons and episodes. See [the home screen](#the-home-screen) for
-  who decides what those shelves are.
+- Customisable [home screen](#home-screen) for libraries and shelves.
 - Direct play in mpv, resuming where you left off.
-- Progress reported to the server while watching, and on pause, seek and exit.
-- Audio and subtitle tracks start on what the server remembered, and track changes in mpv
-  are told to it. Plex remembers a choice against the file, for every app; Jellyfin
-  remembers it for you, if your Jellyfin playback settings ask it to.
-- Whole season loaded into mpv's playlist, so `<` and `>` and autoplay do not restart
-  the player between episodes.
-- Gapless music: picking a track queues the rest of the album.
-- Playlists, listed from the home screen and paged through like anything else. Playing
-  something out of one follows the playlist, not the album or season it came from.
+- Progress reporting to the server.
+- Audio and subtitle track syncing with the server backend.
+- Seasons, playlists and albums are loaded into mpv's playlist with gapless playback support.
 - Mark watched and unwatched from the list.
-- What is playing on the server, from the first row of the home screen. The list updates
-  itself, and selecting a session says who is watching, on what, and how far in:
-  `kotro · shelfmpv on keiko · playing · 2:59 / 4:55`.
-- Details say what the file actually is, not just how big:
-  `3840x2160  1.78:1  24p  DoVi/HDR10+  hevc 10-bit  truehd 7.1 Atmos  mkv  18.3 GiB  66.8 Mbps`,
-  and for music what a listener would ask: `flac 24-bit 96 kHz stereo  85.4 MiB  3037 kbps`.
-  An album is not a file, so it says what its tracks turn out to be, where they all agree.
-  Listings describe an item only in part, so the rest is fetched in the background.
-- Intros and credits are skippable: mpv says so, and seeking forward steps over them. See
-  [skipping](#skipping-intros-and-credits) for where the server learns where they are.
-- Screens keep up with the server on their own, so a scan finishing or someone else
-  finishing an episode lands without a keypress.
-- Acts as a cast target for phones, other apps and the web UI, Plex's or Jellyfin's.
-- Mouse support: the wheel scrolls, clicks select and open, the header trail clicks back.
-  Reporting takes drag-select away; shift-drag or `--no-mouse` gets it back.
-- Headless mode with no terminal UI at all.
-- Picture quality is yours to pick: the file itself, or a ceiling the server converts down
-  to. Changing it while something is playing picks up where you were.
-
-One server at a time, though a Plex account and any number of Jellyfin servers can all be
-signed in at once and switched between.
+- Currently playing dashboard.
+- [Skippable](#skipping-intros-and-credits) markers support: mpv shows a prompt and seeking forward confirms the skip.
+- Auto refresh
+- Acts as a cast target with an optional headless mode.
+- Mouse support.
+- Transcoding support with selectable quality profiles.
+- Switch between different servers across both Plex and Jellyfin
 
 ## Requirements
 
-`mpv` on your `PATH`. It is deliberately not pinned by the flake, so shelfmpv uses the
-mpv you have configured.
+`mpv` on `PATH`. Not bundled, so your mpv configuration is preserved.
 
 To be cast to from Plex, shelfmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
 needs no ports: its controllers reach shelfmpv through the server, over the connection
@@ -84,7 +60,7 @@ cargo test
 
 ## Getting started
 
-For Plex:
+Plex:
 
 ```
 shelfmpv login plex          # sign in to plex.tv with a PIN
@@ -93,25 +69,18 @@ shelfmpv use-server <name>
 shelfmpv                     # open the TUI
 ```
 
-For Jellyfin:
+Jellyfin:
 
 ```
-shelfmpv login jellyfin https://jellyfin.example.org
+shelfmpv login jellyfin https://jellyfin.example.org    # sign in with a quick connect code or username and password/api key
 shelfmpv
 ```
-
-Leave the address out and shelfmpv looks for servers on the local network. Signing in
-shows a QuickConnect code to enter in any Jellyfin app already signed in, or asks for a
-name and password where the server has QuickConnect turned off. `--user` signs in with a
-password straight away, and `--user` with `--api-key` uses a key made in the server's
-dashboard. Signing in to a Jellyfin server also puts it in use.
 
 `shelfmpv servers` lists everything signed in to, `shelfmpv use-server` switches between
 any of it, and `shelfmpv login` on its own signs in again to whichever is in use.
 
 Tokens, the server in use and the last known address are stored in `shelfmpv/config.json`
-in your platform's config directory. If a Plex server's address stops answering, shelfmpv
-rediscovers it.
+in your platform's config directory.
 
 ## Keys
 
@@ -137,11 +106,7 @@ rediscovers it.
 | `?`               | show keys                       |
 | `q`               | quit                            |
 
-`tab` lists the Plex account's servers and every Jellyfin server signed in to, marking the
-one in use, which is also named in the top right. Casting follows a switch: shelfmpv leaves Plex's cast menus when switching to
-Jellyfin, and joins them again when switching back.
-
-## Command line
+## Command line commands
 
 The same client without the UI, for scripting.
 
@@ -164,8 +129,7 @@ The same client without the UI, for scripting.
 
 ## Settings
 
-Config file, then environment, then command line. Later wins, setting by setting. A
-value that cannot be used is refused at startup rather than ignored.
+Config file, then environment, then command line. Later has higher priority.
 
 | Setting             | Command line               | Environment        | Default             |
 | ------------------- | -------------------------- | ------------------ | ------------------- |
@@ -182,7 +146,7 @@ value that cannot be used is refused at startup rather than ignored.
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 | where logs go       | `--log-file`               | `PLEXMPV_LOG_FILE` | file in state dir   |
 
-Extra arguments are handed to mpv after shelfmpv's own, so yours win:
+Extra arguments after shelfmpv's are handed to mpv directly:
 
 ```
 shelfmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
@@ -204,7 +168,7 @@ shelfmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
 }
 ```
 
-### The home screen
+### Home screen
 
 On Plex, what home holds is the server's to decide: shelfmpv asks it which shelves belong
 there and shows them in the order it gives, so home looks like it does in any other Plex
@@ -212,7 +176,7 @@ client. Jellyfin leaves home to its apps, so shelfmpv lays it out the way they d
 Watching, Next Up, then what is new in each library, leaving out any library your Jellyfin
 settings keep out of Latest. The library list goes underneath either way.
 
-`hide_shelves` is the one say you keep over that. On Plex, name a shelf the way the server
+`hide_shelves` allows customisation. On Plex, name a shelf the way the server
 names it, which you can read off the server directly:
 
 ```
@@ -255,34 +219,16 @@ replaces that default rather than adding to it, so `[]` is how On Deck is asked 
 ### Picture quality
 
 `original` plays the file as it is, and is what you get unless told otherwise. Anything
-else is a ceiling, and the server converts on the way out to fit under it:
+else is a ceiling:
 
 ```
 original   20 Mbps   12 Mbps   8 Mbps   4 Mbps   3 Mbps   2 Mbps   1.5 Mbps   720 kbps
 ```
 
-Written as it reads, give or take spacing and case: `4 Mbps`, `4mbps` and `4000` are the
-same rung. A rate that is not on the ladder is refused at startup rather than rounded to
-one nobody asked for.
+`Q` opens the ladder from anywhere and marks what is in force. Changing quality mid-playback
+restarts the player from the same point.
 
-`Q` opens the ladder from anywhere and marks what is in force. Picking a different rung
-while something is playing starts it again from the point you had reached - a conversion is
-settled when it is asked for, so changing one means asking for another.
-
-Two things to know before turning it on:
-
-- A conversion carries only the tracks asked for, so switching audio or subtitle track
-  in mpv itself does nothing useful. Pick them from a controller (the Plex or Jellyfin
-  app) instead: the server is asked for a new conversion, and playback carries on from
-  the same point after a moment. A subtitle inside the file is painted into the picture
-  by the server, or on Jellyfin, where it is text, handed over as a file of its own.
-  Sidecar subtitles are unaffected: mpv fetches those itself and lays them over whatever
-  it is playing.
-- Converting is work your server does, for as long as you watch. `original` asks nothing
-  of it.
-
-Music ignores the setting: the rungs are video bitrates and resolutions, so an album always
-plays as the file it is.
+Music ignores this setting.
 
 ### Seeing what is in force
 
@@ -298,22 +244,18 @@ shelfmpv config
 config file  /home/you/.config/shelfmpv/config.json
 server       https://192-168-1-10.<hash>.plex.direct:32400
 
-hide_shelves       home.ondeck                                 default
-log                warn                                        default
+hide_shelves       home.ondeck                                   default
+log                warn                                          default
 log_file           /home/you/.local/state/shelfmpv/shelfmpv.log  default
-mpv                mpv                                         default
-posters            on                                          default
-cast.enabled       on                                          default
-cast.name          your-machine                                default
-cast.port          32500                                       default
+mpv                mpv                                           default
+posters            on                                            default
+cast.enabled       on                                            default
+cast.name          your-machine                                  default
+cast.port          32500                                         default
 ```
 
-Everything is listed, casting included. Tokens are the one thing never printed, though they
-live in the same file.
 
-The last column is the point: an override that is not taking looks exactly like one that
-was never written, and this says which layer had the last word. It respects whatever you
-pass it, so `shelfmpv config --cast-port 32599` shows that flag winning.
+Everything is listed, except tokens.
 
 ### Skipping intros and credits
 
@@ -323,39 +265,7 @@ taken over, so whatever you have bound to seek still does exactly what it did. E
 is stepped over once, so seeking back into one to watch it works.
 
 `skip_intro_always` skips intros with no keypress. There is deliberately no equivalent for
-credits: they run to the last millisecond of the file, so skipping them ends it, and mpv
-then does whatever it normally does at the end of a file.
-
-Plex finds intros and credits itself, in its scheduled maintenance, where its settings ask
-it to. Jellyfin finds none on its own: it knows where they are only from a plugin that
-marks them, such as Intro Skipper, and only from 10.10 on. A server that knows of none
-plays everything straight through.
-
-## Logs
-
-A line printed to the terminal lands on top of the frame and stays there, so the browsing
-session writes its logs to a file and keeps the recent ones to hand. `L` shows them,
-newest at the bottom, scrolled with `j`/`k` and closed with `esc`, `q` or `L` again. A
-warning that arrives while you are elsewhere is announced in the top right (`⚠ 1 L`) until
-you have looked.
-
-The file is `shelfmpv.log` in this machine's state directory, and `shelfmpv config` says
-exactly where. `--log-file` points it somewhere else, `--log-file -` puts the logs back on
-stderr for redirecting yourself, and `--log-file off` keeps them in memory for the pane
-only. It is appended to, so the last run is still there to read, and started again once it
-has grown past 8 MiB.
-
-The other commands print to the terminal anyway and always use stderr, `serve` included,
-so the NixOS service's logs stay in the journal:
-
-```
-journalctl --user -u shelfmpv -f
-```
-
-```
-shelfmpv --log shelfmpv=debug                  # and press L
-shelfmpv --log shelfmpv=debug --log-file - 2>/tmp/shelfmpv.log
-```
+credits.
 
 ## Casting
 
@@ -374,12 +284,9 @@ shelfmpv runs a cast target of its own, which controllers connect to directly.
 | port         | `--cast-port`       | `PLEXMPV_CAST_PORT`      | `32500`                       |
 | interface    | `--cast-interface`  | `PLEXMPV_CAST_INTERFACE` | whichever the routing table picks |
 
-`--cast-port 0` takes any free port and announces it. `--cast-interface` picks the
-address to be discovered on, for machines on more than one network. Plex controllers
-currently driving the player are named in the header. Jellyfin passes commands on without
-saying whose they are, so there is no name to show.
+`--cast-port 0` takes any free port and announces it. `--cast-interface` picks the address to be discovered on.
 
-### Ports
+### Ports needed for Plex casting
 
 | port | direction | what for |
 | --- | --- | --- |
@@ -421,8 +328,7 @@ shelfmpv serve
 
 ## NixOS module
 
-The flake exports a module that runs the cast target as a service and opens the ports it
-needs.
+The flake exports a module that runs the cast target as a service.
 
 ```nix
 {
@@ -446,17 +352,13 @@ mpv window, so it has to belong to a session with a screen to draw on. It reads 
 | `package` | this flake's | the shelfmpv to run |
 | `mpv` | `pkgs.mpv` | the player package - a user service has no login shell's `PATH` |
 | `mpvArgs` | `[ ]` | extra arguments to hand mpv |
-| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses |
+| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses (see [Ports](#ports)) |
 | `logFilter` | `null` | for example `"shelfmpv=debug"` |
 | `extraArgs` | `[ ]` | appended to the command line verbatim |
 | `cast.name` | hostname | the name shown in cast menus |
 | `cast.port` | `32500` | the port controllers send commands to |
 | `cast.bind` | `"0.0.0.0"` | the address to accept commands on |
 | `cast.interface` | `null` | the interface to be discovered on |
-
-`openFirewall` is off by default, following the usual NixOS convention, but is worth
-turning on for Plex: the failure when the ports are shut reads like anything but a firewall (see
-[Ports](#ports)).
 
 ## Hacking
 
@@ -466,19 +368,6 @@ turning on for Plex: the failure when the ports are shut reads like anything but
 just test        # the rust suite
 nix flake check  # that, plus three vm tests that cast a real video into a real mpv
 ```
-
-One vm test plays out of a stub server that records what it is sent, so a timeline report
-can be asserted exactly. The other two play out of Plex Media Server and Jellyfin
-themselves, which show only their side effects but will reject anything malformed - the
-only tests that say the wire format is right rather than merely self-consistent.
-
-Both need a builder offering the `kvm` and `nixos-test` system features. Plex Media Server
-is unfree, and the flake allows that for its one check rather than everywhere.
-
-The two real servers are driven the way a phone would drive them: play, pause, seek, skip,
-add to the queue, pick tracks - in the file as it is and in a conversion of it - and each
-asked afterwards what it thinks happened: where to resume, what was watched, what is
-playing.
 
 ## License
 
