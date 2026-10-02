@@ -166,7 +166,7 @@ fn log_line(record: &crate::logging::Record) -> Line<'_> {
         ),
         Span::styled(format!("{}  ", level.0), Style::new().fg(level.1)),
         Span::styled(
-            format!("{}  ", record.target.trim_start_matches("plexmpv::")),
+            format!("{}  ", record.target.trim_start_matches("shelfmpv::")),
             Style::new().fg(theme::FAINT),
         ),
         Span::styled(record.message.as_str(), Style::new().fg(theme::TEXT)),
@@ -744,7 +744,7 @@ fn facts(item: &Item) -> String {
     parts.join(" · ")
 }
 
-/// Who is watching this, on what, and where they have got to - `kotro · plexmpv on keiko
+/// Who is watching this, on what, and where they have got to - `kotro · shelfmpv on keiko
 /// · playing · 3:00 / 4:55`. Nothing for anything that is not a session.
 ///
 /// The elapsed time repeats the duration already on the facts line, which is worth it: the
@@ -1048,21 +1048,21 @@ mod tests {
             }),
             player: Some(Player {
                 title: Some("keiko".into()),
-                product: Some("plexmpv".into()),
+                product: Some("shelfmpv".into()),
                 state: Some("playing".into()),
             }),
             ..Item::default()
         };
         assert_eq!(
             watching(&playing).as_deref(),
-            Some("kotro · plexmpv on keiko · playing · 2:59 / 4:55")
+            Some("kotro · shelfmpv on keiko · playing · 2:59 / 4:55")
         );
 
         // A client that names itself and the machine it runs on the same thing says it once.
-        playing.player.as_mut().expect("a player").title = Some("plexmpv".into());
+        playing.player.as_mut().expect("a player").title = Some("shelfmpv".into());
         assert_eq!(
             watching(&playing).as_deref(),
-            Some("kotro · plexmpv · playing · 2:59 / 4:55")
+            Some("kotro · shelfmpv · playing · 2:59 / 4:55")
         );
     }
 

@@ -14,7 +14,7 @@ use crate::media::{
 use crate::quality::Quality;
 
 pub const PLEX_TV: &str = "https://plex.tv";
-pub const PRODUCT: &str = "plexmpv";
+pub const PRODUCT: &str = "shelfmpv";
 
 /// Intro and credit markers are left out unless asked for. Undocumented, and honoured
 /// only on `/library/metadata/{ids}` - the same parameter on `/children` is ignored
@@ -1217,7 +1217,7 @@ mod tests {
     /// that build a url rather than send one.
     fn somewhere() -> Server {
         Server::new(
-            Http::new("plexmpv-test").expect("client"),
+            Http::new("shelfmpv-test").expect("client"),
             "http://server:32400".into(),
             "token".into(),
             Some("test-machine".into()),
@@ -1226,7 +1226,7 @@ mod tests {
 
     fn against(plex: &MockServer) -> Server {
         Server::new(
-            Http::new("plexmpv-test").expect("client"),
+            Http::new("shelfmpv-test").expect("client"),
             plex.uri(),
             "token".into(),
             Some("test-machine".into()),
@@ -1429,7 +1429,7 @@ mod tests {
             .await;
 
         let anonymous = Server::new(
-            Http::new("plexmpv-test").expect("client"),
+            Http::new("shelfmpv-test").expect("client"),
             plex.uri(),
             "token".into(),
             None,

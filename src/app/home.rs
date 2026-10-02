@@ -92,7 +92,7 @@ impl App {
             key: Some(self.server.playlists_listing()),
         });
 
-        let mut home = Screen::new("plexmpv".into(), Source::Home, rows, 0);
+        let mut home = Screen::new("shelfmpv".into(), Source::Home, rows, 0);
         if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
             home.select_near(position);
         }

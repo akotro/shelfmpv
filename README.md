@@ -1,4 +1,4 @@
-# plexmpv
+# shelfmpv
 
 A terminal UI for browsing Plex or Jellyfin and playing it in mpv, with watch progress
 reported back to the server.
@@ -21,7 +21,7 @@ reported back to the server.
 - Mark watched and unwatched from the list.
 - What is playing on the server, from the first row of the home screen. The list updates
   itself, and selecting a session says who is watching, on what, and how far in:
-  `kotro · plexmpv on keiko · playing · 2:59 / 4:55`.
+  `kotro · shelfmpv on keiko · playing · 2:59 / 4:55`.
 - Details say what the file actually is, not just how big:
   `3840x2160  1.78:1  24p  DoVi/HDR10+  hevc 10-bit  truehd 7.1 Atmos  mkv  18.3 GiB  66.8 Mbps`,
   and for music what a listener would ask: `flac 24-bit 96 kHz stereo  85.4 MiB  3037 kbps`.
@@ -43,12 +43,12 @@ signed in at once and switched between.
 
 ## Requirements
 
-`mpv` on your `PATH`. It is deliberately not pinned by the flake, so plexmpv uses the
+`mpv` on your `PATH`. It is deliberately not pinned by the flake, so shelfmpv uses the
 mpv you have configured.
 
-To be cast to from Plex, plexmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
-needs no ports: its controllers reach plexmpv through the server, over the connection
-plexmpv already holds.
+To be cast to from Plex, shelfmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
+needs no ports: its controllers reach shelfmpv through the server, over the connection
+shelfmpv already holds.
 
 ```nix
 networking.firewall.allowedUDPPorts = [ 32412 ];
@@ -58,18 +58,18 @@ networking.firewall.allowedTCPPorts = [ 32500 ];
 ## Install
 
 ```
-nix run git+https://git.akotro.dev/akotro/plexmpv.git
+nix run git+https://git.akotro.dev/akotro/shelfmpv.git
 ```
 
 Or add the flake's `packages.default` to your configuration.
 
 ```
-plexmpv.url = "git+https://git.akotro.dev/akotro/plexmpv";
+shelfmpv.url = "git+https://git.akotro.dev/akotro/shelfmpv";
 
 # ...
 
 environment.systemPackages = [
-    inputs.plexmpv.packages.${pkgs.stdenv.hostPlatform.system}.default
+    inputs.shelfmpv.packages.${pkgs.stdenv.hostPlatform.system}.default
 ];
 ```
 
@@ -87,30 +87,30 @@ cargo test
 For Plex:
 
 ```
-plexmpv login plex          # sign in to plex.tv with a PIN
-plexmpv servers             # see what this account can reach
-plexmpv use-server <name>
-plexmpv                     # open the TUI
+shelfmpv login plex          # sign in to plex.tv with a PIN
+shelfmpv servers             # see what this account can reach
+shelfmpv use-server <name>
+shelfmpv                     # open the TUI
 ```
 
 For Jellyfin:
 
 ```
-plexmpv login jellyfin https://jellyfin.example.org
-plexmpv
+shelfmpv login jellyfin https://jellyfin.example.org
+shelfmpv
 ```
 
-Leave the address out and plexmpv looks for servers on the local network. Signing in
+Leave the address out and shelfmpv looks for servers on the local network. Signing in
 shows a QuickConnect code to enter in any Jellyfin app already signed in, or asks for a
 name and password where the server has QuickConnect turned off. `--user` signs in with a
 password straight away, and `--user` with `--api-key` uses a key made in the server's
 dashboard. Signing in to a Jellyfin server also puts it in use.
 
-`plexmpv servers` lists everything signed in to, `plexmpv use-server` switches between
-any of it, and `plexmpv login` on its own signs in again to whichever is in use.
+`shelfmpv servers` lists everything signed in to, `shelfmpv use-server` switches between
+any of it, and `shelfmpv login` on its own signs in again to whichever is in use.
 
-Tokens, the server in use and the last known address are stored in `plexmpv/config.json`
-in your platform's config directory. If a Plex server's address stops answering, plexmpv
+Tokens, the server in use and the last known address are stored in `shelfmpv/config.json`
+in your platform's config directory. If a Plex server's address stops answering, shelfmpv
 rediscovers it.
 
 ## Keys
@@ -138,7 +138,7 @@ rediscovers it.
 | `q`               | quit                            |
 
 `tab` lists the Plex account's servers and every Jellyfin server signed in to, marking the
-one in use, which is also named in the top right. Casting follows a switch: plexmpv leaves Plex's cast menus when switching to
+one in use, which is also named in the top right. Casting follows a switch: shelfmpv leaves Plex's cast menus when switching to
 Jellyfin, and joins them again when switching back.
 
 ## Command line
@@ -182,10 +182,10 @@ value that cannot be used is refused at startup rather than ignored.
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 | where logs go       | `--log-file`               | `PLEXMPV_LOG_FILE` | file in state dir   |
 
-Extra arguments are handed to mpv after plexmpv's own, so yours win:
+Extra arguments are handed to mpv after shelfmpv's own, so yours win:
 
 ```
-plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
+shelfmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
 ```
 
 `PLEXMPV_MPV_ARGS` splits on whitespace; an argument containing a space needs
@@ -199,16 +199,16 @@ plexmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
   "skip_intro_always": true,
   "hide_shelves": ["home.ondeck"],
   "mouse": false,
-  "log": "plexmpv=debug",
-  "log_file": "/tmp/plexmpv.log"
+  "log": "shelfmpv=debug",
+  "log_file": "/tmp/shelfmpv.log"
 }
 ```
 
 ### The home screen
 
-On Plex, what home holds is the server's to decide: plexmpv asks it which shelves belong
+On Plex, what home holds is the server's to decide: shelfmpv asks it which shelves belong
 there and shows them in the order it gives, so home looks like it does in any other Plex
-client. Jellyfin leaves home to its apps, so plexmpv lays it out the way they do: Continue
+client. Jellyfin leaves home to its apps, so shelfmpv lays it out the way they do: Continue
 Watching, Next Up, then what is new in each library, leaving out any library your Jellyfin
 settings keep out of Latest. The library list goes underneath either way.
 
@@ -216,7 +216,7 @@ settings keep out of Latest. The library list goes underneath either way.
 names it, which you can read off the server directly:
 
 ```
-plexmpv raw /hubs/promoted | grep -E 'title|context'
+shelfmpv raw /hubs/promoted | grep -E 'title|context'
 ```
 
 Either the `hubIdentifier` or the `context` works, and `context` may be written without its
@@ -232,7 +232,7 @@ spaces.
 | Recently Added in a library | `movie.recentlyadded`, `tv.recentlyadded`, `music.recent.added`, `video.recent` |
 | Recent Playlists | `home.playlists` |
 
-Jellyfin's shelves are plexmpv's own, so their names are too:
+Jellyfin's shelves are shelfmpv's own, so their names are too:
 
 | shelf | name it by |
 |---|---|
@@ -291,16 +291,16 @@ improve one without older installs being stuck. Nothing on disk says what they a
 ask:
 
 ```
-plexmpv config
+shelfmpv config
 ```
 
 ```
-config file  /home/you/.config/plexmpv/config.json
+config file  /home/you/.config/shelfmpv/config.json
 server       https://192-168-1-10.<hash>.plex.direct:32400
 
 hide_shelves       home.ondeck                                 default
 log                warn                                        default
-log_file           /home/you/.local/state/plexmpv/plexmpv.log  default
+log_file           /home/you/.local/state/shelfmpv/shelfmpv.log  default
 mpv                mpv                                         default
 posters            on                                          default
 cast.enabled       on                                          default
@@ -313,7 +313,7 @@ live in the same file.
 
 The last column is the point: an override that is not taking looks exactly like one that
 was never written, and this says which layer had the last word. It respects whatever you
-pass it, so `plexmpv config --cast-port 32599` shows that flag winning.
+pass it, so `shelfmpv config --cast-port 32599` shows that flag winning.
 
 ### Skipping intros and credits
 
@@ -339,7 +339,7 @@ newest at the bottom, scrolled with `j`/`k` and closed with `esc`, `q` or `L` ag
 warning that arrives while you are elsewhere is announced in the top right (`⚠ 1 L`) until
 you have looked.
 
-The file is `plexmpv.log` in this machine's state directory, and `plexmpv config` says
+The file is `shelfmpv.log` in this machine's state directory, and `shelfmpv config` says
 exactly where. `--log-file` points it somewhere else, `--log-file -` puts the logs back on
 stderr for redirecting yourself, and `--log-file off` keeps them in memory for the pane
 only. It is appended to, so the last run is still there to read, and started again once it
@@ -349,22 +349,22 @@ The other commands print to the terminal anyway and always use stderr, `serve` i
 so the NixOS service's logs stay in the journal:
 
 ```
-journalctl --user -u plexmpv -f
+journalctl --user -u shelfmpv -f
 ```
 
 ```
-plexmpv --log plexmpv=debug                  # and press L
-plexmpv --log plexmpv=debug --log-file - 2>/tmp/plexmpv.log
+shelfmpv --log shelfmpv=debug                  # and press L
+shelfmpv --log shelfmpv=debug --log-file - 2>/tmp/shelfmpv.log
 ```
 
 ## Casting
 
-plexmpv is castable unless told otherwise.
+shelfmpv is castable unless told otherwise.
 
 On Jellyfin it offers itself through the server it is signed in to, and shows in the cast
 menu of Jellyfin apps signed in as you for as long as it runs. Only the first two settings
 below apply there, and no port has to be open. The rest of this section is Plex's: there
-plexmpv runs a cast target of its own, which controllers connect to directly.
+shelfmpv runs a cast target of its own, which controllers connect to directly.
 
 | Setting      | Command line        | Environment              | Default                       |
 | ------------ | ------------------- | ------------------------ | ----------------------------- |
@@ -387,11 +387,11 @@ saying whose they are, so there is no name to show.
 | UDP 32412 | inbound | discovery searches from servers and controllers |
 | UDP 32413 | outbound | announcing ourselves - needs no inbound rule |
 
-Both inbound ports have to be open on the machine running plexmpv. If they are not, it
+Both inbound ports have to be open on the machine running shelfmpv. If they are not, it
 still appears in cast menus, because announcing only goes outward - but nothing can reach
 it, and a controller fails with a playback error after a long pause.
 
-plexmpv announces itself once a minute, both to the discovery group and directly to the
+shelfmpv announces itself once a minute, both to the discovery group and directly to the
 server it is pointed at. The direct announcement is what makes it work where multicast
 does not arrive - a server inside a container's network namespace, or a wireless network
 whose access point does not carry multicast to the wired side. For that to reach a
@@ -411,12 +411,12 @@ In the config file these live under `cast`:
 
 ## Headless
 
-`plexmpv serve` runs the player with no terminal UI. Everything is chosen from a phone,
+`shelfmpv serve` runs the player with no terminal UI. Everything is chosen from a phone,
 another Plex or Jellyfin app, or the web UI. Ctrl-C or SIGTERM stops it, reporting progress on the
 way out.
 
 ```
-plexmpv serve
+shelfmpv serve
 ```
 
 ## NixOS module
@@ -426,9 +426,9 @@ needs.
 
 ```nix
 {
-  imports = [ inputs.plexmpv.nixosModules.default ];
+  imports = [ inputs.shelfmpv.nixosModules.default ];
 
-  services.plexmpv = {
+  services.shelfmpv = {
     enable = true;
     cast.name = "living room";
   };
@@ -437,17 +437,17 @@ needs.
 
 It is a **user** service, bound to `graphical-session.target`: playing something opens an
 mpv window, so it has to belong to a session with a screen to draw on. It reads the same
-`~/.config/plexmpv/config.json` the terminal UI does, so sign in once with
-`plexmpv login plex` or `plexmpv login jellyfin` before starting it - until then the service fails and retries.
+`~/.config/shelfmpv/config.json` the terminal UI does, so sign in once with
+`shelfmpv login plex` or `shelfmpv login jellyfin` before starting it - until then the service fails and retries.
 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `enable` | `false` | |
-| `package` | this flake's | the plexmpv to run |
+| `package` | this flake's | the shelfmpv to run |
 | `mpv` | `pkgs.mpv` | the player package - a user service has no login shell's `PATH` |
 | `mpvArgs` | `[ ]` | extra arguments to hand mpv |
 | `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses |
-| `logFilter` | `null` | for example `"plexmpv=debug"` |
+| `logFilter` | `null` | for example `"shelfmpv=debug"` |
 | `extraArgs` | `[ ]` | appended to the command line verbatim |
 | `cast.name` | hostname | the name shown in cast menus |
 | `cast.port` | `32500` | the port controllers send commands to |

@@ -26,7 +26,7 @@ pub struct Options {
     /// Player to run instead of whatever `mpv` the path turns up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mpv: Option<String>,
-    /// Handed to mpv after plexmpv's own arguments, so where the two disagree these
+    /// Handed to mpv after shelfmpv's own arguments, so where the two disagree these
     /// win. The way to pass `--vo` or a `--profile` without wrapping the binary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mpv_args: Option<Vec<String>>,
@@ -56,7 +56,7 @@ pub struct Options {
     /// is what someone who selects text with the mouse wants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse: Option<bool>,
-    /// Tracing filter, e.g. `plexmpv=debug`.
+    /// Tracing filter, e.g. `shelfmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
     /// Where the browsing session writes its logs: a path, `-` for stderr, or `off` to
@@ -128,7 +128,7 @@ impl Options {
             mouse: Some(true),
             log: Some("warn".into()),
             // Worked out rather than written down, since it is a different place on
-            // every machine. Reported as it stands by `plexmpv config`, which is how
+            // every machine. Reported as it stands by `shelfmpv config`, which is how
             // anyone finds out where the file is.
             log_file: Some(crate::logging::default_file().display().to_string()),
         }
@@ -300,7 +300,7 @@ mod tests {
         assert!(settings.posters, "artwork is on unless turned off");
         assert_eq!(settings.log, "warn");
         assert!(
-            settings.log_file.ends_with("plexmpv.log"),
+            settings.log_file.ends_with("shelfmpv.log"),
             "a file rather than the screen: {}",
             settings.log_file
         );
@@ -333,7 +333,7 @@ mod tests {
             ..Default::default()
         };
         let command_line = Options {
-            log: Some("plexmpv=debug".into()),
+            log: Some("shelfmpv=debug".into()),
             ..Default::default()
         };
 
@@ -341,7 +341,7 @@ mod tests {
 
         assert_eq!(settings.mpv.binary, "/opt/mpv");
         assert!(!settings.posters);
-        assert_eq!(settings.log, "plexmpv=debug");
+        assert_eq!(settings.log, "shelfmpv=debug");
     }
 
     #[test]
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn settings_are_configured_in_the_config_file_by_name() {
         let options: Options = serde_json::from_str(
-            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","mouse":false,"log":"plexmpv=debug","log_file":"/tmp/plexmpv.log"}"#,
+            r#"{"mpv":"/opt/mpv","mpv_args":["--vo=gpu","--profile=fast"],"posters":false,"hide_shelves":["home.ondeck"],"quality":"4 Mbps","mouse":false,"log":"shelfmpv=debug","log_file":"/tmp/shelfmpv.log"}"#,
         )
         .expect("a settings section parses");
 
@@ -386,15 +386,15 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
                 mouse: Some(false),
-                log: Some("plexmpv=debug".into()),
-                log_file: Some("/tmp/plexmpv.log".into()),
+                log: Some("shelfmpv=debug".into()),
+                log_file: Some("/tmp/shelfmpv.log".into()),
             }
         );
     }
 
     /// `settle` unwraps rather than defaulting a second time, which is only sound while
     /// `defaults` fills every field. Left untested, a field added to `Options` and
-    /// forgotten here would panic the first time anyone started plexmpv.
+    /// forgotten here would panic the first time anyone started shelfmpv.
     #[test]
     fn every_setting_has_a_default_to_fall_back_on() {
         let all = serde_json::to_value(Options::defaults()).expect("defaults serialise");
@@ -547,8 +547,8 @@ mod tests {
             ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
             ("PLEXMPV_QUALITY", "4 Mbps"),
             ("PLEXMPV_MOUSE", "no"),
-            ("PLEXMPV_LOG", "plexmpv=debug"),
-            ("PLEXMPV_LOG_FILE", "/tmp/plexmpv.log"),
+            ("PLEXMPV_LOG", "shelfmpv=debug"),
+            ("PLEXMPV_LOG_FILE", "/tmp/shelfmpv.log"),
         ] {
             std::env::set_var(name, value);
         }
@@ -564,8 +564,8 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into(), "home.playlists".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
                 mouse: Some(false),
-                log: Some("plexmpv=debug".into()),
-                log_file: Some("/tmp/plexmpv.log".into()),
+                log: Some("shelfmpv=debug".into()),
+                log_file: Some("/tmp/shelfmpv.log".into()),
             }
         );
 

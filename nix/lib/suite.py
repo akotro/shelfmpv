@@ -7,7 +7,7 @@
 #
 # The subtests split two ways. The ones about the player - that the unit comes up, that
 # mpv gets the arguments it was configured with, that a controller can pause - hold
-# whatever plexmpv is browsing, and run everywhere. The ones that ask a server what it
+# whatever shelfmpv is browsing, and run everywhere. The ones that ask a server what it
 # thinks happened run only where the server is a real one, because a stub agrees with
 # whatever it is sent and so can never disagree with a mistake.
 
@@ -15,7 +15,7 @@ server.boot()
 if server.real:
     server.prepare()
 
-# Signed in to once and kept, so that plexmpv can be started again with a setting changed
+# Signed in to once and kept, so that shelfmpv can be started again with a setting changed
 # and still be the player the server knows.
 settings = server.config()
 
@@ -35,7 +35,7 @@ with subtest("a controller can play a film"):
 
     # The module writes mpvArgs out as --mpv-arg=--vo=null: a hyphen-leading value
     # attached with an equals sign, which is the shape most likely to be mangled between
-    # the unit file, plexmpv's own parsing and mpv. Read it back off the process rather
+    # the unit file, shelfmpv's own parsing and mpv. Read it back off the process rather
     # than trusting that it survived the trip.
     launched = mpv_cmdline(player)
     for argument in ["--vo=null", "--ao=null", "--no-config"]:
@@ -49,7 +49,7 @@ with subtest("a film is handed to mpv on its own"):
     assert len(playlist) == 1, playlist
 
 if server.real:
-    with subtest("the server records the progress plexmpv reports"):
+    with subtest("the server records the progress shelfmpv reports"):
         # The point of a real server: a stub accepts any progress report and a real one
         # rejects a malformed one, so if the request were wrong this would stay absent.
         assert server.await_progress(film), "the server recorded no progress at all"

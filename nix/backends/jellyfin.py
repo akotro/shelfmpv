@@ -4,17 +4,17 @@
 # through, which is all it takes: Jellyfin has no account service to reach, so a VM with
 # no network is a complete one.
 #
-# It is also how plexmpv is told what to play. A Jellyfin controller never talks to the
+# It is also how shelfmpv is told what to play. A Jellyfin controller never talks to the
 # player; it asks the server, and the server passes the command on over the socket
-# plexmpv holds open. Driving it that way is the only way to exercise that path at all,
-# so the suite's "play this" becomes a request to the server naming plexmpv's session.
+# shelfmpv holds open. Driving it that way is the only way to exercise that path at all,
+# so the suite's "play this" becomes a request to the server naming shelfmpv's session.
 
 import json
 import re
 import shlex
 from typing import ClassVar, Required, TypedDict, final, override
 
-# Who the suite is while it asks, and who plexmpv is. Two sign-ins rather than one shared
+# Who the suite is while it asks, and who shelfmpv is. Two sign-ins rather than one shared
 # token, because Jellyfin files a token under the device that last used it: a token passed
 # between two devices keeps moving its session from one to the other.
 SUITE = "suite"
@@ -199,7 +199,7 @@ class Server(Backend):
         ]
 
     def session(self) -> Session | None:
-        """plexmpv's session, as a controller would find it: by the device it runs on."""
+        """shelfmpv's session, as a controller would find it: by the device it runs on."""
         sessions = cast(list[Session], self.get(f"/Sessions?deviceId={PLAYER}"))
         return sessions[0] if sessions else None
 
@@ -224,8 +224,8 @@ class Server(Backend):
 
     @override
     def config(self) -> dict[str, object]:
-        # A sign-in of plexmpv's own, under the device id it will present, exactly as
-        # `plexmpv login` would leave it.
+        # A sign-in of shelfmpv's own, under the device id it will present, exactly as
+        # `shelfmpv login` would leave it.
         answer = self.sign_in(PLAYER)
         public = cast(PublicInfo, self.get("/System/Info/Public"))
         return {
@@ -387,9 +387,9 @@ class Server(Backend):
 
     @override
     def await_castable(self) -> None:
-        """Wait until the server offers plexmpv to controllers.
+        """Wait until the server offers shelfmpv to controllers.
 
-        A session appears as soon as plexmpv asks anything, but nothing can be cast to it
+        A session appears as soon as shelfmpv asks anything, but nothing can be cast to it
         until it has said what it plays and what it can be told - which it only does once
         its socket is open, since that is where commands would arrive.
         """
@@ -403,7 +403,7 @@ class Server(Backend):
             ):
                 return
             self.machine.sleep(2)
-        raise Exception(f"plexmpv was never offered to controllers: {self.session()}")
+        raise Exception(f"shelfmpv was never offered to controllers: {self.session()}")
 
     @override
     def await_uncastable(self) -> None:
@@ -414,12 +414,12 @@ class Server(Backend):
             if not session or not session.get("SupportsRemoteControl"):
                 return
             self.machine.sleep(2)
-        raise Exception(f"plexmpv was still offered to controllers: {self.session()}")
+        raise Exception(f"shelfmpv was still offered to controllers: {self.session()}")
 
     def target(self) -> str:
-        """The session a controller would pick plexmpv by."""
+        """The session a controller would pick shelfmpv by."""
         session = self.session()
-        assert session, "plexmpv has no session to be told anything"
+        assert session, "shelfmpv has no session to be told anything"
         return session["Id"]
 
     @override
@@ -516,9 +516,9 @@ class Server(Backend):
 
     @override
     def await_queue(self, kind: str, item: str, timeout: int = 60) -> list[str]:
-        """The queue plexmpv told the server about, once it is the one `item` is in.
+        """The queue shelfmpv told the server about, once it is the one `item` is in.
 
-        Jellyfin keeps no queue of its own, so this is plexmpv's, repeated back off its
+        Jellyfin keeps no queue of its own, so this is shelfmpv's, repeated back off its
         session. It only takes one from the report that ends a play - every progress
         report carries it too, and the server leaves it unread - so the play is ended
         first, which is why the suite asks this last. The session keeps a queue until

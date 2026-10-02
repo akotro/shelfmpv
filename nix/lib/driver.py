@@ -1,6 +1,6 @@
-# Setting plexmpv up and looking inside the mpv it starts.
+# Setting shelfmpv up and looking inside the mpv it starts.
 #
-# Nothing in here knows which server plexmpv is pointed at, or how a controller reaches
+# Nothing in here knows which server shelfmpv is pointed at, or how a controller reaches
 # it - that differs by server, so it is the backend's to say. What is here is the part
 # that does not change: the unit, the config file it reads, and mpv, whose own view of
 # what it was handed is the one thing every backend can be checked against the same way.
@@ -12,7 +12,7 @@ import json
 from collections.abc import Callable
 from typing import Required, TypedDict, cast
 
-HOME = "/home/alice/.config/plexmpv"
+HOME = "/home/alice/.config/shelfmpv"
 
 
 class Entry(TypedDict, total=False):
@@ -51,7 +51,7 @@ class Reply(TypedDict, total=False):
 def write_config(machine: BaseMachine, config: dict[str, object]) -> None:
     """Leave behind the cached connection that signing in would have left.
 
-    `plexmpv login` is an interactive flow against an account service that a test VM
+    `shelfmpv login` is an interactive flow against an account service that a test VM
     cannot reach, and the only part of it that matters here is the file it writes.
     """
     machine.succeed(f"mkdir -p {HOME}")
@@ -64,7 +64,7 @@ def write_config(machine: BaseMachine, config: dict[str, object]) -> None:
 def start_player(machine: BaseMachine, verb: str = "start") -> None:
     machine.wait_for_unit("user@1000.service")
     user = "su alice -c 'XDG_RUNTIME_DIR=/run/user/1000 systemctl --user {}'"
-    machine.succeed(user.format(f"{verb} plexmpv"))
+    machine.succeed(user.format(f"{verb} shelfmpv"))
 
 
 def await_mpv(machine: BaseMachine) -> None:
@@ -83,7 +83,7 @@ def mpv_socket(machine: BaseMachine) -> str:
     """Where mpv is listening, taken from mpv rather than guessed at.
 
     Read out of the running process and then reached through its own view of the
-    filesystem: the path is whatever plexmpv chose, and a unit given a private `/tmp`
+    filesystem: the path is whatever shelfmpv chose, and a unit given a private `/tmp`
     would put it somewhere the test's own `/tmp` does not reach.
     """
     pid = machine.succeed("pgrep -x mpv").split()[0]

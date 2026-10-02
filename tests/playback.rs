@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use plexmpv::media::progress::{Playing, Report, State};
-use plexmpv::mpv::{Event, Ipc, Mpv, Open, Track};
-use plexmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
-use plexmpv::plex::{Http, Server};
+use shelfmpv::media::progress::{Playing, Report, State};
+use shelfmpv::mpv::{Event, Ipc, Mpv, Open, Track};
+use shelfmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
+use shelfmpv::plex::{Http, Server};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use wiremock::matchers::{method, path, query_param};
@@ -176,7 +176,7 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
         converted,
     };
     // A header mpv was not launched with, commas and all, as Jellyfin's is.
-    let jellyfin = ["Authorization: MediaBrowser Client=\"plexmpv\", Token=\"T\"".to_string()];
+    let jellyfin = ["Authorization: MediaBrowser Client=\"shelfmpv\", Token=\"T\"".to_string()];
     ipc.load(
         open("http://s/1", "Andor - S01E01", 0.0, None, &[], false),
         Some(0),
@@ -315,8 +315,8 @@ async fn a_socket_that_never_appears_is_an_error_not_a_hang() {
     assert!(format!("{error:#}").contains("IPC socket"), "{error:#}");
 }
 
-fn player(binary: &str) -> plexmpv::mpv::Settings {
-    plexmpv::mpv::Settings {
+fn player(binary: &str) -> shelfmpv::mpv::Settings {
+    shelfmpv::mpv::Settings {
         binary: binary.into(),
         args: Vec::new(),
     }
@@ -355,7 +355,7 @@ async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
 #[tokio::test]
 async fn a_missing_player_says_so() {
     let spawned = Mpv::spawn(
-        &player("plexmpv-no-such-player"),
+        &player("shelfmpv-no-such-player"),
         Open {
             headers: &["X-Plex-Token: SECRET".to_string()],
             sidecar: None,
@@ -506,12 +506,12 @@ async fn scrobbling_marks_watched_and_unwatched_on_different_endpoints() {
 /// dies with the runtime and Plex never hears about it.
 #[tokio::test]
 async fn quitting_right_after_w_still_marks_the_item_watched() {
-    use plexmpv::app::App;
-    use plexmpv::event::{Load, Msg};
+    use shelfmpv::app::App;
+    use shelfmpv::event::{Load, Msg};
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-    fn page(json: &str) -> plexmpv::media::PageItems {
-        plexmpv::plex::page(json).expect("fixture parses")
+    fn page(json: &str) -> shelfmpv::media::PageItems {
+        shelfmpv::plex::page(json).expect("fixture parses")
     }
 
     let stub = MockServer::start().await;

@@ -206,7 +206,7 @@ mod tests {
         };
     }
 
-    /// The same frame with a header two deep: `plexmpv › Movies`, as it is drawn once a
+    /// The same frame with a header two deep: `shelfmpv › Movies`, as it is drawn once a
     /// library has been opened.
     fn drawn_deep(app: &mut App) {
         drawn(app);
@@ -449,7 +449,7 @@ mod tests {
 
         app.on_mouse(at(4, 0));
         assert_eq!(app.stack.len(), 1, "clicking home should leave only home");
-        assert_eq!(app.screen().unwrap().title, "plexmpv");
+        assert_eq!(app.screen().unwrap().title, "shelfmpv");
     }
 
     #[tokio::test]

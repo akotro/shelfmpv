@@ -1,22 +1,22 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 
-use plexmpv::cast;
-use plexmpv::config::{Chosen, Config, JellyfinServer};
-use plexmpv::connect;
-use plexmpv::jellyfin;
-use plexmpv::logging;
-use plexmpv::media::{Item, PageItems, Section, Track};
-use plexmpv::plex::{self, auth, Http, Page};
-use plexmpv::quality;
-use plexmpv::serve;
-use plexmpv::server::Server;
-use plexmpv::settings;
-use plexmpv::ui;
+use shelfmpv::cast;
+use shelfmpv::config::{Chosen, Config, JellyfinServer};
+use shelfmpv::connect;
+use shelfmpv::jellyfin;
+use shelfmpv::logging;
+use shelfmpv::media::{Item, PageItems, Section, Track};
+use shelfmpv::plex::{self, auth, Http, Page};
+use shelfmpv::quality;
+use shelfmpv::serve;
+use shelfmpv::server::Server;
+use shelfmpv::settings;
+use shelfmpv::ui;
 
 #[derive(Parser)]
 #[command(
-    name = "plexmpv",
+    name = "shelfmpv",
     version,
     about = "Browse Plex or Jellyfin and play in mpv"
 )]
@@ -31,7 +31,7 @@ struct Cli {
 
 /// Everything settable that is not about casting. Optional throughout, so saying
 /// nothing here leaves the environment and the config file to decide.
-/// Marked global throughout: `plexmpv serve --cast-port 32500` is the way anyone would
+/// Marked global throughout: `shelfmpv serve --cast-port 32500` is the way anyone would
 /// reach for these, and clap otherwise only accepts them before the subcommand.
 #[derive(clap::Args, Clone)]
 struct SettingsArgs {
@@ -87,7 +87,7 @@ struct SettingsArgs {
     /// How much of a file to ask for: original, or a ceiling such as "4 Mbps"
     #[arg(long, value_name = "QUALITY", global = true)]
     quality: Option<quality::Quality>,
-    /// Tracing filter, e.g. plexmpv=debug
+    /// Tracing filter, e.g. shelfmpv=debug
     #[arg(long, value_name = "FILTER", global = true)]
     log: Option<String>,
     /// Where the browsing session writes its logs: a path, "-" for stderr, or "off"
@@ -248,7 +248,7 @@ async fn main() -> Result<()> {
     // config file, so any of the three layers still overrides it.
     let floor = match cli.command {
         Some(Command::Serve) => settings::Options {
-            log: Some("plexmpv=info".into()),
+            log: Some("shelfmpv=info".into()),
             ..Default::default()
         },
         _ => settings::Options::default(),
@@ -417,7 +417,7 @@ async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
             println!("Using server '{}'.", only.name);
         }
         many => {
-            println!("\nServers available - pick one with `plexmpv use-server <name>`:");
+            println!("\nServers available - pick one with `shelfmpv use-server <name>`:");
             for resource in many {
                 println!("  {}", resource.name);
             }
@@ -451,7 +451,7 @@ async fn login_jellyfin(
             match jellyfin::lan::discover().await?.as_slice() {
                 [] => bail!(
                     "no Jellyfin server answered on the local network - \
-                     give its address: `plexmpv login jellyfin <url>`"
+                     give its address: `shelfmpv login jellyfin <url>`"
                 ),
                 [only] => {
                     println!("Found '{}' at {}.", only.name, only.address);
@@ -461,7 +461,7 @@ async fn login_jellyfin(
                     println!("\nSeveral answered - sign in to one by its address:");
                     for server in many {
                         println!(
-                            "  plexmpv login jellyfin {}   # {}",
+                            "  shelfmpv login jellyfin {}   # {}",
                             server.address, server.name
                         );
                     }
@@ -771,7 +771,7 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
 }
 
 fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Settings> {
-    // A config that cannot be read should not stop `plexmpv login` from writing one, so
+    // A config that cannot be read should not stop `shelfmpv login` from writing one, so
     // the layer below is skipped rather than the whole thing failing.
     let configured = Config::load().map(|cfg| cfg.settings).unwrap_or_default();
 
@@ -782,7 +782,7 @@ fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Set
         .settle())
 }
 
-/// How plexmpv presents itself as a cast target, with the command line beating the
+/// How shelfmpv presents itself as a cast target, with the command line beating the
 /// environment, and the environment beating the config file.
 ///
 /// A Jellyfin server is handed back offering us to controllers itself; a Plex one needs
@@ -963,13 +963,13 @@ mod tests {
     use clap::CommandFactory;
 
     fn parse(args: &[&str]) -> cast::Options {
-        Cli::parse_from(std::iter::once("plexmpv").chain(args.iter().copied()))
+        Cli::parse_from(std::iter::once("shelfmpv").chain(args.iter().copied()))
             .cast
             .into()
     }
 
     fn asked(args: &[&str]) -> settings::Options {
-        Cli::parse_from(std::iter::once("plexmpv").chain(args.iter().copied()))
+        Cli::parse_from(std::iter::once("shelfmpv").chain(args.iter().copied()))
             .settings
             .into()
     }
@@ -1016,15 +1016,15 @@ mod tests {
 
     #[test]
     fn a_port_that_is_not_a_port_is_refused_before_anything_starts() {
-        assert!(Cli::try_parse_from(["plexmpv", "--cast-port", "70000"]).is_err());
-        assert!(Cli::try_parse_from(["plexmpv", "--cast-bind", "over there"]).is_err());
+        assert!(Cli::try_parse_from(["shelfmpv", "--cast-port", "70000"]).is_err());
+        assert!(Cli::try_parse_from(["shelfmpv", "--cast-bind", "over there"]).is_err());
     }
 
     /// The flags belong to the browsing session, so they have to survive alongside a
     /// subcommand rather than being swallowed by it.
     #[test]
     fn cast_flags_sit_beside_the_subcommands() {
-        let cli = Cli::parse_from(["plexmpv", "--cast-port", "32501", "sections"]);
+        let cli = Cli::parse_from(["shelfmpv", "--cast-port", "32501", "sections"]);
 
         assert!(matches!(cli.command, Some(Command::Sections)));
         assert_eq!(cli.cast.cast_port, Some(32501));
@@ -1045,7 +1045,7 @@ mod tests {
             "--mpv-arg",
             "--profile=fast",
             "--log",
-            "plexmpv=debug",
+            "shelfmpv=debug",
         ]);
 
         assert_eq!(asked.mpv.as_deref(), Some("/opt/mpv"));
@@ -1053,7 +1053,7 @@ mod tests {
             asked.mpv_args,
             Some(vec!["--vo=gpu".into(), "--profile=fast".into()])
         );
-        assert_eq!(asked.log.as_deref(), Some("plexmpv=debug"));
+        assert_eq!(asked.log.as_deref(), Some("shelfmpv=debug"));
     }
 
     /// An argument with a space in it is exactly what the environment cannot carry, so
@@ -1085,16 +1085,16 @@ mod tests {
 
     #[test]
     fn the_settings_flags_sit_beside_the_subcommands_too() {
-        let cli = Cli::parse_from(["plexmpv", "--log", "plexmpv=trace", "sections"]);
+        let cli = Cli::parse_from(["shelfmpv", "--log", "shelfmpv=trace", "sections"]);
 
         assert!(matches!(cli.command, Some(Command::Sections)));
-        assert_eq!(cli.settings.log.as_deref(), Some("plexmpv=trace"));
+        assert_eq!(cli.settings.log.as_deref(), Some("shelfmpv=trace"));
     }
 
     #[test]
     fn the_flags_may_also_come_after_the_subcommand() {
         let cli = Cli::parse_from([
-            "plexmpv",
+            "shelfmpv",
             "serve",
             "--cast-port",
             "32501",

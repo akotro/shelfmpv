@@ -1,5 +1,5 @@
 {
-  description = "plexmpv - a Rust TUI for browsing Plex and playing in mpv";
+  description = "shelfmpv - a TUI for browsing Plex/Jellyfin and playing in mpv";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -45,9 +45,9 @@
           };
         in
         rec {
-          default = plexmpv;
-          plexmpv = rustPlatform.buildRustPackage {
-            pname = "plexmpv";
+          default = shelfmpv;
+          shelfmpv = rustPlatform.buildRustPackage {
+            pname = "shelfmpv";
             version = "0.1.0";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
@@ -58,8 +58,8 @@
             useNextest = true;
 
             meta = {
-              description = "A TUI for browsing Plex and playing in mpv";
-              mainProgram = "plexmpv";
+              description = "A TUI for browsing Plex/Jellyfin and playing in mpv";
+              mainProgram = "shelfmpv";
               license = pkgs.lib.licenses.mit;
               platforms = pkgs.lib.platforms.unix;
             };
@@ -68,16 +68,16 @@
       );
 
       nixosModules = rec {
-        default = plexmpv;
-        plexmpv = import ./nix/module.nix { inherit self; };
+        default = shelfmpv;
+        shelfmpv = import ./nix/module.nix { inherit self; };
       };
 
       # Both vm tests need a builder offering the `kvm` and `nixos-test` system
       # features, which is what running them under ci comes down to.
       checks = forAllSystems (pkgs: {
-        default = self.packages.${pkgs.stdenv.hostPlatform.system}.plexmpv;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.shelfmpv;
 
-        # One suite, run once per backend. The subtests about plexmpv itself hold
+        # One suite, run once per backend. The subtests about shelfmpv itself hold
         # everywhere; the ones that ask a server to arbitrate are skipped where the
         # server is a stub and would only ever agree.
 
@@ -101,7 +101,7 @@
         };
 
         # Against Jellyfin itself, set up from nothing through its first-run wizard. The
-        # one check that drives plexmpv the way a Jellyfin controller does: through the
+        # one check that drives shelfmpv the way a Jellyfin controller does: through the
         # server rather than to the player.
         jellyfin = import ./nix/suite.nix {
           inherit self pkgs;

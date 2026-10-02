@@ -24,7 +24,7 @@ use tracing_subscriber::{EnvFilter, Layer};
 const KEPT: usize = 500;
 
 /// A log file past this size is started again rather than appended to, so leaving
-/// plexmpv on a debug filter cannot quietly fill a disk.
+/// shelfmpv on a debug filter cannot quietly fill a disk.
 const ROOM: u64 = 8 * 1024 * 1024;
 
 /// Where the TUI's logs are written, as the `log_file` setting asks for it.
@@ -51,21 +51,21 @@ pub fn sink(setting: &str) -> Sink {
 /// Where logs go when nobody says otherwise: beside the other state this machine keeps,
 /// rather than in the config directory, which is for what someone wrote by hand.
 pub fn default_file() -> PathBuf {
-    directories::ProjectDirs::from("dev", "plexmpv", "plexmpv")
+    directories::ProjectDirs::from("dev", "shelfmpv", "shelfmpv")
         .map(|dirs| {
             dirs.state_dir()
                 .unwrap_or_else(|| dirs.cache_dir())
                 .to_path_buf()
         })
         .unwrap_or_else(std::env::temp_dir)
-        .join("plexmpv.log")
+        .join("shelfmpv.log")
 }
 
 /// One line of log, as the pane shows it.
 #[derive(Debug, Clone)]
 pub struct Record {
     pub level: Level,
-    /// The module it came from, `plexmpv::cast` and the like.
+    /// The module it came from, `shelfmpv::cast` and the like.
     pub target: String,
     /// The message and whatever fields came with it, run together as one line.
     pub message: String,
@@ -74,7 +74,7 @@ pub struct Record {
 
 impl Record {
     /// Said just now, by whatever is passed here rather than by the tracing machinery.
-    /// What plexmpv itself has to say about its own logging goes through this, and so
+    /// What shelfmpv itself has to say about its own logging goes through this, and so
     /// does anything that puts a record in front of the pane without an event behind it.
     pub fn said(level: Level, target: &str, message: String) -> Self {
         Self {
@@ -374,7 +374,7 @@ mod tests {
 
         assert_eq!(
             recorded(&records),
-            ["WARN plexmpv::logging::tests details: no such item key=\"10713\""]
+            ["WARN shelfmpv::logging::tests details: no such item key=\"10713\""]
         );
     }
 
@@ -416,8 +416,8 @@ mod tests {
     #[test]
     fn the_setting_says_where_the_logs_go() {
         assert_eq!(
-            sink("/tmp/plexmpv.log"),
-            Sink::File("/tmp/plexmpv.log".into())
+            sink("/tmp/shelfmpv.log"),
+            Sink::File("/tmp/shelfmpv.log".into())
         );
         assert_eq!(sink("-"), Sink::Stderr);
         assert_eq!(sink("off"), Sink::Off);
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn a_file_is_only_opened_once_there_is_something_to_put_in_it() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("logs").join("plexmpv.log");
+        let path = dir.path().join("logs").join("shelfmpv.log");
         let mut writer = Appending::to(path.clone(), Records::default());
 
         assert!(!path.exists(), "nothing logged, nothing written");
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn a_file_that_has_outgrown_its_room_is_started_again() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("plexmpv.log");
+        let path = dir.path().join("shelfmpv.log");
         std::fs::write(&path, vec![b'x'; ROOM as usize + 1]).expect("an oversized log");
 
         let mut writer = Appending::to(path.clone(), Records::default());
@@ -458,7 +458,7 @@ mod tests {
         std::fs::write(&blocked, "not a directory").expect("write");
 
         let records = Records::default();
-        let mut writer = Appending::to(blocked.join("plexmpv.log"), records.clone());
+        let mut writer = Appending::to(blocked.join("shelfmpv.log"), records.clone());
         writer.write_all(b"warning\n").expect("write");
         writer.write_all(b"another\n").expect("write");
 
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn a_filter_nobody_can_read_is_refused_rather_than_silently_dropped() {
-        let refused = parse("plexmpv=notalevel").expect_err("not a level");
+        let refused = parse("shelfmpv=notalevel").expect_err("not a level");
 
         assert!(format!("{refused:#}").contains("not a usable log filter"));
     }

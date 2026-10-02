@@ -40,7 +40,7 @@ pub enum Chosen {
 /// Everything plex.tv handed over, and what was learned about the chosen server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlexAccount {
-    /// The plex.tv account token, from `plexmpv login`.
+    /// The plex.tv account token, from `shelfmpv login`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// `clientIdentifier` of the chosen server resource.
@@ -75,7 +75,7 @@ impl Config {
         if let Some(path) = std::env::var_os("PLEXMPV_CONFIG") {
             return Ok(PathBuf::from(path));
         }
-        let dirs = ProjectDirs::from("dev", "plexmpv", "plexmpv")
+        let dirs = ProjectDirs::from("dev", "shelfmpv", "shelfmpv")
             .context("could not determine config directory")?;
         Ok(dirs.config_dir().join("config.json"))
     }
@@ -162,7 +162,7 @@ impl PlexAccount {
     pub fn token(&self) -> Result<&str> {
         self.token
             .as_deref()
-            .context("not signed in - run `plexmpv login`")
+            .context("not signed in - run `shelfmpv login`")
     }
 
     /// The remembered address, usable only if the matching token came with it.

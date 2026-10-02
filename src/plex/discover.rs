@@ -48,7 +48,7 @@ fn pick<'a>(resources: &'a [Resource], server_id: Option<&str>) -> Result<&'a Re
         None => match resources {
             [only] => Ok(only),
             [] => bail!("no servers on this account"),
-            _ => bail!("multiple servers - pick one with `plexmpv use-server <name>`"),
+            _ => bail!("multiple servers - pick one with `shelfmpv use-server <name>`"),
         },
     }
 }

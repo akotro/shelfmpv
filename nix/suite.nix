@@ -25,11 +25,11 @@ let
   media = import ./lib/media.nix { inherit pkgs; };
   server = import backend { inherit pkgs media; };
 
-  facts = pkgs.writeText "plexmpv-test-facts.json" (builtins.toJSON media.facts);
-  paths = pkgs.writeText "plexmpv-test-paths.json" (builtins.toJSON media.paths);
+  facts = pkgs.writeText "shelfmpv-test-facts.json" (builtins.toJSON media.facts);
+  paths = pkgs.writeText "shelfmpv-test-paths.json" (builtins.toJSON media.paths);
 in
 pkgs.testers.runNixOSTest {
-  name = "plexmpv-${server.name}";
+  name = "shelfmpv-${server.name}";
 
   nodes.player = {
     imports = [

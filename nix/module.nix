@@ -6,7 +6,7 @@
   ...
 }:
 let
-  cfg = config.services.plexmpv;
+  cfg = config.services.shelfmpv;
 
   # Fixed in the protocol rather than by us: this is where a player is searched for,
   # so it cannot be moved without becoming undiscoverable.
@@ -36,22 +36,22 @@ let
   );
 in
 {
-  options.services.plexmpv = {
+  options.services.shelfmpv = {
     enable = lib.mkEnableOption ''
-      plexmpv as a Plex cast target.
+      shelfmpv as a Plex cast target.
 
       This is a user service, not a system one: playing something opens an mpv window,
       so it has to belong to the graphical session that owns a screen to draw on. It
-      reads the same `~/.config/plexmpv/config.json` the terminal UI does, so sign in
-      once with `plexmpv login` before starting it - until then the service fails and
+      reads the same `~/.config/shelfmpv/config.json` the terminal UI does, so sign in
+      once with `shelfmpv login` before starting it - until then the service fails and
       retries, because there is no server to talk to
     '';
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.plexmpv;
-      defaultText = lib.literalExpression "plexmpv from this flake";
-      description = "The plexmpv package to run.";
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.shelfmpv;
+      defaultText = lib.literalExpression "shelfmpv from this flake";
+      description = "The shelfmpv package to run.";
     };
 
     mpv = lib.mkOption {
@@ -61,7 +61,7 @@ in
       description = ''
         The player to hand files to. A user service does not inherit a login shell's
         `PATH`, so naming the package outright is what makes it findable. `null` leaves
-        plexmpv to look for `mpv` on whatever `PATH` the service has.
+        shelfmpv to look for `mpv` on whatever `PATH` the service has.
 
         This picks the binary only; mpv still reads the user's own `mpv.conf`.
       '';
@@ -84,7 +84,7 @@ in
         What belongs on home is otherwise the server's to decide. Prefer a shelf's
         `context` without its `hub.` prefix - `movie.recentlyadded` - over its
         `hubIdentifier`, which carries a library number that changes when libraries do.
-        `plexmpv raw /hubs/promoted` lists what a server offers.
+        `shelfmpv raw /hubs/promoted` lists what a server offers.
       '';
     };
 
@@ -92,10 +92,10 @@ in
       type = lib.types.bool;
       default = false;
       description = ''
-        Open the ports plexmpv has to be reached on: TCP `cast.port` and UDP 32412.
+        Open the ports shelfmpv has to be reached on: TCP `cast.port` and UDP 32412.
 
         Worth turning on, because the failure when they are shut reads like anything but
-        a firewall: announcing itself only goes outward, so plexmpv still registers and
+        a firewall: announcing itself only goes outward, so shelfmpv still registers and
         still appears in cast menus, and playing something then fails with a long pause
         and a generic error. A firewall that drops rather than rejects makes an open
         port and a closed one look identical until the timeout.
@@ -105,7 +105,7 @@ in
     logFilter = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      example = "plexmpv=debug";
+      example = "shelfmpv=debug";
       description = "Log filter, in the usual `tracing` form. `null` keeps the default.";
     };
 
@@ -152,8 +152,8 @@ in
       {
         assertion = cfg.openFirewall -> cfg.cast.port != 0;
         message = ''
-          services.plexmpv.openFirewall cannot open port 0: it means "any free port",
-          which is not known until plexmpv has started. Pick a fixed cast.port, or turn
+          services.shelfmpv.openFirewall cannot open port 0: it means "any free port",
+          which is not known until shelfmpv has started. Pick a fixed cast.port, or turn
           openFirewall off and open the port yourself.
         '';
       }
@@ -164,8 +164,8 @@ in
       allowedUDPPorts = [ discoveryPort ];
     };
 
-    systemd.user.services.plexmpv = {
-      description = "plexmpv, a Plex cast target playing in mpv";
+    systemd.user.services.shelfmpv = {
+      description = "shelfmpv, a Plex cast target playing in mpv";
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];

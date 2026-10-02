@@ -14,7 +14,7 @@ use wiremock::MockServer;
 
 pub(crate) fn stub_server(mock: &MockServer) -> Server {
     Server::Plex(plex::Server::new(
-        Http::new("plexmpv-test").expect("client"),
+        Http::new("shelfmpv-test").expect("client"),
         mock.uri(),
         "token".into(),
         Some("test-machine".into()),
@@ -23,7 +23,7 @@ pub(crate) fn stub_server(mock: &MockServer) -> Server {
 
 pub(crate) fn jellyfin_at(stub: &MockServer) -> Server {
     crate::jellyfin::Server::new(
-        crate::jellyfin::Http::new("plexmpv-test").expect("client"),
+        crate::jellyfin::Http::new("shelfmpv-test").expect("client"),
         stub.uri(),
         "s".into(),
         "u".into(),
@@ -106,7 +106,7 @@ pub(crate) fn at(base: Instant, secs: u64) -> Instant {
 
 pub(crate) fn test_server() -> Server {
     Server::Plex(plex::Server::new(
-        Http::new("plexmpv-test").expect("client"),
+        Http::new("shelfmpv-test").expect("client"),
         "http://server:32400".into(),
         "token".into(),
         Some("test-machine".into()),

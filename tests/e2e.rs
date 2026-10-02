@@ -13,7 +13,7 @@ const READY: Duration = Duration::from_secs(20);
 const ROWS: u16 = 30;
 const COLS: u16 = 100;
 
-/// A running plexmpv, with its pty fed through a terminal emulator. ratatui only
+/// A running shelfmpv, with its pty fed through a terminal emulator. ratatui only
 /// redraws the cells that changed, so the raw byte stream is not readable on its own -
 /// the emulator is what turns it back into a screen.
 struct Session {
@@ -39,7 +39,7 @@ impl Session {
             })
             .expect("open pty");
 
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_plexmpv"));
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_shelfmpv"));
         command.args(extra);
         command.env("PLEXMPV_CONFIG", config);
         command.env("PLEXMPV_PLEX_TV", plex_tv);
@@ -55,7 +55,7 @@ impl Session {
         command.env("PLEXMPV_POSTERS", "0");
         command.cwd(config.parent().expect("config has a parent"));
 
-        let child = pair.slave.spawn_command(command).expect("spawn plexmpv");
+        let child = pair.slave.spawn_command(command).expect("spawn shelfmpv");
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
         let writer = pair.master.take_writer().expect("take writer");
 
@@ -163,7 +163,7 @@ impl Session {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        panic!("plexmpv did not exit\n--- screen ---\n{}", self.output());
+        panic!("shelfmpv did not exit\n--- screen ---\n{}", self.output());
     }
 }
 
@@ -356,7 +356,7 @@ async fn browse_drill_down_search_and_quit() {
 
     // Four rows down from Continue Watching lands on TV Shows, skipping headers.
     session.send("jjjj\r");
-    let library = session.wait_for("plexmpv › TV Shows");
+    let library = session.wait_for("shelfmpv › TV Shows");
     assert!(library.contains("Andor"), "{library}");
     assert!(
         library.contains("RECENTLY ADDED IN TV SHOWS"),
@@ -373,13 +373,13 @@ async fn browse_drill_down_search_and_quit() {
 
     session.send("\r");
     let show = session.wait_for("Season 2");
-    assert!(show.contains("plexmpv › TV Shows › Andor"), "{show}");
+    assert!(show.contains("shelfmpv › TV Shows › Andor"), "{show}");
     assert!(show.contains("Season 1"), "{show}");
 
     // Escape pops back to the library, where the detail pane describes the show again.
     session.send("\x1b");
     let back = session.wait_for("12/12 watched");
-    assert!(back.contains("plexmpv › TV Shows"), "{back}");
+    assert!(back.contains("shelfmpv › TV Shows"), "{back}");
 
     // '?' overlays the keybinds, and the next keypress clears it.
     session.send("?");
@@ -433,13 +433,13 @@ async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
     // one and then says go.
     session.click(0, 10, row);
     session.click(0, 10, row);
-    let library = session.wait_for("plexmpv › TV Shows");
+    let library = session.wait_for("shelfmpv › TV Shows");
     assert!(library.contains("ALL TV SHOWS"), "{library}");
 
     session.click(2, 10, row);
     let back = session.wait_for_all(&["CONTINUE WATCHING", "LIBRARIES"]);
     assert!(
-        !back.contains("plexmpv › TV Shows"),
+        !back.contains("shelfmpv › TV Shows"),
         "the right button should have backed out: {back}"
     );
 
@@ -449,12 +449,12 @@ async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
     session.click(0, 10, row);
     session.wait_for("ALL TV SHOWS");
     session.send("\r");
-    let show = session.wait_for("plexmpv › TV Shows › Andor");
+    let show = session.wait_for("shelfmpv › TV Shows › Andor");
     let crumb = show
         .lines()
         .next()
         .expect("the header is the first line")
-        .find("plexmpv")
+        .find("shelfmpv")
         .expect("home is named first") as u16
         + 1;
 
@@ -499,14 +499,14 @@ async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config = signed_in_config(dir.path());
-    let logs = dir.path().join("plexmpv.log");
+    let logs = dir.path().join("shelfmpv.log");
 
     let mut session = Session::start_with(
         &config,
         &stub.uri(),
         &[
             "--log",
-            "plexmpv=debug",
+            "shelfmpv=debug",
             "--log-file",
             logs.to_str().expect("a printable path"),
         ],
@@ -515,11 +515,11 @@ async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
 
     let written = wait_for_file(&logs);
     assert!(
-        written.contains("plexmpv::"),
+        written.contains("shelfmpv::"),
         "the logs went somewhere, and it is this file: {written}"
     );
     assert!(
-        !screen.contains("DEBUG") && !screen.contains("plexmpv::"),
+        !screen.contains("DEBUG") && !screen.contains("shelfmpv::"),
         "and not onto the screen: {screen}"
     );
 
@@ -595,7 +595,7 @@ async fn a_signed_out_config_says_how_to_sign_in() {
     let mut session = Session::start(&path, &stub.uri());
     assert_ne!(session.wait_for_exit(), 0);
     assert!(
-        session.output().contains("plexmpv login"),
+        session.output().contains("shelfmpv login"),
         "{}",
         session.output()
     );
@@ -695,7 +695,7 @@ async fn an_unreadable_log_filter_is_refused_at_startup() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = signed_in_config(dir.path());
 
-    let mut session = Session::start_with(&config, &stub.uri(), &["--log", "plexmpv=notalevel"]);
+    let mut session = Session::start_with(&config, &stub.uri(), &["--log", "shelfmpv=notalevel"]);
 
     assert_ne!(session.wait_for_exit(), 0);
     let output = session.output();
@@ -713,7 +713,7 @@ async fn headless_plays_what_a_controller_sends_it() {
     let log = dir.path().join("stderr");
 
     let mut child = Headless(
-        std::process::Command::new(env!("CARGO_BIN_EXE_plexmpv"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
             .arg("serve")
             // Loopback and a kernel-chosen port: the test must not open a door on the LAN,
             // and must not fight another copy of itself for a fixed one.
@@ -728,7 +728,7 @@ async fn headless_plays_what_a_controller_sends_it() {
             .stdout(std::process::Stdio::null())
             .stdin(std::process::Stdio::null())
             .spawn()
-            .expect("spawn plexmpv serve"),
+            .expect("spawn shelfmpv serve"),
     );
 
     let announced = wait_for_line(&log, "listening for cast commands on");
@@ -774,12 +774,12 @@ fn terminate(child: &mut Headless) -> i32 {
 
     let deadline = Instant::now() + READY;
     while Instant::now() < deadline {
-        match child.0.try_wait().expect("check on plexmpv") {
+        match child.0.try_wait().expect("check on shelfmpv") {
             Some(done) => return done.code().unwrap_or(-1),
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    panic!("plexmpv ignored SIGTERM");
+    panic!("shelfmpv ignored SIGTERM");
 }
 
 /// A background process that has to die even when an assertion above it fails, or the
@@ -799,12 +799,12 @@ async fn headless_with_casting_turned_off_says_so_rather_than_sitting_there() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = signed_in_config(dir.path());
 
-    let done = std::process::Command::new(env!("CARGO_BIN_EXE_plexmpv"))
+    let done = std::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
         .args(["serve", "--no-cast"])
         .env("PLEXMPV_CONFIG", &config)
         .env("PLEXMPV_PLEX_TV", stub.uri())
         .output()
-        .expect("run plexmpv serve");
+        .expect("run shelfmpv serve");
 
     assert!(!done.status.success());
     let said = String::from_utf8_lossy(&done.stderr);

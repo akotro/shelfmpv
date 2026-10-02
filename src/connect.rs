@@ -35,7 +35,7 @@ pub async fn reach(http: &Http, cfg: &Config) -> Result<Reached> {
     // picked; either way the Plex path is what says which command fixes it.
     if let Some(Chosen::Jellyfin(id)) = &cfg.server {
         let known = cfg.jellyfin.iter().find(|known| &known.id == id).context(
-            "the Jellyfin server in use was never signed in to - run `plexmpv login jellyfin <url>`",
+            "the Jellyfin server in use was never signed in to - run `shelfmpv login jellyfin <url>`",
         )?;
         return Ok(Reached::Given(jellyfin(cfg, known).await?.into()));
     }
@@ -59,7 +59,7 @@ pub async fn jellyfin(cfg: &Config, known: &JellyfinServer) -> Result<jellyfin::
     if info.id != known.id {
         bail!(
             "{} is now a different Jellyfin server from the '{}' signed in to - \
-             run `plexmpv login jellyfin {}` to sign in to it",
+             run `shelfmpv login jellyfin {}` to sign in to it",
             known.base,
             known.name,
             known.base

@@ -575,7 +575,7 @@ pub struct User {
 pub struct Player {
     /// The name of the machine, as its owner set it - `keiko`, `Pixel 7`.
     pub title: Option<String>,
-    /// The application - `plexmpv`, `Plex for Android`.
+    /// The application - `shelfmpv`, `Plex for Android`.
     pub product: Option<String>,
     /// `playing`, `paused` or `buffering`.
     pub state: Option<String>,

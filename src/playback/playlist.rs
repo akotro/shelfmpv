@@ -551,7 +551,7 @@ mod tests {
 
     fn against(plex: &MockServer) -> Server {
         crate::plex::Server::new(
-            Http::new("plexmpv-test").expect("client"),
+            Http::new("shelfmpv-test").expect("client"),
             plex.uri(),
             "token".into(),
             Some("test-machine".into()),
@@ -818,7 +818,7 @@ mod tests {
             .await;
         Mock::given(method("DELETE"))
             .and(path("/Videos/ActiveEncodings"))
-            .and(query_param("deviceId", "plexmpv-test"))
+            .and(query_param("deviceId", "shelfmpv-test"))
             .and(query_param("playSessionId", "ps1"))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)

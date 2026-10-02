@@ -1,12 +1,12 @@
 # The machine under test, with no opinion about which server it will be pointed at.
 #
-# Everything here is about plexmpv itself - the unit, the user it belongs to, the firewall
+# Everything here is about shelfmpv itself - the unit, the user it belongs to, the firewall
 # it asks to be let through - so it is identical whichever backend the suite is running
 # against, and stays identical when a second one arrives.
 { self }:
 { pkgs, ... }:
 {
-  imports = [ self.nixosModules.plexmpv ];
+  imports = [ self.nixosModules.shelfmpv ];
 
   environment.systemPackages = [
     pkgs.curl
@@ -25,10 +25,10 @@
     linger = true;
   };
 
-  services.plexmpv = {
+  services.shelfmpv = {
     enable = true;
     openFirewall = true;
-    logFilter = "plexmpv=debug";
+    logFilter = "shelfmpv=debug";
     mpvArgs = [
       "--vo=null"
       "--ao=null"

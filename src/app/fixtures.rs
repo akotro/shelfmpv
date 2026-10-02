@@ -81,7 +81,7 @@ pub(crate) fn sessions_load() -> Load {
                 {"type":"track","title":"Change","ratingKey":"9499",
                  "grandparentTitle":"Big Thief","duration":295454,"viewOffset":179434,
                  "User":{"id":"1","title":"kotro"},
-                 "Player":{"title":"keiko","product":"plexmpv","state":"playing"},
+                 "Player":{"title":"keiko","product":"shelfmpv","state":"playing"},
                  "Media":[{"audioCodec":"flac","container":"flac","Part":[
                      {"container":"flac","size":9200000,"Stream":[
                          {"streamType":2,"codec":"flac","audioChannelLayout":"stereo"}

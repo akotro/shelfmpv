@@ -1,4 +1,4 @@
-//! The player control API, as much of it as plexmpv can honestly answer.
+//! The player control API, as much of it as shelfmpv can honestly answer.
 //!
 //! Everything here is a translation: a query string from a controller becomes a
 //! [`Remote`] posted to the app. Nothing is acted on in this module, so a misbehaving

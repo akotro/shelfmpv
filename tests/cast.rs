@@ -1,9 +1,9 @@
-//! plexmpv seen from the outside: what another Plex device finds when it looks for a
+//! shelfmpv seen from the outside: what another Plex device finds when it looks for a
 //! player and tells it what to do.
 
-use plexmpv::cast;
-use plexmpv::event::Msg;
-use plexmpv::plex::Http;
+use shelfmpv::cast;
+use shelfmpv::event::Msg;
+use shelfmpv::plex::Http;
 use tokio::sync::mpsc;
 
 struct Castable {
@@ -47,7 +47,7 @@ async fn a_running_player_can_be_asked_what_it_is() {
     let body = castable.get("/resources").await;
     assert!(body.contains("machineIdentifier=\"player-1\""), "{body}");
     assert!(body.contains("title=\"workshop\""), "{body}");
-    assert!(body.contains("product=\"plexmpv\""), "{body}");
+    assert!(body.contains("product=\"shelfmpv\""), "{body}");
 
     castable.cast.shutdown().await;
 }
@@ -73,7 +73,7 @@ async fn a_command_from_outside_reaches_the_app() {
         Some(Msg::Cast(remote)) => {
             assert_eq!(
                 remote,
-                cast::Remote::Player(plexmpv::playback::Command::Pause)
+                cast::Remote::Player(shelfmpv::playback::Command::Pause)
             );
         }
         Some(_) => panic!("the app was sent something other than a cast command"),
@@ -87,7 +87,7 @@ async fn a_command_from_outside_reaches_the_app() {
 async fn what_the_player_is_doing_can_be_read_from_outside() {
     let castable = Castable::start().await;
     castable.cast.shared.started(cast::plex::Snapshot {
-        kind: plexmpv::playback::Kind::Video,
+        kind: shelfmpv::playback::Kind::Video,
         id: "20472".into(),
         key: "/library/metadata/20472".into(),
         time_ms: 61_000,
@@ -122,7 +122,7 @@ async fn shutting_down_finishes_and_frees_the_port() {
     );
 }
 
-/// Two plexmpv instances on one machine is a real case; the second must not refuse to
+/// Two shelfmpv instances on one machine is a real case; the second must not refuse to
 /// run just because the first already answers on the port.
 #[tokio::test]
 async fn a_port_already_in_use_is_reported_rather_than_papered_over() {

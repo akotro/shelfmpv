@@ -168,7 +168,7 @@ fn line(target: &Target, kind: &'static str, now: Option<&Snapshot>, volume: i64
         .attr("controllable", controllable.join(","))
 }
 
-/// What plexmpv is, for `/resources`.
+/// What shelfmpv is, for `/resources`.
 pub fn resources(player: &Player) -> String {
     Element::new("MediaContainer")
         .attr("size", 1)

@@ -1,9 +1,9 @@
 //! Reaching the server: the remembered address, and falling back to plex.tv.
 
 use anyhow::Result;
-use plexmpv::config::{Config, PlexAccount};
-use plexmpv::connect::{reach, Reached};
-use plexmpv::plex::Http;
+use shelfmpv::config::{Config, PlexAccount};
+use shelfmpv::connect::{reach, Reached};
+use shelfmpv::plex::Http;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -242,7 +242,7 @@ async fn reaching_out_at_all_requires_being_signed_in() {
     let failure = failed(reach(&http(&plex_tv), &cfg).await);
 
     assert!(
-        failure.contains("plexmpv login"),
+        failure.contains("shelfmpv login"),
         "unhelpful error: {failure}"
     );
 }
@@ -265,7 +265,7 @@ async fn a_config_from_before_jellyfin_still_reaches_its_server() {
     });
     let cfg: Config = serde_json::from_value(old).expect("the old shape still reads");
 
-    assert_eq!(cfg.server, Some(plexmpv::config::Chosen::Plex));
+    assert_eq!(cfg.server, Some(shelfmpv::config::Chosen::Plex));
     match reach(&http(&plex_tv), &cfg).await.expect("reaches") {
         Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
         Reached::Discovery { .. } => panic!("the remembered address was lost in the move"),

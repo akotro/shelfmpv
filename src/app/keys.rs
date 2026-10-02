@@ -326,7 +326,7 @@ mod tests {
 
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.stack.len(), 1);
-        assert_eq!(app.screen().unwrap().title, "plexmpv");
+        assert_eq!(app.screen().unwrap().title, "shelfmpv");
     }
 
     #[tokio::test]
@@ -508,7 +508,7 @@ mod tests {
         fill_home(&mut app);
         app.logs.record(crate::logging::Record::said(
             tracing::Level::WARN,
-            "plexmpv::cast",
+            "shelfmpv::cast",
             "could not reach the server".into(),
         ));
 

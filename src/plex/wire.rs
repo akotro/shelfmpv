@@ -276,7 +276,7 @@ impl From<Hub> for media::Shelf {
     ///
     /// The `Directory` entries a search hub can carry - the people and the genres it
     /// matched - are dropped here. They are not items, there is nothing behind one to
-    /// open, and the browser never drew them; only `plexmpv search` printed their names.
+    /// open, and the browser never drew them; only `shelfmpv search` printed their names.
     fn from(hub: Hub) -> Self {
         let mut names = Vec::new();
         names.extend(hub.hub_identifier);
@@ -445,7 +445,7 @@ struct Player {
     /// The name of the machine, as its owner set it - `keiko`, `Pixel 7`.
     #[serde(default, deserialize_with = "de::opt_string")]
     title: Option<String>,
-    /// The application - `plexmpv`, `Plex for Android`.
+    /// The application - `shelfmpv`, `Plex for Android`.
     #[serde(default, deserialize_with = "de::opt_string")]
     product: Option<String>,
     /// `playing`, `paused` or `buffering`.
@@ -701,7 +701,7 @@ mod tests {
                 {"type":"track","title":"Change","ratingKey":"9499","duration":295454,
                  "viewOffset":179434,"sessionKey":"4",
                  "User":{"id":"1","title":"kotro"},
-                 "Player":{"address":"192.168.68.81","device":"linux","product":"plexmpv",
+                 "Player":{"address":"192.168.68.81","device":"linux","product":"shelfmpv",
                            "platform":"linux","state":"playing","title":"keiko"},
                  "Session":{"id":"token=secret","bandwidth":3086,"location":"wan"}}
             ]}}"#,
@@ -716,7 +716,7 @@ mod tests {
         );
         let player = session.player.as_ref().expect("a player");
         assert_eq!(player.title.as_deref(), Some("keiko"));
-        assert_eq!(player.product.as_deref(), Some("plexmpv"));
+        assert_eq!(player.product.as_deref(), Some("shelfmpv"));
         assert_eq!(player.state.as_deref(), Some("playing"));
     }
 

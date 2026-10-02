@@ -43,7 +43,7 @@ const RECENT: Duration = Duration::from_secs(60);
 /// How long the goodbye is given before the exit carries on without it.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How plexmpv describes itself, in GDM and over HTTP alike. The two have to agree:
+/// How shelfmpv describes itself, in GDM and over HTTP alike. The two have to agree:
 /// a controller that finds one identity by UDP and another by HTTP treats them as two
 /// different players.
 #[derive(Debug, Clone)]
@@ -63,7 +63,7 @@ impl Player {
     }
 
     pub fn product(&self) -> &'static str {
-        "plexmpv"
+        "shelfmpv"
     }
 
     pub fn version(&self) -> &'static str {
@@ -317,7 +317,7 @@ impl Shared {
         self.changed();
     }
 
-    /// What plexmpv is, for `/resources`.
+    /// What shelfmpv is, for `/resources`.
     fn resources(&self) -> String {
         xml::resources(&self.player)
     }

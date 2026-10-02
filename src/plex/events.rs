@@ -101,7 +101,7 @@ fn changed(frame: &str) -> Option<News> {
         //
         // Sessions we are driving ourselves are not filtered out, deliberately. The
         // notification identifies a client, and our client identifier belongs to the
-        // config file rather than the process, so two plexmpv instances sharing a config
+        // config file rather than the process, so two shelfmpv instances sharing a config
         // cannot be told apart here - discarding our own would have discarded the other
         // instance's too. Letting ours through costs one extra refresh at the moment we
         // were about to refresh anyway.

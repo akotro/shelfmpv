@@ -11,7 +11,7 @@ use crate::media::{Art, Listing, Page, PageItems, Section, Shelf};
 
 /// What the server is told this client is called. Jellyfin shows it in its dashboard
 /// beside the device name, and keys nothing on it.
-pub const CLIENT: &str = "plexmpv";
+pub const CLIENT: &str = "shelfmpv";
 
 /// What a listing asks for beyond what every item carries. Cheap things only: the
 /// counts a row shows, and when the item arrived, which a list query leaves out and a

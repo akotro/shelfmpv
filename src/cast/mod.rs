@@ -322,7 +322,7 @@ mod tests {
     /// `settle` unwraps rather than defaulting a second time, which is only sound while
     /// `defaults` fills every field. Building the struct exhaustively makes an added field
     /// a compile error - but not if someone reaches for `..Default::default()`, which
-    /// would leave it absent and panic the first time anyone started plexmpv.
+    /// would leave it absent and panic the first time anyone started shelfmpv.
     #[test]
     fn every_cast_setting_has_a_default_to_fall_back_on() {
         let all = serde_json::to_value(Options::defaults()).expect("defaults serialise");

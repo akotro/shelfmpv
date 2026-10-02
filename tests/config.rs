@@ -3,8 +3,8 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
-use plexmpv::connect;
+use shelfmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
+use shelfmpv::connect;
 
 static ENV: Mutex<()> = Mutex::new(());
 
@@ -103,7 +103,7 @@ fn asking_for_a_token_before_signing_in_points_at_the_login_command() {
     };
 
     let error = config.plex.token().expect_err("no token yet");
-    assert!(format!("{error:#}").contains("plexmpv login"));
+    assert!(format!("{error:#}").contains("shelfmpv login"));
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn a_refresh_that_finds_the_same_address_leaves_the_file_alone() {
 fn cast_settings_survive_being_written_and_read_back() {
     with_config_dir(|_| {
         let mut config = Config::load().expect("first load");
-        config.cast = plexmpv::cast::Options {
+        config.cast = shelfmpv::cast::Options {
             enabled: Some(false),
             name: Some("workshop".into()),
             bind: Some(std::net::Ipv4Addr::LOCALHOST.into()),
@@ -282,7 +282,7 @@ fn a_config_written_before_casting_existed_still_loads() {
 
         let config = Config::load().expect("an older config still loads");
 
-        assert_eq!(config.cast, plexmpv::cast::Options::default());
+        assert_eq!(config.cast, shelfmpv::cast::Options::default());
     });
 }
 
@@ -290,7 +290,7 @@ fn a_config_written_before_casting_existed_still_loads() {
 fn the_rest_of_the_settings_survive_being_written_and_read_back() {
     with_config_dir(|_| {
         let mut config = Config::load().expect("first load");
-        config.settings = plexmpv::settings::Options {
+        config.settings = shelfmpv::settings::Options {
             mpv: Some("/opt/mpv".into()),
             mpv_args: Some(vec!["--vo=gpu".into()]),
             posters: Some(false),
@@ -300,8 +300,8 @@ fn the_rest_of_the_settings_survive_being_written_and_read_back() {
             hide_shelves: Some(vec!["home.ondeck".into()]),
             quality: Some("4 Mbps".parse().expect("a rung")),
             mouse: Some(false),
-            log: Some("plexmpv=debug".into()),
-            log_file: Some("/tmp/plexmpv.log".into()),
+            log: Some("shelfmpv=debug".into()),
+            log_file: Some("/tmp/shelfmpv.log".into()),
         };
         config.save().expect("save");
 

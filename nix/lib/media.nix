@@ -11,7 +11,7 @@
 # three of them every branch of `queue_of` is reachable.
 { pkgs }:
 let
-  tree = pkgs.runCommand "plexmpv-test-library" { nativeBuildInputs = [ pkgs.ffmpeg-headless ]; } ''
+  tree = pkgs.runCommand "shelfmpv-test-library" { nativeBuildInputs = [ pkgs.ffmpeg-headless ]; } ''
     # Every file is a different length, and that is not decoration. Plex matches a
     # file it has seen before by its contents, so eight episodes generated from the
     # same command collapse into one item however they are named - which looks exactly

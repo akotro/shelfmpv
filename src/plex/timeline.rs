@@ -1,4 +1,4 @@
-//! Progress reporting. This is what makes a watch on plexmpv show up everywhere else
+//! Progress reporting. This is what makes a watch on shelfmpv show up everywhere else
 //! Plex is signed in.
 //!
 //! The two verbs are `Server`'s own rather than free functions, because every backend has

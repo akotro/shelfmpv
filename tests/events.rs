@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use plexmpv::event::Msg;
-use plexmpv::plex::{events, Http, Server};
+use shelfmpv::event::Msg;
+use shelfmpv::plex::{events, Http, Server};
 use tokio::sync::mpsc;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

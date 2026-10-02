@@ -1,4 +1,4 @@
-"""A Plex server just real enough for plexmpv to play something.
+"""A Plex server just real enough for shelfmpv to play something.
 
 A cast session only touches four things: the reachability probe, the metadata for the
 item it was told to play, the file itself, and the timeline reports that come back. This

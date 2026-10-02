@@ -1,14 +1,14 @@
 //! Integration tests for the Jellyfin HTTP layer, against a stub server.
 
-use plexmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
-use plexmpv::connect::{reach, Reached};
-use plexmpv::event::{Narrowing, Refine};
-use plexmpv::jellyfin::{auth, Http, Server};
-use plexmpv::media::progress::{Picked, Placed, Playing, Report, State};
-use plexmpv::media::{
+use shelfmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
+use shelfmpv::connect::{reach, Reached};
+use shelfmpv::event::{Narrowing, Refine};
+use shelfmpv::jellyfin::{auth, Http, Server};
+use shelfmpv::media::progress::{Picked, Placed, Playing, Report, State};
+use shelfmpv::media::{
     Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Pick, Queue, Wanted,
 };
-use plexmpv::quality::Quality;
+use shelfmpv::quality::Quality;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -61,7 +61,7 @@ async fn every_request_says_who_is_asking_in_one_header() {
     let request = only_request(&stub).await;
     let header = request.headers["authorization"].to_str().expect("ascii");
     assert!(header.starts_with("MediaBrowser "), "{header}");
-    assert!(header.contains(r#"Client="plexmpv""#), "{header}");
+    assert!(header.contains(r#"Client="shelfmpv""#), "{header}");
     assert!(header.contains(r#"DeviceId="test-client""#), "{header}");
     assert!(header.contains(r#"Token="TOKEN""#), "{header}");
     assert_eq!(query(&request, "userId").as_deref(), Some("user-1"));
@@ -639,7 +639,7 @@ async fn a_chosen_jellyfin_server_is_reached_at_its_address() {
     let stub = MockServer::start().await;
     answer(&stub, "GET", "/System/Info/Public", json!({ "Id": "5e33" })).await;
     let plex_tv = MockServer::start().await;
-    let plex = plexmpv::plex::Http::new("test-client")
+    let plex = shelfmpv::plex::Http::new("test-client")
         .expect("client")
         .with_plex_tv(plex_tv.uri());
 
@@ -668,7 +668,7 @@ async fn a_different_server_at_the_same_address_is_not_trusted_with_the_token() 
         json!({ "Id": "someone-else" }),
     )
     .await;
-    let plex = plexmpv::plex::Http::new("test-client").expect("client");
+    let plex = shelfmpv::plex::Http::new("test-client").expect("client");
 
     let error = match reach(&plex, &signed_in_to(&stub, "5e33")).await {
         Err(e) => format!("{e:#}"),
@@ -1300,7 +1300,7 @@ async fn each_kind_of_library_is_offered_what_makes_sense_of_it() {
     let stub = MockServer::start().await;
     empty_filters(&stub).await;
     let server = server(&stub);
-    let params = |facets: Vec<plexmpv::media::Facet>| -> Vec<String> {
+    let params = |facets: Vec<shelfmpv::media::Facet>| -> Vec<String> {
         facets.into_iter().map(|facet| facet.param).collect()
     };
 
@@ -1383,7 +1383,7 @@ async fn artists_are_not_ordered_by_plays_they_never_have() {
 #[allow(clippy::result_large_err)]
 async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
     use futures_util::{SinkExt, StreamExt};
-    use plexmpv::event::Msg;
+    use shelfmpv::event::Msg;
     use std::time::Duration;
     use tokio_tungstenite::tungstenite::handshake::server::{Request as Upgrade, Response};
     use tokio_tungstenite::tungstenite::Message;
@@ -1398,7 +1398,7 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
         "TOKEN".into(),
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let listening = tokio::spawn(plexmpv::server::Server::from(server).listen(tx));
+    let listening = tokio::spawn(shelfmpv::server::Server::from(server).listen(tx));
 
     let (stream, _) = listener.accept().await.unwrap();
     let (asked_path, asked_auth) = (
@@ -1532,15 +1532,15 @@ fn said(kind: &str, data: serde_json::Value) -> tokio_tungstenite::tungstenite::
 #[tokio::test]
 async fn a_castable_player_offers_itself_and_takes_commands_off_its_socket() {
     use futures_util::{SinkExt, StreamExt};
-    use plexmpv::cast::Remote;
-    use plexmpv::event::Msg;
+    use shelfmpv::cast::Remote;
+    use shelfmpv::event::Msg;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/jf", listener.local_addr().unwrap());
     let server =
         Server::new(http(), base, "s".into(), "user-1".into(), "TOKEN".into()).castable("Den TV");
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let listening = tokio::spawn(plexmpv::server::Server::from(server).listen(tx));
+    let listening = tokio::spawn(shelfmpv::server::Server::from(server).listen(tx));
 
     let mut socket = socket_on(&listener).await;
     let first = socket.next().await.unwrap().unwrap();
@@ -1598,13 +1598,13 @@ async fn a_castable_player_offers_itself_and_takes_commands_off_its_socket() {
 #[tokio::test]
 async fn a_player_not_offered_says_nothing_of_itself_and_obeys_no_one() {
     use futures_util::{SinkExt, StreamExt};
-    use plexmpv::event::Msg;
+    use shelfmpv::event::Msg;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = Server::new(http(), base, "s".into(), "user-1".into(), "TOKEN".into());
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let listening = tokio::spawn(plexmpv::server::Server::from(server).listen(tx));
+    let listening = tokio::spawn(shelfmpv::server::Server::from(server).listen(tx));
 
     let mut socket = socket_on(&listener).await;
     socket.next().await.unwrap().unwrap();

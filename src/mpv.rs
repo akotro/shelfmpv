@@ -1,6 +1,6 @@
 //! An mpv child process and its JSON IPC socket.
 //!
-//! Only property observation is used, never request/reply: everything plexmpv needs
+//! Only property observation is used, never request/reply: everything shelfmpv needs
 //! (position, pause state, duration) arrives as an event, so command replies can be
 //! parsed and dropped. That keeps the socket a plain event stream.
 
@@ -30,7 +30,7 @@ const SID: u64 = 6;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
 
-/// The request id of the one question plexmpv asks mpv and waits for the answer to. Any
+/// The request id of the one question shelfmpv asks mpv and waits for the answer to. Any
 /// other: a command sent without one is answered under 0.
 const PLAYING_REQUEST: u64 = 7;
 /// How long mpv is given to start on the file it was launched with, and how often it is
@@ -132,7 +132,7 @@ impl Ipc {
         Ok(())
     }
 
-    /// Ask mpv to report the properties plexmpv cares about. Call this only once the
+    /// Ask mpv to report the properties shelfmpv cares about. Call this only once the
     /// playlist is built: mpv replies with each property's current value, and inserting
     /// entries ahead of the playing one shifts its index, so observing earlier would
     /// report a burst of positions that never corresponded to a track change.
@@ -368,7 +368,7 @@ pub struct Mpv {
 
 impl Mpv {
     pub async fn spawn(settings: &Settings, open: Open<'_>) -> Result<(Self, Ipc)> {
-        let socket = std::env::temp_dir().join(format!("plexmpv-{}.sock", uuid::Uuid::new_v4()));
+        let socket = std::env::temp_dir().join(format!("shelfmpv-{}.sock", uuid::Uuid::new_v4()));
         let mut command = Command::new(&settings.binary);
         command
             .args(args(settings, &socket, open))
@@ -595,7 +595,7 @@ mod tests {
 
         let mut mpv = Mpv {
             child,
-            socket: std::env::temp_dir().join("plexmpv-quit-test.sock"),
+            socket: std::env::temp_dir().join("shelfmpv-quit-test.sock"),
         };
 
         mpv.quit().await;
@@ -718,7 +718,7 @@ mod tests {
 
         let args = args(
             &settings,
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &["X-Plex-Token: SECRET".to_string()],
                 sidecar: None,
@@ -755,7 +755,7 @@ mod tests {
 
         let args = args(
             &settings,
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &["X-Plex-Token: SECRET".to_string()],
                 sidecar: None,
@@ -788,7 +788,7 @@ mod tests {
     fn launched(kind: Kind) -> Vec<String> {
         args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &["X-Plex-Token: SECRET".to_string()],
                 sidecar: None,
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn mpv_is_told_where_to_listen_what_to_call_it_and_what_to_open() {
         let args = launched(Kind::Video);
-        assert!(args.contains(&"--input-ipc-server=/tmp/plexmpv.sock".into()));
+        assert!(args.contains(&"--input-ipc-server=/tmp/shelfmpv.sock".into()));
         assert!(args.contains(&"--force-media-title=Stalker".into()));
         assert!(args.contains(&"--no-terminal".into()));
         // The url goes last, so nothing that follows can be read as an option.
@@ -819,7 +819,7 @@ mod tests {
     fn a_converted_stream_is_fetched_under_the_profile_it_was_agreed_as() {
         let args = args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &[
                     "X-Plex-Token: SECRET".to_string(),
@@ -884,7 +884,7 @@ mod tests {
     fn a_resume_point_is_passed_as_a_start_position() {
         let args = args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &["X-Plex-Token: SECRET".to_string()],
                 sidecar: None,
@@ -906,7 +906,7 @@ mod tests {
     fn a_conversion_is_read_from_ahead_of_where_it_resumes() {
         let args = args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &[],
                 sidecar: None,
@@ -934,7 +934,7 @@ mod tests {
     fn chosen_tracks_are_named_at_launch_rather_than_set_afterwards() {
         let args = args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &["X-Plex-Token: SECRET".to_string()],
                 sidecar: None,
@@ -964,7 +964,7 @@ mod tests {
     fn a_conversion_is_opened_on_the_tracks_it_holds() {
         let args = args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &[],
                 sidecar: None,
@@ -988,7 +988,7 @@ mod tests {
     fn a_subtitle_that_is_its_own_file_is_handed_to_mpv_as_a_url() {
         let args = args(
             &Settings::default(),
-            std::path::Path::new("/tmp/plexmpv.sock"),
+            std::path::Path::new("/tmp/shelfmpv.sock"),
             Open {
                 headers: &["X-Plex-Token: SECRET".to_string()],
                 sidecar: Some("http://server:32400/subs.srt"),

@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(
             url,
             "https://app.plex.tv/auth#?clientID=client-uuid&code=AB12\
-             &context%5Bdevice%5D%5Bproduct%5D=plexmpv"
+             &context%5Bdevice%5D%5Bproduct%5D=shelfmpv"
         );
     }
 

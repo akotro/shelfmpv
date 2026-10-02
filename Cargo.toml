@@ -1,5 +1,5 @@
 [package]
-name = "plexmpv"
+name = "shelfmpv"
 version = "0.1.0"
 edition = "2021"
 description = "A TUI for browsing Plex and playing in mpv"

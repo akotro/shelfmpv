@@ -6,7 +6,7 @@
 # here, where both backends have to reckon with it rather than one quietly drifting.
 #
 # That includes being a controller. How a remote reaches the player is where the servers
-# differ most: a Plex controller talks to plexmpv directly, while a Jellyfin one asks the
+# differ most: a Plex controller talks to shelfmpv directly, while a Jellyfin one asks the
 # server and the server passes it on. So telling the player what to do is the backend's
 # to say as well, and the suite only ever says "play this" and "pause".
 #
@@ -32,7 +32,7 @@ class Backend:
     real: bool = False
 
     # Whether a controller of this server can add to what is playing. Plex's can, by
-    # telling the player its queue changed, but plexmpv does not listen for that yet.
+    # telling the player its queue changed, but shelfmpv does not listen for that yet.
     adds: bool = False
 
     # Whether this server can make a conversion of a file here. Plex fetches even its
@@ -58,7 +58,7 @@ class Backend:
         raise self.unanswerable("be booted")
 
     def config(self) -> dict[str, object]:
-        """The `config.json` that points plexmpv at this server.
+        """The `config.json` that points shelfmpv at this server.
 
         Signing in is an interactive flow no test VM can finish on its own, and the file
         is the only part of it that matters here.
@@ -100,11 +100,11 @@ class Backend:
     # --- being a controller -----------------------------------------------------
 
     def await_castable(self) -> None:
-        """Wait until a controller could find plexmpv and tell it what to do."""
+        """Wait until a controller could find shelfmpv and tell it what to do."""
         raise self.unanswerable("be a controller")
 
     def await_uncastable(self) -> None:
-        """Wait until a controller could no longer reach plexmpv - so that, started
+        """Wait until a controller could no longer reach shelfmpv - so that, started
         again, the one it can reach is the new one."""
         raise self.unanswerable("be a controller")
 
@@ -165,7 +165,7 @@ class Backend:
         raise self.unanswerable(f"say which {kind} stream of {item} is picked")
 
     def now_playing(self) -> str | None:
-        """The item the server believes plexmpv is playing, as a controller sees it."""
+        """The item the server believes shelfmpv is playing, as a controller sees it."""
         raise self.unanswerable("say what is playing")
 
     def prefer_subtitles(self, items: list[str]) -> None:
@@ -252,7 +252,7 @@ class Backend:
 
 
 class PlexCast(Backend):
-    """A server whose controllers talk to plexmpv directly, over Plex's cast protocol."""
+    """A server whose controllers talk to shelfmpv directly, over Plex's cast protocol."""
 
     CAST: str = "http://localhost:32500"
 
@@ -280,7 +280,7 @@ class PlexCast(Backend):
     def await_castable(self) -> None:
         self.machine.wait_for_open_port(32500)
         resources = self.machine.succeed(f"curl -sf {self.CAST}/resources")
-        assert 'product="plexmpv"' in resources, resources
+        assert 'product="shelfmpv"' in resources, resources
 
     @override
     def await_uncastable(self) -> None:

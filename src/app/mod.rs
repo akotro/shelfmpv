@@ -60,7 +60,7 @@ pub struct App {
     /// The whole of items whose listing described only part of them, so the detail panel
     /// says the same things wherever a row was reached from.
     pub details: Details,
-    /// Set when plexmpv is castable. Everything that happens to playback is mirrored
+    /// Set when shelfmpv is castable. Everything that happens to playback is mirrored
     /// here so remote controllers see it.
     pub cast: Option<std::sync::Arc<cast::plex::Shared>>,
     /// How to be cast to, kept so that switching server can offer us from the new one.
@@ -902,7 +902,7 @@ fn servers(cfg: &Config, plex: Option<Result<Vec<plex::client::Resource>>>) -> R
         name: known.name.clone(),
     }));
     if rows.is_empty() {
-        bail!("not signed in anywhere - run `plexmpv login plex` or `plexmpv login jellyfin`");
+        bail!("not signed in anywhere - run `shelfmpv login plex` or `shelfmpv login jellyfin`");
     }
     Ok(rows)
 }
@@ -1001,7 +1001,7 @@ mod tests {
                     {"type":"track","title":"Change","ratingKey":"9499",
                      "grandparentTitle":"Big Thief",
                      "User":{"title":"kotro"},
-                     "Player":{"title":"keiko","product":"plexmpv","state":"playing"}}
+                     "Player":{"title":"keiko","product":"shelfmpv","state":"playing"}}
                 ]}}"#,
             ))
             .expect(1)
@@ -1067,7 +1067,7 @@ mod tests {
                     {"type":"track","title":"Change","ratingKey":"9499",
                      "grandparentTitle":"Big Thief","duration":295454,"viewOffset":179434,
                      "User":{"id":"1","title":"kotro"},
-                     "Player":{"title":"keiko","product":"plexmpv","state":"playing"},
+                     "Player":{"title":"keiko","product":"shelfmpv","state":"playing"},
                      "Media":[{"audioCodec":"flac","Part":[{"size":9200000}]}]}
                 ]}}"#,
             ),
@@ -1569,7 +1569,7 @@ mod tests {
             panic!("nothing to list should be an error");
         };
         let error = error.to_string();
-        assert!(error.contains("plexmpv login"), "{error}");
+        assert!(error.contains("shelfmpv login"), "{error}");
     }
 
     #[tokio::test]

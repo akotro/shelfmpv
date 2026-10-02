@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use plexmpv::media::Change;
-use plexmpv::plex::client::{Connection, Resource};
-use plexmpv::plex::{auth, Http, Page};
+use shelfmpv::media::Change;
+use shelfmpv::plex::client::{Connection, Resource};
+use shelfmpv::plex::{auth, Http, Page};
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -80,7 +80,7 @@ async fn resources_keeps_only_servers_and_sends_the_account_token() {
 
     let request = &stub.received_requests().await.expect("recorded")[0];
     assert_eq!(request.headers["X-Plex-Token"], "ACCOUNT");
-    assert_eq!(request.headers["X-Plex-Product"], "plexmpv");
+    assert_eq!(request.headers["X-Plex-Product"], "shelfmpv");
     assert_eq!(request.headers["X-Plex-Client-Identifier"], "test-client");
 }
 
@@ -178,7 +178,7 @@ async fn a_non_success_probe_is_not_treated_as_reachable() {
 }
 
 /// Connects to a stub and hands back the `Server` plus the stub it is bound to.
-async fn connected() -> (MockServer, plexmpv::plex::Server) {
+async fn connected() -> (MockServer, shelfmpv::plex::Server) {
     let stub = MockServer::start().await;
     identity_ok(&stub).await;
     let resource = resource(vec![connection(&stub.uri(), true)], Some("SERVER_TOKEN"));

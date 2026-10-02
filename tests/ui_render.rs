@@ -9,15 +9,15 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use image::{DynamicImage, Rgb, RgbImage};
-use plexmpv::app::App;
-use plexmpv::event::{Load, Msg, Playback, Source};
-use plexmpv::logging::Record;
-use plexmpv::media::PageItems;
-use plexmpv::playback::Kind;
-use plexmpv::plex::{Http, Server};
-use plexmpv::screen::{Prompt, PromptKind};
-use plexmpv::ui::draw;
-use plexmpv::ui::poster::Posters;
+use shelfmpv::app::App;
+use shelfmpv::event::{Load, Msg, Playback, Source};
+use shelfmpv::logging::Record;
+use shelfmpv::media::PageItems;
+use shelfmpv::playback::Kind;
+use shelfmpv::plex::{Http, Server};
+use shelfmpv::screen::{Prompt, PromptKind};
+use shelfmpv::ui::draw;
+use shelfmpv::ui::poster::Posters;
 use tracing::Level;
 
 fn started(title: &str) -> Msg {
@@ -32,7 +32,7 @@ fn started(title: &str) -> Msg {
 }
 
 fn page(json: &str) -> PageItems {
-    plexmpv::plex::page(json).expect("fixture should parse")
+    shelfmpv::plex::page(json).expect("fixture should parse")
 }
 
 fn empty() -> PageItems {
@@ -115,7 +115,7 @@ fn home_loads() -> [Load; 3] {
             ]}}"#,
         )),
         Load::Promoted(
-            plexmpv::plex::shelves(
+            shelfmpv::plex::shelves(
                 r#"{"MediaContainer":{"Hub":[
                 {"title":"Continue Watching","hubIdentifier":"home.continue",
                  "context":"hub.home.continue","size":0},
@@ -128,7 +128,7 @@ fn home_loads() -> [Load; 3] {
             .expect("fixture should parse"),
         ),
         Load::Libraries(
-            plexmpv::plex::sections(
+            shelfmpv::plex::sections(
                 r#"{"MediaContainer":{"Directory":[
                 {"key":"1","title":"Movies","type":"movie"},
                 {"key":"2","title":"TV Shows","type":"show"}
@@ -146,7 +146,7 @@ async fn the_home_screen_leads_with_continue_watching() {
 
     let screen = render(&mut app, 100, 12);
 
-    assert!(screen[0].contains("plexmpv"), "{:?}", screen[0]);
+    assert!(screen[0].contains("shelfmpv"), "{:?}", screen[0]);
     // The way in to what is playing, always the first row and never a surprise.
     assert!(screen[1].contains("NOW PLAYING"), "{:?}", screen[1]);
     assert!(screen[2].contains("CONTINUE WATCHING"), "{:?}", screen[2]);
@@ -218,7 +218,7 @@ async fn the_breadcrumb_tracks_the_navigation_stack() {
 
     let screen = render(&mut app, 100, 8);
     assert!(
-        screen[0].contains("plexmpv › TV Shows › Andor"),
+        screen[0].contains("shelfmpv › TV Shows › Andor"),
         "{:?}",
         screen[0]
     );
@@ -420,7 +420,7 @@ async fn the_log_pane_shows_what_was_logged_over_the_top_of_the_list() {
         (Level::INFO, "listening for cast commands on 0.0.0.0:32500"),
     ] {
         app.logs
-            .record(Record::said(level, "plexmpv::cast", message.into()));
+            .record(Record::said(level, "shelfmpv::cast", message.into()));
     }
 
     press(&mut app, KeyCode::Char('L'));
@@ -458,7 +458,7 @@ async fn a_warning_is_announced_in_the_corner_until_it_has_been_looked_at() {
     fill_home(&mut app);
     app.logs.record(Record::said(
         Level::WARN,
-        "plexmpv::app",
+        "shelfmpv::app",
         "details: the server returned no item".into(),
     ));
 
@@ -707,7 +707,7 @@ async fn clicking_beside_the_log_pane_puts_it_down() {
     let (mut app, _rx) = test_app();
     films(&mut app, 40);
     app.logs
-        .record(Record::said(Level::WARN, "plexmpv", "careful".into()));
+        .record(Record::said(Level::WARN, "shelfmpv", "careful".into()));
 
     press(&mut app, KeyCode::Char('L'));
     let open = render(&mut app, 80, 20);
@@ -732,11 +732,11 @@ async fn clicking_a_name_in_the_header_walks_back_to_it() {
 
     let screen = render(&mut app, 80, 12);
     assert!(
-        screen[0].contains("plexmpv › Films"),
+        screen[0].contains("shelfmpv › Films"),
         "the trail should name both screens: {:?}",
         screen[0]
     );
-    let x = screen[0].find("plexmpv").expect("home is named first");
+    let x = screen[0].find("shelfmpv").expect("home is named first");
 
     click(&mut app, x as u16 + 1, 0);
     let home = render(&mut app, 80, 12);
