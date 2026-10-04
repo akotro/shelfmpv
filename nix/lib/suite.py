@@ -202,9 +202,16 @@ if server.real and server.adds:
         server.play(film)
         server.add(later, next=False)
         server.add(sooner, next=True)
-        playlist = await_mpv_playlist(player, 3, 0)
-        names = [entry["filename"] for entry in playlist]
-        assert sooner in names[1] and later in names[2], names
+        await_mpv_playlist(player, 3, 0)
+
+        # Waited for in that order rather than counted: a server that queues the rest of
+        # the season behind an episode has filled the playlist past any count after the
+        # first add alone, before the second has reached mpv.
+        def in_order(value: object) -> bool:
+            names = [entry["filename"] for entry in cast(list[Entry], value or [])]
+            return len(names) >= 3 and sooner in names[1] and later in names[2]
+
+        await_mpv_state(player, "playlist", in_order, f"{sooner} then {later}")
         server.stop()
 
 if server.real:

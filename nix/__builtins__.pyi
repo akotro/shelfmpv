@@ -21,6 +21,7 @@ from typing import cast as cast
 from lib.backend import OFF as OFF
 from lib.backend import Backend as Backend
 from lib.backend import PlexCast as PlexCast
+from lib.driver import Entry as Entry
 from lib.driver import await_mpv as await_mpv
 from lib.driver import await_mpv_chosen as await_mpv_chosen
 from lib.driver import await_mpv_file as await_mpv_file
