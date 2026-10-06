@@ -6,7 +6,6 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "Stored")]
 pub struct Config {
     /// Stable per-installation identity. Both kinds of server attribute watch progress by
     /// this value, so it must survive across runs - and across switching between them.
@@ -190,69 +189,8 @@ impl PlexAccount {
     }
 }
 
-/// The config as it may be found on disk: today's shape, or the one from before there was
-/// more than one kind of server, when everything Plex's sat at the top level.
-///
-/// Read in either and written back only in today's, so the old shape lasts until the first
-/// save and no longer. Nobody is asked to sign in again for it.
-#[derive(Deserialize)]
-struct Stored {
-    client_id: String,
-    #[serde(default)]
-    server: Option<Chosen>,
-    #[serde(default)]
-    plex: PlexAccount,
-    #[serde(default)]
-    jellyfin: Vec<JellyfinServer>,
-    #[serde(default)]
-    cast: crate::cast::Options,
-    #[serde(flatten)]
-    settings: crate::settings::Options,
-
-    // Where Plex's four used to be.
-    #[serde(default)]
-    token: Option<String>,
-    #[serde(default)]
-    server_id: Option<String>,
-    #[serde(default)]
-    server_uri: Option<String>,
-    #[serde(default)]
-    server_token: Option<String>,
-}
-
-impl From<Stored> for Config {
-    fn from(stored: Stored) -> Self {
-        let old = PlexAccount {
-            token: stored.token,
-            server_id: stored.server_id,
-            server_uri: stored.server_uri,
-            server_token: stored.server_token,
-        };
-        // Only where nothing has been written in the new shape: a config that has both
-        // was saved by this version, and what it wrote under `plex` is the newer word.
-        let (plex, server) = match stored.plex.is_empty() && !old.is_empty() {
-            true => (old, stored.server.or(Some(Chosen::Plex))),
-            false => (stored.plex, stored.server),
-        };
-        Self {
-            client_id: stored.client_id,
-            server,
-            plex,
-            jellyfin: stored.jellyfin,
-            cast: stored.cast,
-            settings: stored.settings,
-        }
-    }
-}
-
-#[cfg(unix)]
 fn restrict(path: &std::path::Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .with_context(|| format!("chmod 600 {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &std::path::Path) -> Result<()> {
-    Ok(())
 }

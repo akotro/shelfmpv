@@ -246,34 +246,3 @@ async fn reaching_out_at_all_requires_being_signed_in() {
         "unhelpful error: {failure}"
     );
 }
-
-/// A config written before there was more than one kind of server, with Plex's four at the
-/// top level where they used to live. Upgrading must not cost anybody a sign-in, so this
-/// is the old file as it was really written, taken all the way to a reached server.
-#[tokio::test]
-async fn a_config_from_before_jellyfin_still_reaches_its_server() {
-    let server = MockServer::start().await;
-    identity_ok(&server).await;
-    let plex_tv = MockServer::start().await;
-
-    let old = serde_json::json!({
-        "client_id": "test-client",
-        "token": "ACCOUNT",
-        "server_id": "server-id",
-        "server_uri": server.uri(),
-        "server_token": "SERVER",
-    });
-    let cfg: Config = serde_json::from_value(old).expect("the old shape still reads");
-
-    assert_eq!(cfg.server, Some(shelfmpv::config::Chosen::Plex));
-    match reach(&http(&plex_tv), &cfg).await.expect("reaches") {
-        Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
-        Reached::Discovery { .. } => panic!("the remembered address was lost in the move"),
-        Reached::Given(_) => panic!("a Plex server is never simply given"),
-    }
-    let asked = plex_tv.received_requests().await.expect("recorded");
-    assert!(
-        asked.is_empty(),
-        "plex.tv was asked, so the upgrade cost a round trip"
-    );
-}

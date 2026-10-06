@@ -44,16 +44,8 @@ pub async fn run(
         _ => None,
     };
     let mut app = App::new(server, tx.clone());
+    app.how = settings.how();
     app.hidden_shelves = settings.hide_shelves;
-    app.how = crate::playback::How {
-        mpv: settings.mpv,
-        skip: crate::playback::Skip {
-            intro: settings.skip_intro,
-            intro_always: settings.skip_intro_always,
-            credits: settings.skip_credits,
-        },
-        quality: settings.quality,
-    };
     app.posters = posters;
     app.logs = records;
     app.casting = castable.map(|launch| launch.setup);
@@ -61,12 +53,8 @@ pub async fn run(
     // Started before the first draw so a controller that is already looking for us
     // finds us, but a failure here only costs casting, never the UI.
     if let Some((setup, target, http)) = plex {
-        match cast::plex::start(setup, target, http, tx).await {
-            Ok((cast, address)) => {
-                tracing::info!("listening for cast commands on {address}");
-                app.hold(cast);
-            }
-            Err(e) => tracing::warn!("casting is unavailable: {e:#}"),
+        if let Some(cast) = cast::plex::try_start(setup, target, http, tx).await {
+            app.hold(cast);
         }
     }
 

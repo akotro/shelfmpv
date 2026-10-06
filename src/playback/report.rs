@@ -5,10 +5,6 @@ use std::time::{Duration, Instant};
 use crate::media::progress::{Report, State};
 use crate::mpv;
 
-/// How often the server is told about an unchanged, still-playing session, unless it
-/// asks for another pace.
-const HEARTBEAT: Duration = Duration::from_secs(10);
-
 /// Turns a stream of mpv events into progress pings. Pure, so the pacing rules can be
 /// tested without a player or a server.
 pub struct Reporter {
@@ -20,20 +16,15 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    pub fn new(position_ms: i64, duration_ms: i64) -> Self {
+    /// `heartbeat` is how often an unchanged, still-playing session is reported.
+    pub fn new(position_ms: i64, duration_ms: i64, heartbeat: Duration) -> Self {
         Self {
             position_ms,
             duration_ms,
             paused: false,
             last_post: None,
-            heartbeat: HEARTBEAT,
+            heartbeat,
         }
-    }
-
-    /// Report an unchanged session this often instead.
-    pub fn every(mut self, heartbeat: Duration) -> Self {
-        self.heartbeat = heartbeat;
-        self
     }
 
     pub fn position_ms(&self) -> i64 {
@@ -138,12 +129,14 @@ pub(super) fn to_ms(secs: f64) -> i64 {
 mod tests {
     use super::*;
 
+    const HEARTBEAT: Duration = Duration::from_secs(10);
+
     use crate::playback::fixtures::*;
 
     #[test]
     fn the_seek_a_file_opens_with_is_what_says_it_started() {
         let now = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
         let first = reporter.on_event(mpv::Event::Seek, now);
         let then = reporter.on_event(mpv::Event::TimePos(0.04), now);
@@ -155,7 +148,7 @@ mod tests {
     #[test]
     fn the_first_position_reports_immediately_so_plex_knows_playback_started() {
         let now = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
         let report = reporter.on_event(mpv::Event::TimePos(1.0), now);
 
@@ -172,7 +165,7 @@ mod tests {
     #[test]
     fn positions_report_on_a_heartbeat_not_on_every_tick() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
         reporter.on_event(mpv::Event::TimePos(0.0), base);
         assert_eq!(
@@ -197,7 +190,7 @@ mod tests {
     #[test]
     fn pausing_and_resuming_report_immediately() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
         reporter.on_event(mpv::Event::TimePos(30.0), base);
 
         let paused = reporter.on_event(mpv::Event::Pause(true), at(base, 1));
@@ -210,7 +203,7 @@ mod tests {
     #[test]
     fn a_repeated_pause_state_is_not_reported_twice() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
         // mpv sends the current value as soon as the property is observed.
         assert_eq!(reporter.on_event(mpv::Event::Pause(false), base), None);
@@ -222,7 +215,7 @@ mod tests {
     #[test]
     fn nothing_is_reported_while_paused_even_as_time_arrives() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
         reporter.on_event(mpv::Event::TimePos(0.0), base);
         reporter.on_event(mpv::Event::Pause(true), base);
 
@@ -236,7 +229,7 @@ mod tests {
     #[test]
     fn a_paused_play_is_still_reported_on_the_heartbeat() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
         reporter.on_event(mpv::Event::TimePos(30.0), base);
         reporter.on_event(mpv::Event::Pause(true), at(base, 1));
 
@@ -259,7 +252,7 @@ mod tests {
     #[test]
     fn a_quiet_clock_says_nothing_before_the_play_has_started() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
         assert_eq!(reporter.tick(at(base, 600)), None);
     }
@@ -267,7 +260,7 @@ mod tests {
     #[test]
     fn a_seek_reports_at_once_and_keeps_the_current_state() {
         let base = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
         reporter.on_event(mpv::Event::TimePos(5.0), base);
 
         let seeked = reporter.on_event(mpv::Event::TimePos(600.0), at(base, 1));
@@ -284,7 +277,7 @@ mod tests {
     #[test]
     fn duration_is_learned_from_mpv_without_reporting() {
         let now = Instant::now();
-        let mut reporter = Reporter::new(0, 0);
+        let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
         assert_eq!(reporter.on_event(mpv::Event::Duration(2700.0), now), None);
         assert_eq!(reporter.duration_ms(), 2_700_000);
@@ -295,7 +288,7 @@ mod tests {
 
     #[test]
     fn resuming_starts_from_the_saved_offset_rather_than_zero() {
-        let reporter = Reporter::new(1_350_000, 2_700_000);
+        let reporter = Reporter::new(1_350_000, 2_700_000, HEARTBEAT);
 
         assert_eq!(
             reporter.stopped(),

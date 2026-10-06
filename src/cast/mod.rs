@@ -109,7 +109,7 @@ pub struct Settings {
     pub interface: Ipv4Addr,
 }
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     gethostname::gethostname().to_string_lossy().into_owned()
 }
 

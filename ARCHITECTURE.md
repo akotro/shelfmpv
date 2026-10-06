@@ -87,64 +87,64 @@ declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 959 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 881 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/main.rs` | 940 | CLI, subcommands, signing in to either server, settings layering, connecting |
+| `src/app/mod.rs` | 908 | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/home.rs` | 113 | Assembling the home screen from its three fetches |
-| `src/app/keys.rs` | 252 | What a keypress does, and the two prompts that swallow keys |
+| `src/app/keys.rs` | 253 | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | 191 | What a click does, and reading back where things were drawn |
-| `src/app/playing.rs` | 290 | Following a playback, what has been watched, and quality |
+| `src/app/playing.rs` | 295 | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | 99 | Doing as a controller asks, by the route a keypress takes |
 | `src/app/refine.rs` | 210 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 328 | Test helpers shared by the `app` modules |
 | `src/screen.rs` | 313 | One list: its rows, its filter, its cursor |
-| `src/details.rs` | 77 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 929 | Rendering, and noting down where a click would land |
-| `src/ui/mod.rs` | 120 | TUI startup and teardown |
-| `src/ui/poster.rs` | 117 | Artwork decoding and terminal graphics detection |
+| `src/details.rs` | 93 | The whole of items whose listing gave only part |
+| `src/ui/draw.rs` | 945 | Rendering, and noting down where a click would land |
+| `src/ui/mod.rs` | 109 | TUI startup and teardown |
+| `src/ui/poster.rs` | 99 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 17 | Colours |
-| `src/logging.rs` | 345 | Where logs go, and the recent ones the log pane reads |
-| `src/server.rs` | 344 | `Server`: the one server in use, either kind, and every verb asked of it |
-| `src/media/mod.rs` | 697 | The neutral model: what is browsed and played, in no one server's words |
+| `src/logging.rs` | 290 | Where logs go, and the recent ones the log pane reads |
+| `src/server.rs` | 285 | `Server`: the one server in use, either kind, and every verb asked of it |
+| `src/media/mod.rs` | 698 | The neutral model: what is browsed and played, in no one server's words |
 | `src/media/progress.rs` | 92 | A position and a state, which is all either server wants told |
 | `src/media/events.rs` | 52 | What a change feed amounts to, and the quiet window per kind |
 | `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one |
-| `src/playback/tracks.rs` | 169 | What the server says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 299 | One playable thing, and how to ask mpv for it |
-| `src/playback/selection.rs` | 142 | What mpv settled on, and what to write back |
-| `src/playback/playlist.rs` | 328 | The play queue, mirrored into mpv's |
-| `src/playback/report.rs` | 134 | mpv events into progress reports, at the server's pace |
+| `src/playback/tracks.rs` | 225 | What the server says a file contains, and what to start it on |
+| `src/playback/entry.rs` | 321 | One playable thing, and how to ask mpv for it |
+| `src/playback/selection.rs` | 149 | What mpv settled on, and what to write back |
+| `src/playback/playlist.rs` | 388 | The play queue, mirrored into mpv's |
+| `src/playback/report.rs` | 127 | mpv events into progress reports, at the server's pace |
 | `src/playback/markers.rs` | 318 | Markers, and what reaching one calls for |
-| `src/playback/writes.rs` | 42 | The one ordered queue every write about a playback goes through |
-| `src/playback/session.rs` | 417 | The live session tying all of the above together |
-| `src/playback/fixtures.rs` | 204 | Test helpers shared by the `playback` modules |
-| `src/mpv.rs` | 411 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 1019 | HTTP to plex.tv and to a Plex server |
-| `src/plex/wire.rs` | 686 | Plex's wire shapes, and how they become `media` |
+| `src/playback/writes.rs` | 49 | The one ordered queue every write about a playback goes through |
+| `src/playback/session.rs` | 469 | The live session tying all of the above together |
+| `src/playback/fixtures.rs` | 219 | Test helpers shared by the `playback` modules |
+| `src/mpv.rs` | 543 | Spawning mpv and its JSON IPC socket |
+| `src/plex/client.rs` | 1013 | HTTP to plex.tv and to a Plex server |
+| `src/plex/wire.rs` | 689 | Plex's wire shapes, and how they become `media` |
 | `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 90 | PIN login flow |
 | `src/plex/discover.rs` | 54 | Finding the chosen server: where it last answered, else via plex.tv |
 | `src/plex/timeline.rs` | 82 | The progress-reporting request |
 | `src/plex/events.rs` | 133 | The server's change feed, and what is worth waking up for |
-| `src/jellyfin/client.rs` | 726 | HTTP to a Jellyfin server, and browsing it |
-| `src/jellyfin/wire.rs` | 712 | Jellyfin's JSON, and how it becomes `media` |
+| `src/jellyfin/client.rs` | 727 | HTTP to a Jellyfin server, and browsing it |
+| `src/jellyfin/wire.rs` | 717 | Jellyfin's JSON, and how it becomes `media` |
 | `src/jellyfin/auth.rs` | 212 | Signing in: QuickConnect, a password, or an API key |
 | `src/jellyfin/lan.rs` | 55 | Finding servers on the local network, for a viewer who named none |
 | `src/jellyfin/menus.rs` | 310 | Orderings, facets and letters over a library |
-| `src/jellyfin/play.rs` | 543 | Asking how to play, queues, markers, and progress reports |
+| `src/jellyfin/play.rs` | 584 | Asking how to play, queues, markers, and progress reports |
 | `src/jellyfin/profile.rs` | 94 | What mpv is said to be able to play |
 | `src/jellyfin/events.rs` | 220 | The WebSocket: change feed, keepalives, and controllers' commands |
 | `src/cast/mod.rs` | 229 | What a remote asks for, whichever server it came through, and options |
-| `src/cast/plex/mod.rs` | 472 | Being a Plex cast target: identity, shared state, lifecycle |
+| `src/cast/plex/mod.rs` | 483 | Being a Plex cast target: identity, shared state, lifecycle |
 | `src/cast/plex/http.rs` | 338 | The control API a remote talks to (axum) |
 | `src/cast/plex/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
 | `src/cast/plex/xml.rs` | 190 | The documents Plex controllers read, and the writer for them |
 | `src/cast/jellyfin.rs` | 191 | What we offer a Jellyfin server's controllers, and their commands |
-| `src/config.rs` | 258 | The on-disk config file: sign-ins, and which server is in use |
+| `src/config.rs` | 196 | The on-disk config file: sign-ins, and which server is in use |
 | `src/quality.rs` | 203 | The quality ladder, and how a rung is written and read |
-| `src/settings.rs` | 282 | Player and display settings, and their layering |
-| `src/connect.rs` | 91 | Reaching the server in use, whichever kind it is |
-| `src/event.rs` | 318 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
-| `src/serve.rs` | 73 | Headless startup and teardown |
+| `src/settings.rs` | 297 | Player and display settings, and their layering |
+| `src/connect.rs` | 82 | Reaching the server in use, whichever kind it is |
+| `src/event.rs` | 324 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/serve.rs` | 65 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
 depends on `server`, `media` and `mpv`; `server` forwards to `plex` and `jellyfin`, which
@@ -164,7 +164,7 @@ dispatches. With no subcommand you get the TUI.
 Logging splits on which front end is running, because the TUI owns the screen: a line
 printed to the terminal lands on top of the frame ratatui last drew and stays there until
 something redraws over it. So the TUI calls `logging::in_app`, which sends events to a
-file (lazily opened, appended to, restarted past 8 MiB) *and* to a ring buffer of the last
+file (opened at startup, appended to, restarted past 8 MiB) *and* to a ring buffer of the last
 500 records that `L` shows; everything else calls `logging::to_stderr`, since it is
 printing to the terminal anyway. The `EnvFilter` is parsed strictly before anything is
 opened, so an unreadable filter fails while the terminal is still ours to say so on. A log
@@ -804,9 +804,7 @@ The config file holds two different things. Sign-ins and choices are `Config`
   address the viewer gave - never the one the server says it has, which behind a proxy is
   an address nobody outside can reach.
 
-Switching is changing which server is in use, and nobody signs in again. A file from before
-there was more than one kind of server is read as it is and written back in today's shape
-on the first save.
+Switching is changing which server is in use, and nobody signs in again.
 
 The rest is settings, in three layers, each applied **field by field**, lowest to highest:
 
@@ -910,7 +908,7 @@ the session and for `App.writes`.
 Test names are sentences describing the behaviour, not the function
 (`the_token_goes_in_a_header_the_user_cannot_clobber`).
 
-Run them with `just test` (`cargo nextest run`). `nix build` runs the suite in the sandbox,
-so `just check` (`nix-fast-build`) is the full gate, and so is `nix flake check`. Both
-build every check, the vm tests included, which means both want a builder offering the
-`kvm` and `nixos-test` system features.
+Run them with `just test`, which runs `cargo nextest run` and then builds the three vm
+checks under `nom`. `just check` (`nix-fast-build`) and `nix flake check` are the full
+gate: they build every check, the package included. All three want a builder offering the
+`kvm` and `nixos-test` system features for the vm tests.

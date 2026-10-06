@@ -150,10 +150,12 @@ class Server(PlexCast):
     def config(self) -> dict[str, object]:
         return {
             "client_id": "11111111-2222-3333-4444-555555555555",
-            "token": "unclaimed",
-            "server_id": "local",
-            "server_uri": self.base,
-            "server_token": "unclaimed",
+            "plex": {
+                "token": "unclaimed",
+                "server_id": "local",
+                "server_uri": self.base,
+                "server_token": "unclaimed",
+            },
         }
 
     @override

@@ -86,7 +86,7 @@ impl Http {
         Ok(Self {
             client,
             client_id: client_id.to_string(),
-            device: gethostname::gethostname().to_string_lossy().into_owned(),
+            device: crate::cast::hostname(),
         })
     }
 
@@ -532,19 +532,6 @@ impl Server {
             .listing_request("/UserItems/Resume", LISTING_FIELDS, None)
             .query(&[("mediaTypes", "Video"), ("limit", "24")]);
         let result: QueryResult = Self::read(request, "/UserItems/Resume").await?;
-        Ok(result.page())
-    }
-
-    pub async fn recently_added(&self, page: Page) -> Result<PageItems> {
-        let request = self
-            .listing_request("/Items", LISTING_FIELDS, Some(page))
-            .query(&[
-                ("includeItemTypes", "Movie,Episode,MusicAlbum"),
-                ("recursive", "true"),
-                ("sortBy", "DateCreated"),
-                ("sortOrder", "Descending"),
-            ]);
-        let result: QueryResult = Self::read(request, "/Items").await?;
         Ok(result.page())
     }
 

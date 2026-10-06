@@ -121,7 +121,6 @@ The same client without the UI, for scripting.
 | `item`       | show one item, including media parts          |
 | `children`   | seasons of a show, episodes of a season       |
 | `continue`   | Continue Watching                             |
-| `recent`     | recently added                                |
 | `search`     | search the library                            |
 | `raw`        | GET any server path and pretty-print the JSON |
 | `config`     | show every setting and which layer decided it |

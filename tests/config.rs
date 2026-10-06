@@ -278,7 +278,7 @@ fn cast_settings_survive_being_written_and_read_back() {
 fn a_config_written_before_casting_existed_still_loads() {
     with_config_dir(|path| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, r#"{"client_id":"id","token":null}"#).unwrap();
+        std::fs::write(path, r#"{"client_id":"id"}"#).unwrap();
 
         let config = Config::load().expect("an older config still loads");
 
@@ -309,44 +309,7 @@ fn the_rest_of_the_settings_survive_being_written_and_read_back() {
     });
 }
 
-/// Read in the old shape, written back only in the new one - so the old one lasts until
-/// the first save and no longer, and nothing has to read both for ever.
-#[test]
-fn an_old_config_is_written_back_in_the_new_shape() {
-    with_config_dir(|path| {
-        std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
-        let old = serde_json::json!({
-            "client_id": "id",
-            "token": "ACCOUNT",
-            "server_id": "server-1",
-            "server_uri": "http://server:32400",
-            "server_token": "SERVER",
-        });
-        std::fs::write(path, old.to_string()).expect("write");
-
-        let config = Config::load().expect("the old shape loads");
-        config.save().expect("save");
-
-        let written: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json");
-        for gone in ["token", "server_id", "server_uri", "server_token"] {
-            assert!(
-                written.get(gone).is_none(),
-                "{gone} is still at the top level"
-            );
-        }
-        assert_eq!(written["plex"]["token"], "ACCOUNT");
-        assert_eq!(written["plex"]["server_uri"], "http://server:32400");
-        assert_eq!(written["server"], serde_json::json!({ "kind": "plex" }));
-
-        let reloaded = Config::load().expect("the new shape loads");
-        assert_eq!(reloaded.plex, config.plex);
-        assert_eq!(reloaded.server, Some(Chosen::Plex));
-    });
-}
-
-/// A config that has never been signed in to anything names no server, rather than being
-/// taken for an old Plex one with nothing in it.
+/// A config that has never been signed in to anything names no server.
 #[test]
 fn a_config_that_was_never_signed_in_chooses_nothing() {
     let config: Config = serde_json::from_value(serde_json::json!({ "client_id": "id" }))

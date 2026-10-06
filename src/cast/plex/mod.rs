@@ -62,20 +62,12 @@ impl Player {
         }
     }
 
-    pub fn product(&self) -> &'static str {
-        "shelfmpv"
-    }
-
-    pub fn version(&self) -> &'static str {
-        env!("CARGO_PKG_VERSION")
-    }
-
+    pub const PRODUCT: &'static str = "shelfmpv";
+    pub const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     /// What we will actually do when asked. `playqueues` is left out: a queue handed to
     /// us is played as the item it names, not as a queue we keep in step with the
     /// server, and claiming otherwise makes controllers offer controls that do nothing.
-    pub fn capabilities(&self) -> &'static str {
-        "timeline,playback,navigation"
-    }
+    pub const CAPABILITIES: &'static str = "timeline,playback,navigation";
 }
 
 /// Where the media being played comes from. A controller needs this to know which
@@ -432,6 +424,25 @@ pub async fn start(
         },
         address,
     ))
+}
+
+/// `start` for where a failure costs only casting, never what was being started.
+pub async fn try_start(
+    setup: Setup,
+    target: Target,
+    http: Http,
+    tx: mpsc::Sender<Msg>,
+) -> Option<Cast> {
+    match start(setup, target, http, tx).await {
+        Ok((cast, address)) => {
+            tracing::info!("listening for cast commands on {address}");
+            Some(cast)
+        }
+        Err(e) => {
+            tracing::warn!("casting is unavailable: {e:#}");
+            None
+        }
+    }
 }
 
 /// Push the timeline to every subscribed controller whenever something changes.

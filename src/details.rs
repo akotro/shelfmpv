@@ -32,29 +32,41 @@ pub struct Detail {
     pub contents: Vec<Item>,
 }
 
-#[derive(Default)]
-pub struct Details {
-    ready: HashMap<String, Detail>,
-    /// Insertion order, for evicting the oldest once `CAPACITY` is passed.
+pub type Details = Bounded<Detail, CAPACITY>;
+
+/// Whatever is fetched per key and drawn on redraw: at most `CAP` of them, the oldest
+/// dropped first.
+pub struct Bounded<V, const CAP: usize> {
+    ready: HashMap<String, V>,
+    /// Insertion order, for evicting the oldest once `CAP` is passed.
     order: VecDeque<String>,
-    /// Every key requested so far, whether or not it produced anything, so an item the
-    /// server has nothing more to say about is asked about once rather than on every
-    /// redraw.
+    /// Every key requested so far, whether or not it produced anything, so a key the
+    /// server has nothing for is asked about once rather than on every redraw.
     asked: HashSet<String>,
 }
 
-impl Details {
+impl<V, const CAP: usize> Default for Bounded<V, CAP> {
+    fn default() -> Self {
+        Self {
+            ready: HashMap::new(),
+            order: VecDeque::new(),
+            asked: HashSet::new(),
+        }
+    }
+}
+
+impl<V, const CAP: usize> Bounded<V, CAP> {
     /// Whether this key is worth a fetch. Marks it as asked, so a caller that checks on
     /// every redraw still only fires one request.
     pub fn claim(&mut self, key: &str) -> bool {
         self.asked.insert(key.to_string())
     }
 
-    pub fn insert(&mut self, detail: Detail) {
-        self.order.push_back(detail.key.clone());
-        self.ready.insert(detail.key.clone(), detail);
+    pub fn insert(&mut self, key: String, value: V) {
+        self.order.push_back(key.clone());
+        self.ready.insert(key, value);
 
-        while self.order.len() > CAPACITY {
+        while self.order.len() > CAP {
             if let Some(old) = self.order.pop_front() {
                 self.ready.remove(&old);
                 self.asked.remove(&old);
@@ -62,8 +74,12 @@ impl Details {
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&Detail> {
+    pub fn get(&self, key: &str) -> Option<&V> {
         self.ready.get(key)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.ready.get_mut(key)
     }
 
     /// Rating keys are only unique within one server, so everything held has to go when
@@ -123,7 +139,7 @@ mod tests {
         for n in 0..CAPACITY + 2 {
             let key = n.to_string();
             details.claim(&key);
-            details.insert(detail(&key, &format!("item {n}")));
+            details.insert(key.clone(), detail(&key, &format!("item {n}")));
         }
 
         assert!(details.get("0").is_none(), "the oldest two are gone");
@@ -147,7 +163,7 @@ mod tests {
     fn nothing_survives_a_change_of_server() {
         let mut details = Details::default();
         details.claim("21192");
-        details.insert(detail("21192", "Tony"));
+        details.insert("21192".into(), detail("21192", "Tony"));
 
         details.clear();
 

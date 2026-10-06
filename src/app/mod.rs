@@ -231,7 +231,7 @@ impl App {
             Msg::Playback(playback) => self.on_playback(playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster(key, image) => self.posters.insert(key, *image),
-            Msg::Details(detail) => self.details.insert(*detail),
+            Msg::Details(detail) => self.details.insert(detail.key.clone(), *detail),
         }
         // Every message that can move the cursor lands here, so this is the one place
         // the selection's artwork and full description have to be kept in step with it.
@@ -611,12 +611,12 @@ impl App {
                     };
                     // Only a shelf the server says it has more of is worth opening.
                     let key = shelf.more.then_some(shelf.key).flatten();
-                    push_group(&mut rows, &shelf_title, key, shelf.items);
+                    rows.extend(group(&shelf_title, key, shelf.items));
                 }
 
                 let total = page.total();
                 let paged = page.items.len();
-                push_group(&mut rows, &format!("All {title}"), None, page.items);
+                rows.extend(group(&format!("All {title}"), None, page.items));
 
                 let mut screen = Screen::new(title, Source::Section(section), rows, total);
                 screen.paged = paged;
@@ -758,10 +758,6 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
     })
 }
 
-fn push_group(rows: &mut Vec<Row>, title: &str, key: Option<Listing>, items: Vec<Item>) {
-    rows.extend(group(title, key, items));
-}
-
 /// A heading plus its items, or nothing at all: an empty group must not leave a heading
 /// stranded on screen.
 fn group(title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
@@ -777,12 +773,16 @@ fn group(title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
 }
 
 fn search_rows(shelves: Vec<Shelf>) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for shelf in shelves {
-        let title = shelf.title.unwrap_or_else(|| "Results".into());
-        push_group(&mut rows, &title, None, shelf.items);
-    }
-    rows
+    shelves
+        .into_iter()
+        .flat_map(|shelf| {
+            group(
+                shelf.title.as_deref().unwrap_or("Results"),
+                None,
+                shelf.items,
+            )
+        })
+        .collect()
 }
 
 /// The message loop both front ends run: handle whatever arrives until the channel
@@ -843,17 +843,8 @@ async fn reach(
                 return Ok((server.into(), None));
             };
             let target = cast::plex::Target::new(id, &server.base);
-            match cast::plex::start(setup, target, http, tx).await {
-                Ok((cast, address)) => {
-                    tracing::info!("listening for cast commands on {address}");
-                    Ok((server.into(), Some(cast)))
-                }
-                // As at startup: a failure costs casting, never the switch.
-                Err(e) => {
-                    tracing::warn!("casting is unavailable: {e:#}");
-                    Ok((server.into(), None))
-                }
-            }
+            let cast = cast::plex::try_start(setup, target, http, tx).await;
+            Ok((server.into(), cast))
         }
         Backend::Jellyfin => {
             let known = (cfg.jellyfin.iter())

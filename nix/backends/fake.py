@@ -24,10 +24,12 @@ class Server(PlexCast):
     def config(self) -> dict[str, object]:
         return {
             "client_id": "11111111-2222-3333-4444-555555555555",
-            "token": "stub-token",
-            "server_id": "stub-server",
-            "server_uri": self.base,
-            "server_token": "stub-token",
+            "plex": {
+                "token": "stub-token",
+                "server_id": "stub-server",
+                "server_uri": self.base,
+                "server_token": "stub-token",
+            },
         }
 
     @override

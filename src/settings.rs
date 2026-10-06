@@ -230,6 +230,21 @@ pub struct Settings {
     pub log_file: String,
 }
 
+impl Settings {
+    /// How a playback is to behave, as these settings ask.
+    pub fn how(&self) -> crate::playback::How {
+        crate::playback::How {
+            mpv: self.mpv.clone(),
+            skip: crate::playback::Skip {
+                intro: self.skip_intro,
+                intro_always: self.skip_intro_always,
+                credits: self.skip_credits,
+            },
+            quality: self.quality,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Options::default().settle()

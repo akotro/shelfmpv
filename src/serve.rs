@@ -37,16 +37,8 @@ pub async fn run(
         _ => bail!("casting is turned off, so there is nothing for `serve` to do"),
     };
     let mut app = App::new(server, tx.clone());
+    app.how = settings.how();
     app.hidden_shelves = settings.hide_shelves;
-    app.how = crate::playback::How {
-        mpv: settings.mpv,
-        skip: crate::playback::Skip {
-            intro: settings.skip_intro,
-            intro_always: settings.skip_intro_always,
-            credits: settings.skip_credits,
-        },
-        quality: settings.quality,
-    };
 
     // Fatal, unlike in the TUI: casting is the whole of what this mode does, so a
     // player nobody can reach would just sit there looking like it was working.

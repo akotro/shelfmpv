@@ -73,7 +73,7 @@ pub struct Http {
 
 impl Http {
     pub fn new(client_id: &str) -> Result<Self> {
-        let device_name = gethostname::gethostname().to_string_lossy().into_owned();
+        let device_name = crate::cast::hostname();
 
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -900,17 +900,6 @@ impl Server {
         Ok(container.page())
     }
 
-    /// Everything added lately, across every section at once. Plex describes no such
-    /// call: per-section `/library/sections/{id}/all?sort=addedAt:desc` answers with one
-    /// kind at a time, counts the whole section rather than the recent part of it, and
-    /// names a show where this names the season that arrived.
-    pub async fn recently_added(&self, page: Page) -> Result<PageItems> {
-        Ok(self
-            .container("/library/recentlyAdded", Some(page))
-            .await?
-            .page())
-    }
-
     /// The shelves the server thinks belong on a home screen, in the order it wants them.
     ///
     /// Each shelf arrives with its first few items already inline, so this is one request
@@ -928,10 +917,7 @@ impl Server {
 
     /// What matched, a shelf per kind of thing that did.
     pub async fn search(&self, query: &str) -> Result<Vec<Shelf>> {
-        let path = format!(
-            "/hubs/search?query={}&limit=30",
-            url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
-        );
+        let path = format!("/hubs/search?query={}&limit=30", encode(query));
         Ok(self.container(&path, None).await?.shelves())
     }
 
@@ -940,7 +926,7 @@ impl Server {
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
         let path = format!(
             "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={}",
-            url::form_urlencoded::byte_serialize(art.as_str().as_bytes()).collect::<String>()
+            encode(art.as_str())
         );
         let bytes = self
             .get(&path)

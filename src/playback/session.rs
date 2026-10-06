@@ -232,7 +232,7 @@ async fn session(
 
     let (writes, writer) = spawn_writes(server.clone());
     let heartbeat = server.heartbeat();
-    let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms).every(heartbeat);
+    let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms, heartbeat);
     let mut skipper = Skipper::new(entry.segments.clone(), how.skip);
     let mut playlist = Playlist::new(entry, follow, how.quality);
     let _ = tx.send(Msg::Playback(playlist.started())).await;
@@ -339,7 +339,7 @@ async fn session(
             }
             playlist.find_markers(&server).await;
             let current = playlist.current();
-            reporter = Reporter::new(current.start_ms, current.duration_ms).every(heartbeat);
+            reporter = Reporter::new(current.start_ms, current.duration_ms, heartbeat);
             skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
             current.log_how();

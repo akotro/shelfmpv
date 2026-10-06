@@ -1026,12 +1026,13 @@ mod tests {
         specs(item, contents)
     }
 
-    fn held(key: &str, item: Item, contents: Vec<Item>) -> Detail {
-        Detail {
+    fn hold(details: &mut Details, key: &str, item: Item, contents: Vec<Item>) {
+        let detail = Detail {
             key: key.to_string(),
             item,
             contents,
-        }
+        };
+        details.insert(key.to_string(), detail);
     }
 
     /// A session is described by who is watching it and where they have got to, which is
@@ -1095,7 +1096,8 @@ mod tests {
             ..Item::default()
         };
         let mut details = Details::default();
-        details.insert(held(
+        hold(
+            &mut details,
             "9499",
             Item {
                 offset_ms: Some(0),
@@ -1103,7 +1105,7 @@ mod tests {
                 ..Item::default()
             },
             Vec::new(),
-        ));
+        );
 
         let (item, _) = described(&session, &details);
         assert_eq!(item.offset_ms, Some(179_434), "the session's own position");
@@ -1350,7 +1352,7 @@ mod tests {
             "the listing knows the label and nothing about the files"
         );
 
-        details.insert(held("229", listed.clone(), vec![track]));
+        hold(&mut details, "229", listed.clone(), vec![track]);
         assert_eq!(
             drawn(&listed, &details),
             ["flac 24-bit 96 kHz stereo", "Carpark Records"],
@@ -1461,7 +1463,7 @@ mod tests {
             "and it draws rather than waiting"
         );
 
-        details.insert(held("21192", whole, Vec::new()));
+        hold(&mut details, "21192", whole, Vec::new());
         assert!(
             drawn(&listed, &details).iter().any(|s| s == "DoVi/HDR10+"),
             "once the whole item is here it is what the panel describes"

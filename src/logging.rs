@@ -229,13 +229,13 @@ pub fn in_app(filter: &str, sink: Sink) -> Result<Records> {
         _ => Records::default(),
     };
     let file = match &sink {
-        Sink::File(path) => Some(
+        Sink::File(path) => writer(path, &records).map(|file| {
             tracing_subscriber::fmt::layer()
                 // A file is read later, by something that shows the escapes rather than
                 // acting on them.
                 .with_ansi(false)
-                .with_writer(Appending::to(path.clone(), records.clone())),
-        ),
+                .with_writer(file)
+        }),
         _ => None,
     };
     let stderr = matches!(sink, Sink::Stderr)
@@ -258,30 +258,17 @@ fn parse(filter: &str) -> Result<EnvFilter> {
         .with_context(|| format!("{filter:?} is not a usable log filter"))
 }
 
-/// The log file, opened when there is first something to put in it. A filter that lets
-/// nothing through therefore leaves no file behind, and a run that logs nothing does not
-/// touch the disk.
-#[derive(Clone)]
-struct Appending {
-    state: Arc<Mutex<Opening>>,
-    /// Where to complain if the file cannot be opened, since the terminal is not
-    /// available to complain on and the pane is exactly where someone would look.
-    records: Records,
-}
-
-enum Opening {
-    Waiting(PathBuf),
-    Open(std::fs::File),
-    /// Already complained about once. Trying again every line would fill the pane with
-    /// the same sentence.
-    Failed,
-}
-
-impl Appending {
-    fn to(path: PathBuf, records: Records) -> Self {
-        Self {
-            state: Arc::new(Mutex::new(Opening::Waiting(path))),
-            records,
+/// The log file, or a complaint in the pane where it cannot be opened, since the terminal
+/// is not available to complain on and the pane is exactly where someone would look.
+fn writer(path: &Path, records: &Records) -> Option<Mutex<std::fs::File>> {
+    match open(path) {
+        Ok(file) => Some(Mutex::new(file)),
+        Err(e) => {
+            records.note(format!(
+                "logs are not being written to {}: {e}",
+                path.display()
+            ));
+            None
         }
     }
 }
@@ -299,48 +286,6 @@ fn open(path: &Path) -> std::io::Result<std::fs::File> {
         .write(true)
         .truncate(outgrown)
         .open(path)
-}
-
-impl std::io::Write for Appending {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut state = self.state.lock().unwrap_or_else(|held| held.into_inner());
-
-        if let Opening::Waiting(path) = &*state {
-            *state = match open(path) {
-                Ok(file) => Opening::Open(file),
-                Err(e) => {
-                    self.records.note(format!(
-                        "logs are not being written to {}: {e}",
-                        path.display()
-                    ));
-                    Opening::Failed
-                }
-            };
-        }
-
-        if let Opening::Open(file) = &mut *state {
-            // A write that fails is not worth a second complaint per line, and there is
-            // nowhere to make it that would not be over the top of the screen.
-            let _ = file.write_all(buf);
-        }
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        let mut state = self.state.lock().unwrap_or_else(|held| held.into_inner());
-        if let Opening::Open(file) = &mut *state {
-            let _ = file.flush();
-        }
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Appending {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
 }
 
 #[cfg(test)]
@@ -426,25 +371,13 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_only_opened_once_there_is_something_to_put_in_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("logs").join("shelfmpv.log");
-        let mut writer = Appending::to(path.clone(), Records::default());
-
-        assert!(!path.exists(), "nothing logged, nothing written");
-
-        writer.write_all(b"warning\n").expect("write");
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "warning\n");
-    }
-
-    #[test]
     fn a_file_that_has_outgrown_its_room_is_started_again() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("shelfmpv.log");
         std::fs::write(&path, vec![b'x'; ROOM as usize + 1]).expect("an oversized log");
 
-        let mut writer = Appending::to(path.clone(), Records::default());
-        writer.write_all(b"fresh\n").expect("write");
+        let mut file = open(&path).expect("open");
+        file.write_all(b"fresh\n").expect("write");
 
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "fresh\n");
     }
@@ -458,12 +391,10 @@ mod tests {
         std::fs::write(&blocked, "not a directory").expect("write");
 
         let records = Records::default();
-        let mut writer = Appending::to(blocked.join("shelfmpv.log"), records.clone());
-        writer.write_all(b"warning\n").expect("write");
-        writer.write_all(b"another\n").expect("write");
+        assert!(writer(&blocked.join("shelfmpv.log"), &records).is_none());
 
         let lines = recorded(&records);
-        assert_eq!(lines.len(), 1, "complained about once, not per line");
+        assert_eq!(lines.len(), 1);
         assert!(
             lines[0].contains("logs are not being written to"),
             "{lines:?}"

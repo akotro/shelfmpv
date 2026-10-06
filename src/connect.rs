@@ -21,15 +21,6 @@ pub enum Reached {
     Given(Server),
 }
 
-impl Reached {
-    pub fn into_server(self) -> Server {
-        match self {
-            Reached::Cache(server) | Reached::Given(server) => server,
-            Reached::Discovery { server, .. } => server,
-        }
-    }
-}
-
 pub async fn reach(http: &Http, cfg: &Config) -> Result<Reached> {
     // Nothing chosen is a Plex account not yet signed in to, or signed in with no server
     // picked; either way the Plex path is what says which command fixes it.

@@ -1,14 +1,14 @@
 //! Artwork for the detail pane, drawn with whatever graphics protocol the terminal
 //! admits to supporting.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-
 use image::DynamicImage;
 use ratatui::layout::{Rect, Size};
 use ratatui::Frame;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
+
+use crate::details::Bounded;
 
 /// Pixels asked of the server. Generous enough to stay sharp when the terminal scales it
 /// onto a high-DPI cell grid, small enough to stay one quick request.
@@ -21,12 +21,7 @@ const CAPACITY: usize = 48;
 
 pub struct Posters {
     picker: Option<Picker>,
-    ready: HashMap<String, StatefulProtocol>,
-    /// Insertion order, for evicting the oldest once `CAPACITY` is passed.
-    order: VecDeque<String>,
-    /// Every key requested so far, whether or not it produced a picture, so an item
-    /// without artwork is asked about once rather than on every redraw.
-    asked: HashSet<String>,
+    ready: Bounded<StatefulProtocol, CAPACITY>,
 }
 
 impl Posters {
@@ -57,9 +52,7 @@ impl Posters {
     pub fn disabled() -> Self {
         Self {
             picker: None,
-            ready: HashMap::new(),
-            order: VecDeque::new(),
-            asked: HashSet::new(),
+            ready: Bounded::default(),
         }
     }
 
@@ -67,8 +60,6 @@ impl Posters {
     /// when the server changes or the wrong artwork is served under the right key.
     pub fn clear(&mut self) {
         self.ready.clear();
-        self.order.clear();
-        self.asked.clear();
     }
 
     pub fn enabled(&self) -> bool {
@@ -78,22 +69,13 @@ impl Posters {
     /// Whether this key is worth a fetch. Marks it as asked, so a caller that checks on
     /// every redraw still only fires one request.
     pub fn claim(&mut self, key: &str) -> bool {
-        self.picker.is_some() && self.asked.insert(key.to_string())
+        self.picker.is_some() && self.ready.claim(key)
     }
 
     pub fn insert(&mut self, key: String, image: DynamicImage) {
         let Some(picker) = &self.picker else { return };
 
-        self.ready
-            .insert(key.clone(), picker.new_resize_protocol(image));
-        self.order.push_back(key);
-
-        while self.order.len() > CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.ready.remove(&old);
-                self.asked.remove(&old);
-            }
-        }
+        self.ready.insert(key, picker.new_resize_protocol(image));
     }
 
     /// Paints the poster centred in `area`, or nothing if it has not arrived.

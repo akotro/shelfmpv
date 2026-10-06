@@ -114,6 +114,7 @@
           packages = [
             pkgs.just
             pkgs.nix-fast-build
+            pkgs.nix-output-monitor
 
             (toolchainOf pkgs)
             pkgs.cargo-nextest

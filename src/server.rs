@@ -24,6 +24,16 @@ use crate::media::{
 };
 use crate::plex;
 
+/// The same expression against whichever backend this is, for the verbs both answer alike.
+macro_rules! each {
+    ($server:expr, $backend:ident => $call:expr) => {
+        match $server {
+            Server::Plex($backend) => $call,
+            Server::Jellyfin($backend) => $call,
+        }
+    };
+}
+
 /// A reachable server, bound to whatever it takes to be let in.
 #[derive(Debug, Clone)]
 pub enum Server {
@@ -46,72 +56,45 @@ impl From<plex::Server> for Server {
 impl Server {
     /// Where the server lives, for the log and for anyone asking which one this is.
     pub fn base(&self) -> &str {
-        match self {
-            Self::Plex(plex) => &plex.base,
-            Self::Jellyfin(jellyfin) => &jellyfin.base,
-        }
+        each!(self, server => &server.base)
     }
 
     /// What the server is called, as whoever runs it named it.
     pub async fn name(&self) -> Result<Option<String>> {
-        match self {
-            Self::Plex(plex) => plex.name().await,
-            Self::Jellyfin(jellyfin) => jellyfin.name().await,
-        }
+        each!(self, server => server.name().await)
     }
 
     // Browsing.
 
     pub async fn sections(&self) -> Result<Vec<Section>> {
-        match self {
-            Self::Plex(plex) => plex.sections().await,
-            Self::Jellyfin(jellyfin) => jellyfin.sections().await,
-        }
+        each!(self, server => server.sections().await)
     }
 
     pub async fn section_items(&self, section: &str, page: Page) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.section_items(section, page).await,
-            Self::Jellyfin(jellyfin) => jellyfin.section_items(section, page).await,
-        }
+        each!(self, server => server.section_items(section, page).await)
     }
 
     /// The shelves at the top of a library.
     pub async fn section_hubs(&self, section: &str) -> Result<Vec<Shelf>> {
-        match self {
-            Self::Plex(plex) => plex.section_hubs(section).await,
-            Self::Jellyfin(jellyfin) => jellyfin.section_hubs(section).await,
-        }
+        each!(self, server => server.section_hubs(section).await)
     }
 
     /// Open a list this server named earlier, handed back exactly as it was given.
     pub async fn listing(&self, listing: &Listing, page: Option<Page>) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.listing(listing, page).await,
-            Self::Jellyfin(jellyfin) => jellyfin.listing(listing, page).await,
-        }
+        each!(self, server => server.listing(listing, page).await)
     }
 
     pub fn playlists_listing(&self) -> Listing {
-        match self {
-            Self::Plex(plex) => plex.playlists_listing(),
-            Self::Jellyfin(jellyfin) => jellyfin.playlists_listing(),
-        }
+        each!(self, server => server.playlists_listing())
     }
 
     pub fn sessions_listing(&self) -> Listing {
-        match self {
-            Self::Plex(plex) => plex.sessions_listing(),
-            Self::Jellyfin(jellyfin) => jellyfin.sessions_listing(),
-        }
+        each!(self, server => server.sessions_listing())
     }
 
     /// Whatever sits at an address this server handed out.
     pub async fn at(&self, path: &str) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.at(path).await,
-            Self::Jellyfin(jellyfin) => jellyfin.at(path).await,
-        }
+        each!(self, server => server.at(path).await)
     }
 
     /// Something a controller asked to have played, as it named it: a key on Plex, an id
@@ -125,83 +108,46 @@ impl Server {
     }
 
     pub async fn metadata(&self, id: &str) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.metadata(id).await,
-            Self::Jellyfin(jellyfin) => jellyfin.metadata(id).await,
-        }
+        each!(self, server => server.metadata(id).await)
     }
 
     pub async fn metadata_many(&self, ids: &[&str]) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.metadata_many(ids).await,
-            Self::Jellyfin(jellyfin) => jellyfin.metadata_many(ids).await,
-        }
+        each!(self, server => server.metadata_many(ids).await)
     }
 
     pub async fn children(&self, id: &str) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.children(id).await,
-            Self::Jellyfin(jellyfin) => jellyfin.children(id).await,
-        }
+        each!(self, server => server.children(id).await)
     }
 
     /// The same, with enough about each child to describe it.
     pub async fn children_described(&self, id: &str) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.children_described(id).await,
-            Self::Jellyfin(jellyfin) => jellyfin.children_described(id).await,
-        }
+        each!(self, server => server.children_described(id).await)
     }
 
     pub async fn playlist(&self, id: &str, page: Option<Page>) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.playlist(id, page).await,
-            Self::Jellyfin(jellyfin) => jellyfin.playlist(id, page).await,
-        }
+        each!(self, server => server.playlist(id, page).await)
     }
 
     pub async fn sessions(&self) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.sessions().await,
-            Self::Jellyfin(jellyfin) => jellyfin.sessions().await,
-        }
+        each!(self, server => server.sessions().await)
     }
 
     pub async fn continue_watching(&self) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.continue_watching().await,
-            Self::Jellyfin(jellyfin) => jellyfin.continue_watching().await,
-        }
-    }
-
-    pub async fn recently_added(&self, page: Page) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.recently_added(page).await,
-            Self::Jellyfin(jellyfin) => jellyfin.recently_added(page).await,
-        }
+        each!(self, server => server.continue_watching().await)
     }
 
     /// Home's shelves, in the order the server wants them.
     pub async fn promoted(&self, count: i64) -> Result<Vec<Shelf>> {
-        match self {
-            Self::Plex(plex) => plex.promoted(count).await,
-            Self::Jellyfin(jellyfin) => jellyfin.promoted(count).await,
-        }
+        each!(self, server => server.promoted(count).await)
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Shelf>> {
-        match self {
-            Self::Plex(plex) => plex.search(query).await,
-            Self::Jellyfin(jellyfin) => jellyfin.search(query).await,
-        }
+        each!(self, server => server.search(query).await)
     }
 
     /// Whatever the server answers at `path`, as JSON, for looking at by hand.
     pub async fn raw(&self, path: &str) -> Result<serde_json::Value> {
-        match self {
-            Self::Plex(plex) => plex.raw(path).await,
-            Self::Jellyfin(jellyfin) => jellyfin.raw(path).await,
-        }
+        each!(self, server => server.raw(path).await)
     }
 
     /// A url mpv can open for a file this server named - a subtitle sidecar, chiefly.
@@ -213,80 +159,50 @@ impl Server {
     }
 
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
-        match self {
-            Self::Plex(plex) => plex.photo(art, width, height).await,
-            Self::Jellyfin(jellyfin) => jellyfin.photo(art, width, height).await,
-        }
+        each!(self, server => server.photo(art, width, height).await)
     }
 
     // The menus over a library.
 
     pub async fn sorts(&self, section: &str) -> Result<Vec<Sort>> {
-        match self {
-            Self::Plex(plex) => plex.sorts(section).await,
-            Self::Jellyfin(jellyfin) => jellyfin.sorts(section).await,
-        }
+        each!(self, server => server.sorts(section).await)
     }
 
     pub async fn filters(&self, section: &str) -> Result<Vec<Facet>> {
-        match self {
-            Self::Plex(plex) => plex.filters(section).await,
-            Self::Jellyfin(jellyfin) => jellyfin.filters(section).await,
-        }
+        each!(self, server => server.filters(section).await)
     }
 
     pub async fn letters(&self, section: &str) -> Result<Vec<Letter>> {
-        match self {
-            Self::Plex(plex) => plex.letters(section).await,
-            Self::Jellyfin(jellyfin) => jellyfin.letters(section).await,
-        }
+        each!(self, server => server.letters(section).await)
     }
 
     pub async fn values(&self, values: &Listing) -> Result<Vec<Choice>> {
-        match self {
-            Self::Plex(plex) => plex.values(values).await,
-            Self::Jellyfin(jellyfin) => jellyfin.values(values).await,
-        }
+        each!(self, server => server.values(values).await)
     }
 
     pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<PageItems> {
-        match self {
-            Self::Plex(plex) => plex.refined(refine, page).await,
-            Self::Jellyfin(jellyfin) => jellyfin.refined(refine, page).await,
-        }
+        each!(self, server => server.refined(refine, page).await)
     }
 
     // Playing.
 
     /// What to play after the chosen item, the item itself among it and in place.
     pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
-        match self {
-            Self::Plex(plex) => plex.queue(follow, id).await,
-            Self::Jellyfin(jellyfin) => jellyfin.queue(follow, id).await,
-        }
+        each!(self, server => server.queue(follow, id).await)
     }
 
     /// Ask to play something, and be told how - or be refused.
     pub async fn resolve(&self, wanted: &Wanted<'_>) -> Result<Playable> {
-        match self {
-            Self::Plex(plex) => plex.resolve(wanted).await,
-            Self::Jellyfin(jellyfin) => jellyfin.resolve(wanted).await,
-        }
+        each!(self, server => server.resolve(wanted).await)
     }
 
     /// How to play something queued behind what was chosen, without asking.
     pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
-        match self {
-            Self::Plex(plex) => plex.follower(wanted).await,
-            Self::Jellyfin(jellyfin) => jellyfin.follower(wanted).await,
-        }
+        each!(self, server => server.follower(wanted).await)
     }
 
     pub async fn stop(&self, session: &Session) -> Result<()> {
-        match self {
-            Self::Plex(plex) => plex.stop(session).await,
-            Self::Jellyfin(jellyfin) => jellyfin.stop(session).await,
-        }
+        each!(self, server => server.stop(session).await)
     }
 
     /// End a conversion that playback has moved off while it goes on - the one a change of
@@ -348,10 +264,7 @@ impl Server {
     // Progress.
 
     pub async fn report(&self, item: &Playing, report: Report) -> Result<()> {
-        match self {
-            Self::Plex(plex) => plex.report(item, report).await,
-            Self::Jellyfin(jellyfin) => jellyfin.report(item, report).await,
-        }
+        each!(self, server => server.report(item, report).await)
     }
 
     /// An item played to its end, told to a server that would not otherwise count it
@@ -367,9 +280,6 @@ impl Server {
     }
 
     pub async fn mark(&self, id: &str, watched: bool) -> Result<()> {
-        match self {
-            Self::Plex(plex) => plex.mark(id, watched).await,
-            Self::Jellyfin(jellyfin) => jellyfin.mark(id, watched).await,
-        }
+        each!(self, server => server.mark(id, watched).await)
     }
 }

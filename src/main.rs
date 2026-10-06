@@ -101,11 +101,7 @@ impl From<SettingsArgs> for settings::Options {
             mpv: args.mpv,
             // An empty list is nobody asking, not somebody asking for no arguments.
             mpv_args: (!args.mpv_args.is_empty()).then_some(args.mpv_args),
-            posters: match (args.posters, args.no_posters) {
-                (true, false) => Some(true),
-                (false, true) => Some(false),
-                _ => None,
-            },
+            posters: either(args.posters, args.no_posters),
             skip_intro: either(args.skip_intro, args.no_skip_intro),
             skip_intro_always: either(args.skip_intro_always, args.no_skip_intro_always),
             skip_credits: either(args.skip_credits, args.no_skip_credits),
@@ -218,11 +214,6 @@ enum Command {
     Children { rating_key: String },
     /// Continue Watching hub.
     Continue,
-    /// Recently added.
-    Recent {
-        #[arg(long, default_value_t = 25)]
-        size: i64,
-    },
     /// Search the library.
     Search { query: String },
     /// GET an arbitrary server path and pretty-print the JSON.
@@ -333,12 +324,6 @@ async fn main() -> Result<()> {
         Some(Command::Continue) => {
             let server = connect().await?;
             print_items(&server.continue_watching().await?);
-            Ok(())
-        }
-        Some(Command::Recent { size }) => {
-            let server = connect().await?;
-            let page = Page { start: 0, size };
-            print_items(&server.recently_added(page).await?);
             Ok(())
         }
         Some(Command::Search { query }) => {
@@ -714,26 +699,22 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
         ("command line", cast_asked.into()),
     ];
 
-    let merge = |layers: &[(&str, settings::Options)]| {
-        layers
-            .iter()
-            .fold(settings::Options::default(), |below, (_, layer)| {
-                below.overridden_by(layer.clone())
-            })
-    };
-    let merge_cast = |layers: &[(&str, cast::Options)]| {
-        layers
-            .iter()
-            .fold(cast::Options::default(), |below, (_, layer)| {
-                below.overridden_by(layer.clone())
-            })
-    };
+    let merged = general
+        .iter()
+        .fold(settings::Options::default(), |below, (_, layer)| {
+            below.overridden_by(layer.clone())
+        });
+    let merged_cast = casting
+        .iter()
+        .fold(cast::Options::default(), |below, (_, layer)| {
+            below.overridden_by(layer.clone())
+        });
 
-    let mut rows = settings::effective(&general, &merge(&general));
+    let mut rows = settings::effective(&general, &merged);
     // Prefixed because `name` and `port` mean nothing on their own, and because that is
     // how they are nested in the config file.
     rows.extend(
-        settings::effective(&casting, &merge_cast(&casting))
+        settings::effective(&casting, &merged_cast)
             .into_iter()
             .map(|setting| settings::Setting {
                 name: format!("cast.{}", setting.name),

@@ -333,8 +333,7 @@ fn signed_in_config(dir: &std::path::Path) -> std::path::PathBuf {
         &path,
         serde_json::to_vec_pretty(&serde_json::json!({
             "client_id": "e2e-client",
-            "token": "ACCOUNT_TOKEN",
-            "server_id": "SERVER-1"
+            "plex": { "token": "ACCOUNT_TOKEN", "server_id": "SERVER-1" }
         }))
         .expect("serialise config"),
     )
@@ -586,11 +585,7 @@ async fn a_signed_out_config_says_how_to_sign_in() {
     let stub = MockServer::start().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.json");
-    std::fs::write(
-        &path,
-        br#"{"client_id":"e2e-client","token":null,"server_id":null}"#,
-    )
-    .expect("write config");
+    std::fs::write(&path, br#"{"client_id":"e2e-client"}"#).expect("write config");
 
     let mut session = Session::start(&path, &stub.uri());
     assert_ne!(session.wait_for_exit(), 0);

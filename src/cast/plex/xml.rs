@@ -176,14 +176,14 @@ pub fn resources(player: &Player) -> String {
             Element::new("Player")
                 .attr("title", &player.name)
                 .attr("machineIdentifier", &player.id)
-                .attr("product", player.product())
+                .attr("product", Player::PRODUCT)
                 .attr("platform", "Linux")
-                .attr("platformVersion", player.version())
+                .attr("platformVersion", Player::VERSION)
                 .attr("protocol", "plex")
                 .attr("protocolVersion", 1)
-                .attr("protocolCapabilities", player.capabilities())
+                .attr("protocolCapabilities", Player::CAPABILITIES)
                 .attr("deviceClass", "pc")
-                .attr("version", player.version()),
+                .attr("version", Player::VERSION),
         )
         .document()
 }
