@@ -57,6 +57,13 @@
             preCheck = "export HOME=$TMPDIR";
             useNextest = true;
 
+            # mpv comes along so `nix run` plays without anything installed, but last on
+            # the path: an mpv the user already has is still the one found first.
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            postInstall = ''
+              wrapProgram $out/bin/shelfmpv --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.mpv ]}
+            '';
+
             meta = {
               description = "A TUI for browsing Plex/Jellyfin and playing in mpv";
               mainProgram = "shelfmpv";

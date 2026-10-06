@@ -20,7 +20,8 @@ A terminal UI for browsing Plex or Jellyfin and playing it in mpv.
 
 ## Requirements
 
-`mpv` on `PATH`. Not bundled, so your mpv configuration is preserved.
+None to try it: the Nix package brings its own mpv, used only when there is no `mpv` on
+`PATH` and no `--mpv` given. Either way mpv reads your own `mpv.conf`.
 
 To be cast to from Plex, shelfmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
 needs no ports: its controllers reach shelfmpv through the server, over the connection
