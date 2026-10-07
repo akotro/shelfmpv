@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context as Layers, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer};
+use tracing_subscriber::Layer;
 
 /// How far the pane can look back. Enough for a session's worth of warnings without the
 /// buffer being something anyone has to think about.
@@ -250,11 +251,9 @@ pub fn in_app(filter: &str, sink: Sink) -> Result<Records> {
     Ok(records)
 }
 
-fn parse(filter: &str) -> Result<EnvFilter> {
-    // Parsed strictly: the lossy parse drops what it cannot read, which would mean a
-    // typo in the filter quietly producing no logs at all.
-    EnvFilter::builder()
-        .parse(filter)
+fn parse(filter: &str) -> Result<Targets> {
+    filter
+        .parse()
         .with_context(|| format!("{filter:?} is not a usable log filter"))
 }
 

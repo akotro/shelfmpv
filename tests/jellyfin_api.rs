@@ -1,5 +1,6 @@
 //! Integration tests for the Jellyfin HTTP layer, against a stub server.
 
+use serde_json::json;
 use shelfmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use shelfmpv::connect::{reach, Reached};
 use shelfmpv::event::{Narrowing, Refine};
@@ -9,7 +10,6 @@ use shelfmpv::media::{
     Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Pick, Queue, Wanted,
 };
 use shelfmpv::quality::Quality;
-use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 

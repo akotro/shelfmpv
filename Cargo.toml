@@ -16,8 +16,6 @@ ratatui-image = { version = "11", default-features = false, features = ["crosste
 reqwest = { version = "0.12", default-features = false, features = [
   "json",
   "rustls-tls-native-roots",
-  "charset",
-  "http2",
 ] }
 serde = { version = "1", features = ["derive"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
@@ -32,7 +30,7 @@ tokio = { version = "1", features = [
   "io-util",
 ] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = "0.3"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
@@ -43,3 +41,8 @@ portable-pty = "0.9.0"
 tempfile = "3.27.0"
 vt100 = "0.16.2"
 wiremock = "0.6.5"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
