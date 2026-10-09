@@ -5,7 +5,7 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use reqwest::{Method as Verb, RequestBuilder, StatusCode};
 use serde::Deserialize;
 
-use super::wire::{Container, Envelope};
+use super::wire::{Container, Envelope, Hub};
 use crate::event::Refine;
 use crate::media::{
     Art, Built, Change, Choice, Facet, Follow, Letter, Listing, Method, PageItems, Playable, Queue,
@@ -908,11 +908,19 @@ impl Server {
     ///
     /// Continue Watching is the exception: it is named here but arrives empty, with no
     /// items and nothing behind its key, so its contents come from `continue_watching`.
+    ///
+    /// The per-library shelves come in an order of the server's own - Movies, Music, Shows -
+    /// where the web client asks library by library in sidebar order. So they are put in
+    /// library-list order, the order home's Libraries rows already follow. Without the
+    /// list, the server's order stands.
     pub async fn promoted(&self, count: i64) -> Result<Vec<Shelf>> {
-        Ok(self
-            .container(&format!("/hubs/promoted?count={count}"), None)
-            .await?
-            .shelves())
+        let path = format!("/hubs/promoted?count={count}");
+        let (container, sections) = tokio::join!(self.container(&path, None), self.sections());
+        let mut container = container?;
+        if let Ok(sections) = sections {
+            in_library_order(&mut container.hubs, &sections);
+        }
+        Ok(container.shelves())
     }
 
     /// What matched, a shelf per kind of thing that did.
@@ -1009,6 +1017,27 @@ fn refined_path(refine: &Refine) -> String {
         }
     }
     path
+}
+
+/// Reorder the per-library hubs among the places they already hold, leaving Continue
+/// Watching, On Deck and the rest where the server put them. A per-library hub's
+/// identifier ends in its library's id: `music.recent.added.3`.
+fn in_library_order(hubs: &mut [Hub], sections: &[Section]) {
+    let rank = |hub: &Hub| {
+        let id = hub.hub_identifier.as_deref()?.rsplit_once('.')?.1;
+        sections.iter().position(|section| section.id == id)
+    };
+    let slots: Vec<usize> = (0..hubs.len())
+        .filter(|&i| rank(&hubs[i]).is_some())
+        .collect();
+    let mut library: Vec<Hub> = slots
+        .iter()
+        .map(|&i| std::mem::take(&mut hubs[i]))
+        .collect();
+    library.sort_by_key(rank);
+    for (i, hub) in slots.into_iter().zip(library) {
+        hubs[i] = hub;
+    }
 }
 
 #[cfg(test)]
@@ -1767,6 +1796,46 @@ mod tests {
             .resolve(&asking("video", "901", 0, 0, Quality::Original))
             .await
             .expect("a server that cannot answer must not block playback");
+    }
+
+    /// The server's own order, as a real one sends it: Music ahead of Shows.
+    #[test]
+    fn library_shelves_follow_the_library_list_and_the_rest_stay_put() {
+        let mut hubs = Container::parse(
+            r#"{"MediaContainer":{"Hub":[
+                {"hubIdentifier":"home.continue"},
+                {"hubIdentifier":"movie.recentlyadded.1"},
+                {"hubIdentifier":"music.recent.added.3"},
+                {"hubIdentifier":"tv.recentlyadded.2"},
+                {"hubIdentifier":"home.playlists"}
+            ]}}"#,
+        )
+        .unwrap()
+        .hubs;
+        let sections = super::super::sections(
+            r#"{"MediaContainer":{"Directory":[
+                {"key":"1","title":"Movies"},{"key":"2","title":"TV Shows"},
+                {"key":"3","title":"Music"}
+            ]}}"#,
+        )
+        .unwrap();
+
+        in_library_order(&mut hubs, &sections);
+
+        let order: Vec<_> = hubs
+            .iter()
+            .map(|hub| hub.hub_identifier.as_deref())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                Some("home.continue"),
+                Some("movie.recentlyadded.1"),
+                Some("tv.recentlyadded.2"),
+                Some("music.recent.added.3"),
+                Some("home.playlists"),
+            ]
+        );
     }
 
     /// Which shelves home has is the server's to say. How much of each one to put on
