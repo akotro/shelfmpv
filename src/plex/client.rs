@@ -4,6 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use reqwest::{Method as Verb, RequestBuilder, StatusCode};
 use serde::Deserialize;
+use tracing::Instrument;
 
 use super::wire::{Container, Envelope, Hub};
 use crate::event::Refine;
@@ -132,6 +133,7 @@ impl Http {
     }
 
     /// Every server this account can reach, as reported by plex.tv.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn resources(&self, token: &str) -> Result<Vec<Resource>> {
         let resources: Vec<Resource> = self
             .get(&format!("{}/api/v2/resources", self.plex_tv))
@@ -157,6 +159,7 @@ impl Http {
     /// reachability check because `/identity` is the cheapest thing a server will answer,
     /// and reading the body rather than discarding it is what tells us the machine
     /// identifier a play queue has to be addressed to.
+    #[tracing::instrument(level = "debug", skip_all, fields(%base))]
     pub async fn identify(&self, base: &str, token: &str) -> Option<Container> {
         let response = self
             .get(&format!("{base}/identity"))
@@ -172,6 +175,7 @@ impl Http {
         identity(&response.text().await.ok()?)
     }
 
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn connect(&self, resource: &Resource) -> Result<Server> {
         let token = resource
             .access_token
@@ -202,26 +206,29 @@ impl Http {
             let http = self.clone();
             let token = token.clone();
 
-            probes.push(tokio::spawn(async move {
-                tracing::debug!(uri = %base, "probing connection");
-                let probe = http
-                    .get(&format!("{base}/identity"))
-                    .header("X-Plex-Token", &token)
-                    .timeout(patience)
-                    .send()
-                    .await;
+            let span = tracing::debug_span!("probe", uri = %base);
+            probes.push(tokio::spawn(
+                async move {
+                    let probe = http
+                        .get(&format!("{base}/identity"))
+                        .header("X-Plex-Token", &token)
+                        .timeout(patience)
+                        .send()
+                        .await;
 
-                match probe {
-                    Ok(response) if response.status().is_success() => {
-                        let machine = response.text().await.ok().and_then(|body| {
-                            identity(&body).and_then(|container| container.machine_identifier)
-                        });
-                        Ok((base, machine))
+                    match probe {
+                        Ok(response) if response.status().is_success() => {
+                            let machine = response.text().await.ok().and_then(|body| {
+                                identity(&body).and_then(|container| container.machine_identifier)
+                            });
+                            Ok((base, machine))
+                        }
+                        Ok(response) => Err(anyhow!("{base} returned HTTP {}", response.status())),
+                        Err(e) => Err(anyhow!("{base}: {e}")),
                     }
-                    Ok(response) => Err(anyhow!("{base} returned HTTP {}", response.status())),
-                    Err(e) => Err(anyhow!("{base}: {e}")),
                 }
-            }));
+                .instrument(span),
+            ));
         }
 
         let mut last_error = None;
@@ -288,6 +295,7 @@ impl Connection {
 }
 
 /// Read a `Container` out of whatever the request answers with.
+#[tracing::instrument(level = "debug", skip_all, fields(%verb, %path))]
 async fn read(request: RequestBuilder, verb: &str, path: &str) -> Result<Container> {
     let body = request
         .send()
@@ -931,6 +939,7 @@ impl Server {
 
     /// Artwork, scaled by the server so we transfer a poster rather than a still frame.
     /// The handle came from this server's own parser, so what is inside it is a path.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
         let path = format!(
             "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={}",

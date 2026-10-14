@@ -44,6 +44,7 @@ pub async fn reach(http: &Http, cfg: &Config) -> Result<Reached> {
 /// A Jellyfin server at the address it was signed in to, once it has said it is still the
 /// same server. A different one at that address would not know the token, and would say
 /// so far less helpfully than this does.
+#[tracing::instrument(level = "debug", skip_all)]
 pub async fn jellyfin(cfg: &Config, known: &JellyfinServer) -> Result<jellyfin::Server> {
     let http = jellyfin::Http::new(&cfg.client_id)?;
     let info = http.info(&known.base).await?;

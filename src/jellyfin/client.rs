@@ -127,6 +127,7 @@ impl Http {
     ///
     /// The address it reports for itself is not read: behind a proxy it is loopback, and
     /// the only address known to work is the one that was just used.
+    #[tracing::instrument(level = "debug", skip_all, fields(%base))]
     pub async fn info(&self, base: &str) -> Result<PublicInfo> {
         let url = format!("{base}/System/Info/Public");
         self.request(Verb::GET, &url, None)
@@ -311,6 +312,7 @@ impl Server {
         request
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(%path))]
     pub(super) async fn read<T: DeserializeOwned>(
         request: RequestBuilder,
         path: &str,
@@ -678,6 +680,7 @@ impl Server {
     /// Artwork at a width the server has probably made before. Only a width: fitting the
     /// frame by filling it forces a re-encode of the whole image, and cropping is done here
     /// anyway. The larger side is what is asked for, so a tall frame is never short.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
         let path = art.as_str();
         let bytes = self

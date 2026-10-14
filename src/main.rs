@@ -267,6 +267,8 @@ async fn main() -> Result<()> {
             None
         }
     };
+    // The mark everything later in the log is timed against.
+    tracing::debug!("started");
 
     match cli.command {
         Some(Command::Login { to: None }) => login_again().await,
@@ -802,6 +804,7 @@ fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast
     Ok((server, Some(cast::plex::Launch { setup, target })))
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn connect() -> Result<Server> {
     let mut cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;

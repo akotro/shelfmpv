@@ -67,8 +67,13 @@ pub async fn run(
     // people copy a title out of a list.
     let mouse = settings.mouse.then(Grabbed::new).transpose()?;
 
+    let mut drawn = false;
     let result = app::pump(&mut app, &mut rx, &mut terminate, |app| {
         terminal.draw(|frame| draw::draw(frame, app))?;
+        // How long the screen stayed blank, read against `started`.
+        if !std::mem::replace(&mut drawn, true) {
+            tracing::debug!("first frame");
+        }
         Ok(())
     })
     .await;

@@ -427,6 +427,7 @@ pub async fn start(
 }
 
 /// `start` for where a failure costs only casting, never what was being started.
+#[tracing::instrument(level = "debug", skip_all)]
 pub async fn try_start(
     setup: Setup,
     target: Target,

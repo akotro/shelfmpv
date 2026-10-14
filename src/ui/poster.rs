@@ -27,6 +27,7 @@ pub struct Posters {
 impl Posters {
     /// Asks the terminal what it can draw. Must run before the alternate screen is
     /// entered: the query writes an escape sequence to stdout and reads the reply back.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub fn detect(wanted: bool) -> Self {
         let picker = wanted.then(Picker::from_query_stdio).and_then(Result::ok);
         if let Some(picker) = &picker {

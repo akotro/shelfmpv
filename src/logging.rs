@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::{Context as Layers, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
@@ -213,7 +214,11 @@ impl Visit for Said {
 pub fn to_stderr(filter: &str) -> Result<()> {
     tracing_subscriber::registry()
         .with(parse(filter)?)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_span_events(FmtSpan::CLOSE)
+                .with_writer(std::io::stderr),
+        )
         .init();
     Ok(())
 }
@@ -235,12 +240,18 @@ pub fn in_app(filter: &str, sink: Sink) -> Result<Records> {
                 // A file is read later, by something that shows the escapes rather than
                 // acting on them.
                 .with_ansi(false)
+                // A span says how long it took as it closes, which is what times
+                // startup and every request on a debug filter.
+                .with_span_events(FmtSpan::CLOSE)
                 .with_writer(file)
         }),
         _ => None,
     };
-    let stderr = matches!(sink, Sink::Stderr)
-        .then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr));
+    let stderr = matches!(sink, Sink::Stderr).then(|| {
+        tracing_subscriber::fmt::layer()
+            .with_span_events(FmtSpan::CLOSE)
+            .with_writer(std::io::stderr)
+    });
 
     tracing_subscriber::registry()
         .with(filter)
