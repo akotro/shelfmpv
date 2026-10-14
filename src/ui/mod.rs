@@ -2,19 +2,21 @@ pub mod draw;
 pub mod poster;
 pub mod theme;
 
+use std::future::Future;
+
 use anyhow::{Context, Result};
-use tokio::signal::unix::{signal, SignalKind};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 use tokio::sync::mpsc;
 
 use crate::app::{self, App};
 use crate::cast;
-use crate::event::{spawn_input, spawn_ticks};
+use crate::event::{spawn_input, spawn_ticks, Msg};
 use crate::server::Server;
 use poster::Posters;
 
 pub async fn run(
-    server: Server,
-    castable: Option<cast::plex::Launch>,
+    connecting: impl Future<Output = Result<(Server, Option<cast::plex::Launch>)>>,
     settings: crate::settings::Settings,
     records: crate::logging::Records,
 ) -> Result<()> {
@@ -29,6 +31,18 @@ pub async fn run(
     let (tx, mut rx) = mpsc::channel(64);
     spawn_input(tx.clone());
     spawn_ticks(tx.clone());
+
+    // Drawn before the server is reached, so a slow answer is something to look at
+    // rather than a blank terminal. A failure leaves the screen before it is reported.
+    let mut terminal = ratatui::init();
+    let (server, castable) =
+        match behind_splash(&mut terminal, connecting, &mut rx, &mut terminate).await {
+            Ok(Some(connected)) => connected,
+            gave_up => {
+                ratatui::restore();
+                return gave_up.map(|_| ());
+            }
+        };
 
     // Plex's companion protocol is spoken with Plex's own client headers. A Jellyfin
     // controller's commands come over the event socket the app opens below, so there is
@@ -50,7 +64,7 @@ pub async fn run(
     app.logs = records;
     app.casting = castable.map(|launch| launch.setup);
 
-    // Started before the first draw so a controller that is already looking for us
+    // Started before home is drawn so a controller that is already looking for us
     // finds us, but a failure here only costs casting, never the UI.
     if let Some((setup, target, http)) = plex {
         if let Some(cast) = cast::plex::try_start(setup, target, http, tx).await {
@@ -61,7 +75,6 @@ pub async fn run(
     app.watch_server();
     app.name_server();
     app.load_home();
-    let mut terminal = ratatui::init();
     // Reported only if asked for, because taking the mouse takes it away from the
     // terminal: dragging over the screen no longer selects text, which is how most
     // people copy a title out of a list.
@@ -83,6 +96,40 @@ pub async fn run(
     drop(mouse);
     ratatui::restore();
     result
+}
+
+/// Wait for the server with the splash up. Quitting is still allowed, since finding a
+/// server afresh can take a while; everything else pressed meanwhile is dropped, being
+/// meant for a screen that is not there yet. `None` is leaving before it answered.
+async fn behind_splash<T>(
+    terminal: &mut ratatui::DefaultTerminal,
+    connecting: impl Future<Output = Result<T>>,
+    rx: &mut mpsc::Receiver<Msg>,
+    terminate: &mut Signal,
+) -> Result<Option<T>> {
+    tokio::pin!(connecting);
+    let mut tick = 0;
+    loop {
+        terminal.draw(|frame| draw::splash(frame, tick))?;
+        tokio::select! {
+            connected = &mut connecting => return connected.map(Some),
+            msg = rx.recv() => match msg {
+                Some(Msg::Tick) => tick += 1,
+                Some(Msg::Input(Event::Key(key))) if quits(key) => return Ok(None),
+                None => return Ok(None),
+                Some(_) => {}
+            },
+            _ = terminate.recv() => return Ok(None),
+        }
+    }
+}
+
+fn quits(key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('c') => key.modifiers.contains(KeyModifiers::CONTROL),
+        KeyCode::Char('q') | KeyCode::Esc => true,
+        _ => false,
+    }
 }
 
 /// Mouse reporting, and giving it back afterwards.

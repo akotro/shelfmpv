@@ -354,10 +354,9 @@ async fn main() -> Result<()> {
             serve::run(server, castable, settings).await
         }
         None => {
-            let (server, castable) = castable(connect().await?, cli.cast.into())?;
+            let cast = cli.cast.into();
             ui::run(
-                server,
-                castable,
+                async { castable(connect().await?, cast) },
                 settings,
                 records.expect("the browsing session records its logs"),
             )

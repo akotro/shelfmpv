@@ -1,5 +1,5 @@
 use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
@@ -104,6 +104,43 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help {
         draw_help(frame, body);
     }
+}
+
+/// The name, large, for the splash. Every row is the same width so centring them one by
+/// one keeps the letters lined up.
+const LOGO: [&str; 6] = [
+    "███████╗██╗  ██╗███████╗██╗     ███████╗███╗   ███╗██████╗ ██╗   ██╗",
+    "██╔════╝██║  ██║██╔════╝██║     ██╔════╝████╗ ████║██╔══██╗██║   ██║",
+    "███████╗███████║█████╗  ██║     █████╗  ██╔████╔██║██████╔╝██║   ██║",
+    "╚════██║██╔══██║██╔══╝  ██║     ██╔══╝  ██║╚██╔╝██║██╔═══╝ ╚██╗ ██╔╝",
+    "███████║██║  ██║███████╗███████╗██║     ██║ ╚═╝ ██║██║      ╚████╔╝ ",
+    "╚══════╝╚═╝  ╚═╝╚══════╝╚══════╝╚═╝     ╚═╝     ╚═╝╚═╝       ╚═══╝  ",
+];
+
+/// What is on screen while the server is being reached: the name, in the middle of the
+/// empty frame home loads into.
+pub fn splash(frame: &mut Frame, tick: usize) {
+    let [header, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(frame.area());
+    let accent = Style::new().fg(theme::ACCENT);
+    frame.render_widget(Paragraph::new(Line::styled("▌ ", accent)), header);
+    // On the right, where the tally keeps its spinner once home takes over.
+    frame.render_widget(
+        Paragraph::new(
+            Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), accent).right_aligned(),
+        ),
+        header,
+    );
+    // Too small a window for the large one gets the name as it is written.
+    let fits = body.width as usize >= LOGO[0].chars().count() && body.height as usize >= LOGO.len();
+    let lines: Vec<Line> = match fits {
+        true => LOGO.iter().map(|row| Line::styled(*row, accent)).collect(),
+        false => vec![Line::styled("shelfmpv", accent.bold())],
+    };
+    let [middle] = Layout::vertical([Constraint::Length(lines.len() as u16)])
+        .flex(Flex::Center)
+        .areas(body);
+    frame.render_widget(Paragraph::new(lines).centered(), middle);
 }
 
 /// The logs, which have nowhere else to go: printing one to the terminal would leave it
