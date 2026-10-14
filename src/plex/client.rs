@@ -103,6 +103,7 @@ impl Http {
 
         let client = reqwest::Client::builder()
             .default_headers(headers)
+            .dns_resolver(std::sync::Arc::new(PlexDirect))
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .build()?;
@@ -1049,6 +1050,34 @@ fn in_library_order(hubs: &mut [Hub], sections: &[Section]) {
     }
 }
 
+/// Answers `plex.direct` names without asking DNS, since they spell out their own
+/// address: `192-168-1-5.<hash>.plex.direct` is 192.168.1.5, and IPv6 swaps `:` for `-`.
+/// A resolver that does not cache them costs every new connection a round trip, which
+/// is most of what startup waits on; a router guarding against DNS rebinding refuses
+/// them outright. TLS still checks the certificate against the name, so nothing is
+/// trusted that was not before. Every other name goes to the system as usual.
+struct PlexDirect;
+
+impl reqwest::dns::Resolve for PlexDirect {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let name = name.as_str().to_string();
+        Box::pin(async move {
+            if let Some(ip) = plex_direct(&name) {
+                // Port 0 is replaced with the URL's own.
+                let addrs: reqwest::dns::Addrs = Box::new(std::iter::once((ip, 0).into()));
+                return Ok(addrs);
+            }
+            let addrs: reqwest::dns::Addrs = Box::new(tokio::net::lookup_host((name, 0)).await?);
+            Ok(addrs)
+        })
+    }
+}
+
+fn plex_direct(name: &str) -> Option<std::net::IpAddr> {
+    let label = name.strip_suffix(".plex.direct")?.split('.').next()?;
+    (label.replace('-', ".").parse().ok()).or_else(|| label.replace('-', ":").parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1056,6 +1085,21 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn plex_direct_names_spell_out_their_address() {
+        let ip = |name| plex_direct(name).map(|ip| ip.to_string());
+        assert_eq!(
+            ip("192-168-68-80.abc123.plex.direct").as_deref(),
+            Some("192.168.68.80")
+        );
+        assert_eq!(
+            ip("2001-db8--1.abc123.plex.direct").as_deref(),
+            Some("2001:db8::1")
+        );
+        assert_eq!(ip("plex.example.com"), None);
+        assert_eq!(ip("not-an-ip.hash.plex.direct"), None);
+    }
 
     fn movies() -> Refine {
         Refine::new("1".into(), "Movies".into())
