@@ -300,6 +300,7 @@ fn the_rest_of_the_settings_survive_being_written_and_read_back() {
             hide_shelves: Some(vec!["home.ondeck".into()]),
             quality: Some("4 Mbps".parse().expect("a rung")),
             mouse: Some(false),
+            splash: Some(false),
             log: Some("shelfmpv=debug".into()),
             log_file: Some("/tmp/shelfmpv.log".into()),
         };

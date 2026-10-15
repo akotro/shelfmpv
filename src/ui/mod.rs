@@ -35,14 +35,21 @@ pub async fn run(
     // Drawn before the server is reached, so a slow answer is something to look at
     // rather than a blank terminal. A failure leaves the screen before it is reported.
     let mut terminal = ratatui::init();
-    let (server, castable) =
-        match behind_splash(&mut terminal, connecting, &mut rx, &mut terminate).await {
-            Ok(Some(connected)) => connected,
-            gave_up => {
-                ratatui::restore();
-                return gave_up.map(|_| ());
-            }
-        };
+    let (server, castable) = match behind_splash(
+        &mut terminal,
+        settings.splash,
+        connecting,
+        &mut rx,
+        &mut terminate,
+    )
+    .await
+    {
+        Ok(Some(connected)) => connected,
+        gave_up => {
+            ratatui::restore();
+            return gave_up.map(|_| ());
+        }
+    };
 
     // Plex's companion protocol is spoken with Plex's own client headers. A Jellyfin
     // controller's commands come over the event socket the app opens below, so there is
@@ -103,6 +110,7 @@ pub async fn run(
 /// meant for a screen that is not there yet. `None` is leaving before it answered.
 async fn behind_splash<T>(
     terminal: &mut ratatui::DefaultTerminal,
+    logo: bool,
     connecting: impl Future<Output = Result<T>>,
     rx: &mut mpsc::Receiver<Msg>,
     terminate: &mut Signal,
@@ -110,7 +118,7 @@ async fn behind_splash<T>(
     tokio::pin!(connecting);
     let mut tick = 0;
     loop {
-        terminal.draw(|frame| draw::splash(frame, tick))?;
+        terminal.draw(|frame| draw::splash(frame, tick, logo))?;
         tokio::select! {
             connected = &mut connecting => return connected.map(Some),
             msg = rx.recv() => match msg {

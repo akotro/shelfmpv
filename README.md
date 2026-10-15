@@ -143,6 +143,7 @@ Config file, then environment, then command line. Later has higher priority.
 | hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | on deck         |
 | picture quality     | `--quality`                | `PLEXMPV_QUALITY`  | `original`          |
 | the mouse           | `--mouse`/`--no-mouse`     | `PLEXMPV_MOUSE`    | on                  |
+| name on the splash  | `--splash`/`--no-splash`   | `PLEXMPV_SPLASH`   | on                  |
 | log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
 | where logs go       | `--log-file`               | `PLEXMPV_LOG_FILE` | file in state dir   |
 

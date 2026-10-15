@@ -66,6 +66,12 @@ struct SettingsArgs {
     /// Leave the mouse to the terminal, so dragging selects text as usual
     #[arg(long, overrides_with = "mouse", global = true)]
     no_mouse: bool,
+    /// Show the name, large, while the server is being reached
+    #[arg(long, overrides_with = "no_splash", global = true)]
+    splash: bool,
+    /// Show only the spinner while the server is being reached
+    #[arg(long, overrides_with = "splash", global = true)]
+    no_splash: bool,
     /// Say on mpv's OSD when seeking forward would skip an intro
     #[arg(long, overrides_with = "no_skip_intro", global = true)]
     skip_intro: bool,
@@ -108,6 +114,7 @@ impl From<SettingsArgs> for settings::Options {
             hide_shelves: (!args.hide_shelves.is_empty()).then_some(args.hide_shelves),
             quality: args.quality,
             mouse: either(args.mouse, args.no_mouse),
+            splash: either(args.splash, args.no_splash),
             log: args.log,
             log_file: args.log_file,
         }

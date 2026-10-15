@@ -7,7 +7,7 @@ test:
       nom build --no-link .#checks.$system.player .#checks.$system.plex .#checks.$system.jellyfin
 
 run args="":
-    cargo run --release -- {{args}}
+    cargo run -- {{args}}
 
 check:
     nix-fast-build

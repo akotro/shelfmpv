@@ -118,8 +118,8 @@ const LOGO: [&str; 6] = [
 ];
 
 /// What is on screen while the server is being reached: the name, in the middle of the
-/// empty frame home loads into.
-pub fn splash(frame: &mut Frame, tick: usize) {
+/// empty frame home loads into. Without `logo`, only the frame.
+pub fn splash(frame: &mut Frame, tick: usize, logo: bool) {
     let [header, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(frame.area());
     let accent = Style::new().fg(theme::ACCENT);
@@ -131,6 +131,9 @@ pub fn splash(frame: &mut Frame, tick: usize) {
         ),
         header,
     );
+    if !logo {
+        return;
+    }
     // Too small a window for the large one gets the name as it is written.
     let fits = body.width as usize >= LOGO[0].chars().count() && body.height as usize >= LOGO.len();
     let lines: Vec<Line> = match fits {

@@ -56,6 +56,10 @@ pub struct Options {
     /// is what someone who selects text with the mouse wants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse: Option<bool>,
+    /// Show the name, large, while the server is being reached. Off leaves the empty
+    /// frame with only the spinner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splash: Option<bool>,
     /// Tracing filter, e.g. `shelfmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -83,6 +87,7 @@ impl Options {
             hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
             quality: parsed("PLEXMPV_QUALITY")?,
             mouse: flag("PLEXMPV_MOUSE")?,
+            splash: flag("PLEXMPV_SPLASH")?,
             log: text("PLEXMPV_LOG"),
             log_file: text("PLEXMPV_LOG_FILE"),
         })
@@ -101,6 +106,7 @@ impl Options {
             hide_shelves: top.hide_shelves.or(self.hide_shelves),
             quality: top.quality.or(self.quality),
             mouse: top.mouse.or(self.mouse),
+            splash: top.splash.or(self.splash),
             log: top.log.or(self.log),
             log_file: top.log_file.or(self.log_file),
         }
@@ -126,6 +132,7 @@ impl Options {
             // setting that asks nothing of the server's processor.
             quality: Some(Quality::Original),
             mouse: Some(true),
+            splash: Some(true),
             log: Some("warn".into()),
             // Worked out rather than written down, since it is a different place on
             // every machine. Reported as it stands by `shelfmpv config`, which is how
@@ -154,6 +161,7 @@ impl Options {
             hide_shelves: all.hide_shelves.expect("hide_shelves has no default"),
             quality: all.quality.expect("quality has no default"),
             mouse: all.mouse.expect("mouse has no default"),
+            splash: all.splash.expect("splash has no default"),
             log: all.log.expect("log has no default"),
             log_file: all.log_file.expect("log_file has no default"),
         }
@@ -226,6 +234,7 @@ pub struct Settings {
     pub hide_shelves: Vec<String>,
     pub quality: Quality,
     pub mouse: bool,
+    pub splash: bool,
     pub log: String,
     pub log_file: String,
 }
@@ -401,6 +410,7 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
                 mouse: Some(false),
+                splash: None,
                 log: Some("shelfmpv=debug".into()),
                 log_file: Some("/tmp/shelfmpv.log".into()),
             }
@@ -426,6 +436,7 @@ mod tests {
             hide_shelves: Some(vec!["x".into()]),
             quality: Some(Quality::Original),
             mouse: Some(true),
+            splash: Some(true),
             log: Some("x".into()),
             log_file: Some("x".into()),
         })
@@ -562,6 +573,7 @@ mod tests {
             ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
             ("PLEXMPV_QUALITY", "4 Mbps"),
             ("PLEXMPV_MOUSE", "no"),
+            ("PLEXMPV_SPLASH", "off"),
             ("PLEXMPV_LOG", "shelfmpv=debug"),
             ("PLEXMPV_LOG_FILE", "/tmp/shelfmpv.log"),
         ] {
@@ -579,6 +591,7 @@ mod tests {
                 hide_shelves: Some(vec!["home.ondeck".into(), "home.playlists".into()]),
                 quality: Some("4 Mbps".parse().expect("a rung")),
                 mouse: Some(false),
+                splash: Some(false),
                 log: Some("shelfmpv=debug".into()),
                 log_file: Some("/tmp/shelfmpv.log".into()),
             }
@@ -597,6 +610,7 @@ mod tests {
             "PLEXMPV_HIDE_SHELVES",
             "PLEXMPV_QUALITY",
             "PLEXMPV_MOUSE",
+            "PLEXMPV_SPLASH",
             "PLEXMPV_LOG",
             "PLEXMPV_LOG_FILE",
         ];
