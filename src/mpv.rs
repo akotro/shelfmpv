@@ -1,9 +1,3 @@
-//! An mpv child process and its JSON IPC socket.
-//!
-//! Only property observation is used, never request/reply: everything shelfmpv needs
-//! (position, pause state, duration) arrives as an event, so command replies can be
-//! parsed and dropped. That keeps the socket a plain event stream.
-
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -11,44 +5,26 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, Command};
 
 use crate::playback::{Kind, Tracks};
 
-/// Observation ids, echoed back in every `property-change`.
 const TIME_POS: u64 = 1;
 const PAUSE: u64 = 2;
 const DURATION: u64 = 3;
 const PLAYLIST_POS: u64 = 4;
 const AID: u64 = 5;
 const SID: u64 = 6;
+const PLAYING_REQUEST: u64 = 7;
 
-/// mpv creates its socket a moment after starting, so the first connects will fail.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
 
-/// The request id of the one question shelfmpv asks mpv and waits for the answer to. Any
-/// other: a command sent without one is answered under 0.
-const PLAYING_REQUEST: u64 = 7;
-/// How long mpv is given to start on the file it was launched with, and how often it is
-/// asked whether it has. It starts in milliseconds; a player that never does is on its
-/// way out, and the wait ends with it.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const SETTLE_RETRY: Duration = Duration::from_millis(10);
 
-/// How far before where it is asked to go mpv starts reading a conversion, in seconds.
-///
-/// A conversion reaches mpv as HLS, and ffmpeg's HLS reader, sent to a moment, throws
-/// away everything up to the first keyframe at or after it. A converted picture has one
-/// only where each segment starts - every 3 seconds on Jellyfin - and a repackaged one
-/// only where the file had them, so a resume or a seek landed as much as a segment late
-/// and the seconds in between were never shown. Reading from this much earlier puts a
-/// keyframe before the target, and mpv decodes forward from it to the exact frame. 6
-/// covers Jellyfin's converted segments and the keyframe spacing of most files; the price
-/// is the server converting a segment or two nobody watches ahead of each start and seek.
+/// ffmpeg's HLS reader lands a sent-to-a-moment seek on the first keyframe at or after it, and a converted stream has one only per segment start (3s on Jellyfin), so read this far ahead and decode forward.
 const CONVERSION_SEEK_LEAD: &str = "6";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,18 +36,13 @@ pub enum Event {
     Aid(Track),
     Sid(Track),
     Seek,
-    /// A file has been opened. mpv follows this with a seek of its own, to where the file
-    /// starts, which nobody asked for.
+    /// mpv follows this with a seek to the file's start that nobody asked for.
     Loaded,
-    /// A file would not play, in mpv's words. mpv says so before its playlist position
-    /// moves on, so the entry still current is the one that failed.
+    /// Said before the playlist position moves on, so the entry still current is the one that failed.
     Failed(String),
-    /// A file was played to its end, rather than left for another or stopped. Said at the
-    /// same moment as `Failed`, so the entry still current is the one that ended.
     Ended,
 }
 
-/// A track mpv has settled on, in mpv's own numbering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Track {
     Off,
@@ -79,7 +50,6 @@ pub enum Track {
 }
 
 impl Track {
-    /// Zero for "no track", which is how Plex spells it too.
     pub fn number(self) -> i64 {
         match self {
             Track::Off => 0,
@@ -89,21 +59,18 @@ impl Track {
 }
 
 pub struct Ipc {
-    lines: Lines<BufReader<OwnedReadHalf>>,
-    writer: OwnedWriteHalf,
-    /// The headers mpv was launched with, which every file it opens sends unless told
-    /// otherwise for that file.
+    lines: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
+    writer: Box<dyn AsyncWrite + Unpin + Send>,
     headers: Vec<String>,
-    /// Events that arrived while waiting for an answer, handed out by `next` first.
     held: VecDeque<Event>,
 }
 
 impl Ipc {
-    pub fn new(stream: UnixStream) -> Self {
-        let (reader, writer) = stream.into_split();
+    pub fn new(stream: impl AsyncRead + AsyncWrite + Send + 'static) -> Self {
+        let (reader, writer) = tokio::io::split(stream);
         Self {
-            lines: BufReader::new(reader).lines(),
-            writer,
+            lines: BufReader::new(Box::new(reader) as Box<_>).lines(),
+            writer: Box::new(writer),
             headers: Vec::new(),
             held: VecDeque::new(),
         }
@@ -112,7 +79,7 @@ impl Ipc {
     pub async fn connect(socket: &Path) -> Result<Self> {
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
         loop {
-            match UnixStream::connect(socket).await {
+            match Self::open(socket).await {
                 Ok(stream) => return Ok(Self::new(stream)),
                 Err(e) if tokio::time::Instant::now() >= deadline => {
                     return Err(e).with_context(|| {
@@ -124,6 +91,18 @@ impl Ipc {
         }
     }
 
+    #[cfg(unix)]
+    async fn open(path: &Path) -> std::io::Result<tokio::net::UnixStream> {
+        tokio::net::UnixStream::connect(path).await
+    }
+
+    #[cfg(windows)]
+    async fn open(
+        path: &Path,
+    ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+        tokio::net::windows::named_pipe::ClientOptions::new().open(path)
+    }
+
     pub async fn send(&mut self, command: Value) -> Result<()> {
         let mut line = serde_json::to_vec(&json!({ "command": command }))?;
         line.push(b'\n');
@@ -132,10 +111,7 @@ impl Ipc {
         Ok(())
     }
 
-    /// Ask mpv to report the properties shelfmpv cares about. Call this only once the
-    /// playlist is built: mpv replies with each property's current value, and inserting
-    /// entries ahead of the playing one shifts its index, so observing earlier would
-    /// report a burst of positions that never corresponded to a track change.
+    /// Call only once the playlist is built: the replies report current values, and entries inserted ahead shift the playing index.
     pub async fn observe(&mut self) -> Result<()> {
         for (id, name) in [
             (TIME_POS, "time-pos"),
@@ -150,7 +126,6 @@ impl Ipc {
         Ok(())
     }
 
-    /// Put a file in the playlist: at `index`, or at the end when that is `None`.
     pub async fn load(&mut self, open: Open<'_>, index: Option<usize>) -> Result<()> {
         let Open {
             url,
@@ -162,27 +137,22 @@ impl Ipc {
             converted,
             kind: _,
         } = open;
-        // `start` is set even at zero: the first episode's resume point is a global
-        // `--start` on mpv's command line, so without this every queued episode would
-        // seek to wherever that one was left off.
+        // Set even at zero: the launch `--start` is global, so queued episodes would seek to the first's resume point.
         let mut options = serde_json::Map::new();
         options.insert("force-media-title".into(), json!(title));
         options.insert("start".into(), json!(start_secs.to_string()));
-        // Same reasoning as `start`: --aid/--sid are global, so a queued episode has to
-        // state its own tracks or it inherits the first episode's.
+        // --aid/--sid are global too, so a queued episode has to state its own tracks.
         let [aid, sid] = tracks.map_or(["auto".into(), "auto".into()], |t| {
             t.args(converted, sidecar.is_some())
         });
         options.insert("aid".into(), json!(aid));
         options.insert("sid".into(), json!(sid));
-        // And again: set at launch for a conversion, it would carry over to a file that
-        // is not one.
+        // The launch value is global; reset so it does not carry to a file that is not a conversion.
         options.insert(
             "hr-seek-demuxer-offset".into(),
             json!(if converted { CONVERSION_SEEK_LEAD } else { "0" }),
         );
-        // Appended as one item: `sub-files` is a list mpv splits at every colon, which
-        // takes a url apart at its scheme and never loads any of it.
+        // `sub-files` is split at every colon, which would take a url apart at its scheme; append as one item.
         if let Some(url) = sidecar {
             options.insert("sub-files-append".into(), json!(url));
         }
@@ -197,13 +167,7 @@ impl Ipc {
             .await
     }
 
-    /// Put a file in place of the one at `pos`, which is the one playing.
-    ///
-    /// The new file goes in straight after it, and taking the old one out plays whatever
-    /// follows - the new one. mpv's playlist position never moves, so nothing reads this
-    /// as moving on to the next entry. The old one is named by position rather than as
-    /// the current one, so that if mpv had moved on in the meantime it is still the old
-    /// one that goes and the rest stay where they are.
+    /// The new file goes in just after the old, so removing the old plays the new: mpv's playlist position never moves.
     pub async fn swap(&mut self, open: Open<'_>, pos: usize) -> Result<()> {
         self.load(open, Some(pos + 1)).await?;
         self.send(json!(["playlist-remove", pos])).await
@@ -217,7 +181,6 @@ impl Ipc {
         self.send(json!(["seek", secs, "absolute"])).await
     }
 
-    /// Put a line on mpv's own OSD. The viewer is watching that window, not the TUI.
     pub async fn show_text(&mut self, text: &str, ms: i64) -> Result<()> {
         self.send(json!(["show-text", text, ms])).await
     }
@@ -247,9 +210,6 @@ impl Ipc {
         self.send(json!(["set_property", "sid", id])).await
     }
 
-    /// Where in its playlist mpv is playing, or `None` while it is playing nothing - which
-    /// it is, for a moment after its socket opens, before it starts on the first file.
-    /// Events that arrive before the answer are kept for `next`.
     pub async fn playing(&mut self) -> Result<Option<i64>> {
         let ask = json!({
             "command": ["get_property", "playlist-playing-pos"],
@@ -276,12 +236,7 @@ impl Ipc {
         bail!("mpv closed its socket before saying what it was playing")
     }
 
-    /// Wait until mpv has started on the file it was launched with.
-    ///
-    /// Until it has, it has not settled which entry of its playlist that is, and takes
-    /// the first: a file put in ahead of it in that moment is played instead of it. So
-    /// a queue that goes in before the playing entry waits for this, or an episode picked
-    /// from the middle of a show plays the show from its start.
+    /// Until mpv has started on its launched file it takes the first playlist entry, so a file inserted ahead in that moment is played instead.
     pub async fn settled(&mut self) {
         let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;
         loop {
@@ -294,14 +249,11 @@ impl Ipc {
                     tracing::warn!("mpv never started on its first file");
                     return;
                 }
-                // Gone, which the event loop will find out for itself.
                 Err(_) => return,
             }
         }
     }
 
-    /// Next event worth acting on, or `None` once mpv closes the socket. Command
-    /// replies and uninteresting events are skipped.
     pub async fn next(&mut self) -> Result<Option<Event>> {
         if let Some(event) = self.held.pop_front() {
             return Ok(Some(event));
@@ -334,7 +286,6 @@ fn parse(value: &Value) -> Option<Event> {
             _ => None,
         },
         "property-change" => {
-            // A property with no value yet reports null; there is nothing to act on.
             let data = value.get("data")?;
             match value.get("id")?.as_u64()? {
                 TIME_POS => Some(Event::TimePos(data.as_f64()?)),
@@ -350,8 +301,6 @@ fn parse(value: &Value) -> Option<Event> {
     }
 }
 
-/// mpv spells a disabled track as `false` and one it has not picked yet as `"auto"`.
-/// Only a settled track says anything about what the viewer is watching.
 fn track(data: &Value) -> Option<Track> {
     match data {
         Value::Bool(false) => Some(Track::Off),
@@ -360,7 +309,6 @@ fn track(data: &Value) -> Option<Track> {
     }
 }
 
-/// A running mpv. Dropping it kills the process and removes the socket.
 pub struct Mpv {
     child: Child,
     socket: PathBuf,
@@ -368,7 +316,12 @@ pub struct Mpv {
 
 impl Mpv {
     pub async fn spawn(settings: &Settings, open: Open<'_>) -> Result<(Self, Ipc)> {
-        let socket = std::env::temp_dir().join(format!("shelfmpv-{}.sock", uuid::Uuid::new_v4()));
+        let id = uuid::Uuid::new_v4();
+        #[cfg(unix)]
+        let socket = std::env::temp_dir().join(format!("shelfmpv-{id}.sock"));
+        #[cfg(windows)]
+        let socket = PathBuf::from(format!(r"\\.\pipe\shelfmpv-{id}"));
+
         let mut command = Command::new(&settings.binary);
         command
             .args(args(settings, &socket, open))
@@ -382,8 +335,6 @@ impl Mpv {
             .context("could not start mpv - is it installed?")?;
         let mut mpv = Self { child, socket };
 
-        // A bad url or a broken install makes mpv exit at once; without this race the
-        // connect retry would sit there for its full timeout instead.
         let socket = mpv.socket.clone();
         let mut ipc = tokio::select! {
             ipc = Ipc::connect(&socket) => ipc?,
@@ -396,18 +347,11 @@ impl Mpv {
         Ok((mpv, ipc))
     }
 
-    /// Wait for mpv to exit by itself, and say how, where it said. 2 is every file it was
-    /// handed failing and 3 some of them.
     pub async fn wait(&mut self) -> Result<Option<i32>> {
         Ok(self.child.wait().await?.code())
     }
 
-    /// Kill mpv and wait until it has actually gone.
-    ///
-    /// Dropping would send the same signal, but it only tries once to collect the corpse
-    /// and otherwise leaves it on a queue drained the next time the runtime notices a
-    /// child died - which may already have happened. A killed process nobody has collected
-    /// is still a process, so anything looking for mpv still finds one long after it died.
+    /// `kill_on_drop` sends the signal but reaps on a queue the runtime drains later, and until then mpv is still in the process table.
     pub async fn quit(&mut self) {
         let _ = self.child.kill().await;
     }
@@ -419,8 +363,6 @@ impl Drop for Mpv {
     }
 }
 
-/// Everything mpv is told at launch, apart from which binary to be.
-/// How to launch mpv, once every layer has had its say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub binary: String,
@@ -436,7 +378,6 @@ impl Default for Settings {
     }
 }
 
-/// What mpv is being asked to open, as opposed to how it is being launched.
 #[derive(Debug, Clone, Copy)]
 pub struct Open<'a> {
     pub url: &'a str,
@@ -444,22 +385,12 @@ pub struct Open<'a> {
     pub start_secs: f64,
     pub tracks: Option<&'a Tracks>,
     pub kind: Kind,
-    /// Headers to fetch it with, already `Name: value`.
     pub headers: &'a [String],
-    /// A subtitle file to fetch alongside it.
     pub sidecar: Option<&'a str>,
-    /// Whether it arrives as a conversion's segments rather than as the file itself.
     pub converted: bool,
 }
 
-/// What one file has to say about headers, given the ones mpv was launched with.
-///
-/// Headers set at launch go with every file mpv opens afterwards, and the one server can
-/// hand out files that must not carry them - Jellyfin's, when a subtitle lives somewhere
-/// else and would be sent our token too. So a file that wants none clears them for itself,
-/// and a file that wants one more than the launch gave it adds it. Clearing is a separate
-/// option from adding, and a file can only name each once, which is why one extra header
-/// is as far as this goes; nothing asks for more.
+/// Launch headers go with every file mpv opens; a file that must not carry them (a Jellyfin subtitle living elsewhere) clears them for itself.
 fn per_file(launched: &[String], wanted: &[String]) -> Option<(&'static str, String)> {
     if wanted == launched {
         return None;
@@ -468,8 +399,7 @@ fn per_file(launched: &[String], wanted: &[String]) -> Option<(&'static str, Str
         return Some(("http-header-fields", String::new()));
     }
     match wanted.strip_prefix(launched) {
-        // Appending takes the value whole. Setting would split it at every comma, and a
-        // Jellyfin header is made of them.
+        // Set would split at every comma, and a Jellyfin header is made of them; append takes the value whole.
         Some([extra]) => Some(("http-header-fields-append", extra.clone())),
         _ => {
             tracing::warn!("mpv cannot be told these headers for one file alone");
@@ -482,25 +412,14 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         format!("--force-media-title={}", open.title),
-        // Without this mpv writes over the TUI.
         "--no-terminal".into(),
     ];
 
     if open.kind == Kind::Music {
-        // An album is one performance, so a track boundary should not be audible. This is
-        // mpv's own default, said out loud because the alternative is tempting and wrong:
-        // `yes` pins the output device to the first track's sample rate and resamples
-        // everything after it, so one 44.1 kHz track at the head of a playlist would
-        // quietly downsample every 96 kHz album behind it. `weak` reopens the device only
-        // when the rate actually changes, and rates are uniform within an album - 39 of 40
-        // measured - so it is already gapless where that matters. Where it does reopen, the
-        // boundary is between two different records and a gap there is no loss.
+        // `yes` would pin the device to the first track's rate and resample the rest - a 44.1k head downsamples every 96k album behind it; `weak` reopens only on a real rate change, rare within an album.
         args.push("--gapless-audio=weak".into());
-        // The next track is opened while the current one plays, so that boundary is not a
-        // network round trip. Gapless relies on the device buffer lasting until the next
-        // file starts, and ours arrive over http.
+        // Ours arrive over http; without the next file prefetched, the gapless buffer empties at the boundary.
         args.push("--prefetch-playlist=yes".into());
-        // Audio alone would leave mpv with nothing to draw on and no way to be seen.
         args.push("--force-window=yes".into());
     }
 
@@ -515,20 +434,13 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
         args.push(format!("--aid={aid}"));
         args.push(format!("--sid={sid}"));
     }
-    // Last, so where they collide with ours the user's win, and before the url, which
-    // mpv takes as the thing to play rather than as an option.
+    // After ours (they win) and before the url, which mpv takes as the file rather than as an option.
     args.extend(settings.args.iter().cloned());
-    // After the user's, and appending rather than setting: the token is not a
-    // preference to be overridden, and without it the server refuses to serve. mpv
-    // fetches the file and every segment of a conversion itself, so whatever the server
-    // answers those by has to travel with mpv and not only with our own asking.
+    // Appended, not set: the token must not be clobberable by the user's own header option; mpv fetches files and every segment itself.
     for header in open.headers {
         args.push(format!("--http-header-fields-append={header}"));
     }
-    // The sidecar is this file's alone. Given plainly, `--sub-file` is global like the
-    // rest, and every file after it - the next episode, or this one on other tracks -
-    // would open with this subtitle as well as its own. mpv's per-file group keeps it to
-    // the one url.
+    // `--sub-file` is global; the `--{ }` group scopes it to this one url.
     match open.sidecar {
         Some(sidecar) => args.extend([
             "--{".into(),
@@ -545,7 +457,6 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
 mod tests {
     use super::*;
 
-    /// Which way each file is told about headers, against what mpv was launched with.
     #[test]
     fn a_file_says_only_how_its_headers_differ_from_the_launch() {
         let token = || vec!["Authorization: MediaBrowser Client=\"p\", Token=\"T\"".to_string()];
@@ -553,25 +464,20 @@ mod tests {
         let profile = "X-Plex-Client-Profile-Name: Plex Home Theater".to_string();
         let both = [token(), vec![profile.clone()]].concat();
 
-        // The same as the launch: nothing to say.
         assert_eq!(per_file(&token(), &token()), None);
         assert_eq!(per_file(&none, &none), None);
-        // Wanting none clears whatever the launch set, for this file only.
         assert_eq!(
             per_file(&token(), &none),
             Some(("http-header-fields", String::new()))
         );
-        // Launched with none, wanting one: added whole, commas and all.
         assert_eq!(
             per_file(&none, &token()),
             Some(("http-header-fields-append", token()[0].clone()))
         );
-        // One more than the launch: only the extra one.
         assert_eq!(
             per_file(&token(), &both),
             Some(("http-header-fields-append", profile))
         );
-        // Different altogether cannot be said per file, and is left as launched.
         assert_eq!(per_file(&both, &token()), None);
     }
 
@@ -579,9 +485,6 @@ mod tests {
         parse(&serde_json::from_str(line).expect("valid json"))
     }
 
-    /// Signalling mpv is not the same as being rid of it: until the process has been
-    /// collected it is still listed, and a cast target that claims to have stopped while
-    /// an mpv of its own is still there has not stopped.
     #[tokio::test]
     async fn quitting_leaves_no_mpv_behind() {
         let child = Command::new("sleep")
@@ -600,7 +503,6 @@ mod tests {
 
         mpv.quit().await;
 
-        // `Ok(None)` is "still running": the signal went out but nothing waited for it.
         assert!(
             matches!(mpv.child.try_wait(), Ok(Some(_))),
             "mpv was signalled but never collected, so it is still in the process table"
@@ -645,19 +547,16 @@ mod tests {
         );
     }
 
-    /// mpv answers "nothing" for a moment after its socket opens, and anything it says
-    /// meanwhile is still said once the waiting is over.
     #[tokio::test]
     async fn waiting_for_mpv_to_start_keeps_what_it_said_meanwhile() {
-        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mpv = tokio::spawn(async move {
-            let (reader, mut writer) = theirs.into_split();
+            let (reader, mut writer) = tokio::io::split(theirs);
             let mut asked = BufReader::new(reader).lines();
             let answers = [
                 "{\"event\":\"seek\"}\n{\"request_id\":7,\"error\":\"success\",\"data\":-1}\n",
                 "{\"request_id\":7,\"error\":\"success\",\"data\":0}\n",
             ];
-            // Hangs up after the last answer, so a question too many is not answered.
             for answer in answers {
                 asked.next_line().await.expect("read").expect("a question");
                 writer.write_all(answer.as_bytes()).await.expect("answer");
@@ -692,7 +591,6 @@ mod tests {
         );
     }
 
-    /// As mpv 0.41 reports a url that would not open.
     #[test]
     fn a_file_that_would_not_play_says_why_in_mpvs_words() {
         assert_eq!(
@@ -707,8 +605,6 @@ mod tests {
         );
     }
 
-    /// mpv reads later options over earlier ones, so anything the user asked for has to
-    /// come after ours; the url has to stay last or mpv takes an option as the file.
     #[test]
     fn extra_arguments_land_after_our_own_and_before_the_url() {
         let settings = Settings {
@@ -768,8 +664,6 @@ mod tests {
             },
         );
 
-        // Appending, and after the user's own, so setting the same option does not
-        // leave mpv with no way to authenticate.
         let ours = args
             .iter()
             .position(|a| a == "--http-header-fields-append=X-Plex-Token: SECRET")
@@ -808,13 +702,9 @@ mod tests {
         assert!(args.contains(&"--input-ipc-server=/tmp/shelfmpv.sock".into()));
         assert!(args.contains(&"--force-media-title=Stalker".into()));
         assert!(args.contains(&"--no-terminal".into()));
-        // The url goes last, so nothing that follows can be read as an option.
         assert_eq!(args.last().unwrap(), "http://server:32400/file.mkv");
     }
 
-    /// mpv fetches the playlist and every segment of a converted stream itself, and the
-    /// server answers those as whatever profile the request claims to be. A segment
-    /// fetched without the claim is not the stream that was agreed.
     #[test]
     fn a_converted_stream_is_fetched_under_the_profile_it_was_agreed_as() {
         let args = args(
@@ -841,19 +731,16 @@ mod tests {
             ),
             "{args:?}"
         );
-        // Appended rather than set, so it joins the token instead of replacing it.
         assert!(
             args.contains(&"--http-header-fields-append=X-Plex-Token: SECRET".into()),
             "{args:?}"
         );
     }
 
-    /// An album should play as one performance rather than as a list of files.
     #[test]
     fn music_is_launched_gapless_and_reading_ahead() {
         let args = launched(Kind::Music);
         assert!(args.contains(&"--gapless-audio=weak".into()), "{args:?}");
-        // Not `yes`, which would resample a whole playlist to whatever the first track was.
         assert!(!args.contains(&"--gapless-audio=yes".into()), "{args:?}");
         assert!(args.contains(&"--prefetch-playlist=yes".into()), "{args:?}");
         assert!(args.contains(&"--force-window=yes".into()), "{args:?}");
@@ -899,9 +786,6 @@ mod tests {
         assert!(args.contains(&"--start=61.5".into()), "{args:?}");
     }
 
-    /// A conversion is only cut where its segments start, so mpv has to start reading
-    /// before the resume point to decode its way onto it. A file as it stands has no such
-    /// gaps and is read from where it was asked.
     #[test]
     fn a_conversion_is_read_from_ahead_of_where_it_resumes() {
         let args = args(
@@ -958,8 +842,6 @@ mod tests {
         );
     }
 
-    /// The second sound track of the file is the only one in its conversion, and
-    /// `--aid=2` there would play it silent.
     #[test]
     fn a_conversion_is_opened_on_the_tracks_it_holds() {
         let args = args(

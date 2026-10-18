@@ -1,8 +1,3 @@
-//! The list on screen: its rows, its filter, and where the cursor is.
-//!
-//! Deliberately knows nothing about how rows are fetched or what happens when one is
-//! chosen; it is a list with a cursor that `App` drives.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ratatui::widgets::ListState;
@@ -11,8 +6,6 @@ use crate::event::Source;
 use crate::media::{Item, Letter, Listing, Sort};
 use crate::quality::Quality;
 
-/// Which kind of server a row in the Tab list is. The two are reached differently, and
-/// their ids are each other's strangers, so a row has to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Plex,
@@ -28,14 +21,11 @@ impl std::fmt::Display for Backend {
     }
 }
 
-// Most rows are items, so boxing the big variant would not buy anything.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum Row {
     Header {
         title: String,
-        /// Set when the shelf is a window onto a longer list. A heading with nothing
-        /// here is a label rather than a place.
         key: Option<Listing>,
     },
     Section {
@@ -44,54 +34,31 @@ pub enum Row {
         kind: String,
     },
     Item(Item),
-    /// A server to switch to, from the Tab list.
     Server {
         kind: Backend,
         id: String,
         name: String,
-        /// The one already in use, so the list can say which.
         current: bool,
     },
-    /// A line on the sort or filter menus. What picking it does is spelled out by `pick`
-    /// rather than inferred from the screen it sits on.
     Choice {
         pick: Pick,
         title: String,
-        /// Whether this is the choice already in force, so the menu can say so.
         current: bool,
     },
 }
 
-/// What picking a line on a menu does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// Order the list by this ordering, in whichever direction it is normally wanted.
     Sort(Sort),
-    /// Open the list of values behind a facet.
-    Facet {
-        param: String,
-        /// Where the values are listed.
-        key: Listing,
-    },
-    /// Narrow by one value. A yes-or-no facet arrives here directly, since picking the
-    /// facet is the whole of the choice.
+    Facet { param: String, key: Listing },
     Value { param: String, value: String },
-    /// Jump to a letter of the index.
     Letter(Letter),
-    /// Go back to whatever order the server lists the section in.
     ClearSort,
-    /// Drop the narrowing and list the whole section again.
     ClearFilter,
-    /// Leave the letter index and take the section from the top.
     ClearLetter,
-    /// Ask the server for this much of a file from here on. Unlike every other pick this
-    /// is about playback rather than about a list, which is why it never reaches the
-    /// refinement machinery.
     Quality(Quality),
 }
 
-/// A one-line text prompt. `Filter` narrows the rows already on screen as you type;
-/// `Search` asks the server, and only does anything on Enter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     pub kind: PromptKind,
@@ -124,7 +91,6 @@ impl Row {
         }
     }
 
-    /// The list this row opens onto, for rows that are a way somewhere.
     pub fn shelf(&self) -> Option<&Listing> {
         match self {
             Row::Header { key, .. } => key.as_ref(),
@@ -132,15 +98,11 @@ impl Row {
         }
     }
 
-    /// A heading with nowhere to go is a label, not a stop, and the cursor glides past
-    /// it. One that opens a list is somewhere you can be.
     fn lands(&self) -> bool {
         !matches!(self, Row::Header { key: None, .. })
     }
 }
 
-/// Screens are told apart by identity, not by what they show: two screens can carry the
-/// same source, and a page fetched for one must not land in the other.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Screen {
@@ -151,12 +113,8 @@ pub struct Screen {
     pub state: ListState,
     pub total: i64,
     pub loading_more: bool,
-    /// How many items of the paginated tail are loaded. Not the same as `rows.len()`
-    /// once shelves sit above the list, and it is this that drives the next offset.
     pub paged: usize,
     pub filter: Option<String>,
-    /// Indices into `rows` that survive the filter, in order. The cursor indexes into
-    /// this, not into `rows`, so everything on screen stays reachable.
     pub view: Vec<usize>,
 }
 
@@ -183,8 +141,6 @@ impl Screen {
         screen
     }
 
-    /// Recompute which rows survive the filter. A header earns its place only if one of
-    /// the rows beneath it matched, so filtering never leaves a group heading stranded.
     pub(crate) fn refresh_view(&mut self) {
         self.view = match self.filter.as_deref().map(str::to_lowercase) {
             None => (0..self.rows.len()).collect(),
@@ -231,17 +187,13 @@ impl Screen {
             .is_some_and(|&index| matches!(self.rows[index], Row::Header { .. }))
     }
 
-    /// Whether the cursor can come to rest here.
     fn lands(&self, position: usize) -> bool {
         self.view
             .get(position)
             .is_some_and(|&index| self.rows[index].lands())
     }
 
-    /// Pull the view up far enough to show the header sitting directly above the cursor.
-    /// Ratatui scrolls only as far as it must to reveal the selected row, which leaves the
-    /// heading that says what the row is scrolled off the top the moment you arrive from
-    /// below. Groups are never empty, so this is at most one row of slack.
+    /// Ratatui reveals only the selected row, which can leave the heading above it scrolled off the top.
     fn reveal_heading(&mut self) {
         let Some(selected) = self.state.selected() else {
             return;
@@ -255,17 +207,12 @@ impl Screen {
         }
     }
 
-    /// Arriving somewhere puts the cursor on something to watch rather than on a way to
-    /// more things, even though a heading that opens can be moved onto afterwards.
     pub(crate) fn select_first(&mut self) {
         self.state
             .select((0..self.view.len()).find(|&i| !self.is_header(i)));
         self.reveal_heading();
     }
 
-    /// Land back on `position`, or as close after it as there is room for. Refreshing a
-    /// screen must not move the cursor: marking an item watched drops it out of Continue
-    /// Watching, and the row that slides up into its place is the one wanted next.
     pub(crate) fn select_near(&mut self, position: usize) {
         match (position..self.view.len()).find(|&i| self.lands(i)) {
             Some(i) => {
@@ -282,10 +229,6 @@ impl Screen {
         self.reveal_heading();
     }
 
-    /// Move the cursor by `delta`, skipping headings that go nowhere. A jump that
-    /// overshoots lands on
-    /// the last row it can reach rather than refusing to move: `ctrl-u` a few rows from
-    /// the top should still get you to the top.
     pub(crate) fn move_by(&mut self, delta: isize) {
         if self.view.is_empty() {
             return;
@@ -294,8 +237,6 @@ impl Screen {
         let from = self.state.selected().unwrap_or(0) as isize;
         let target = (from + delta).clamp(0, last as isize) as usize;
 
-        // Carry on past anything unlandable in the direction of travel, and only turn
-        // back if that runs out of rows.
         let forwards = |from: usize| (from..=last).find(|&i| self.lands(i));
         let backwards = |from: usize| (0..=from).rfind(|&i| self.lands(i));
         let landed = if delta < 0 {
@@ -315,7 +256,6 @@ impl Screen {
 mod tests {
     use super::*;
 
-    /// Two shelves, each a header followed by two items.
     fn shelved() -> Screen {
         let item = |title: &str| {
             Row::Item(Item {
@@ -344,7 +284,6 @@ mod tests {
     fn coming_back_up_to_the_top_row_brings_its_heading_with_it() {
         let mut screen = shelved();
         screen.select_last();
-        // What ratatui would have left behind after scrolling down a short list.
         *screen.state.offset_mut() = 5;
 
         while screen.state.selected() != Some(1) {
@@ -364,7 +303,6 @@ mod tests {
         screen.select_last();
         *screen.state.offset_mut() = 5;
 
-        // Row 4 is the first item of "All Movies", with its header directly above.
         screen.move_by(-1);
 
         assert_eq!(screen.state.selected(), Some(4));

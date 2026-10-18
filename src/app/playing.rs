@@ -1,13 +1,5 @@
-//! Starting, following and ending a playback, and what the viewer has watched.
-//!
-//! `App` does not run mpv; `playback::play` does, on its own task, and reports back as
-//! messages. What lives here is the other half of that: which playback is the current
-//! one, where it has reached, and folding that back into the rows already on screen so a
-//! watched marker moves without refetching anything.
-
 use super::*;
 
-/// What the status bar shows while mpv runs.
 pub struct Playing {
     pub title: String,
     pub id: String,
@@ -16,7 +8,6 @@ pub struct Playing {
     pub position_ms: i64,
     pub duration_ms: i64,
     pub paused: bool,
-    /// Where this sits in the server's play queue, for controllers that show one.
     pub queued: Option<Slot>,
 }
 
@@ -87,8 +78,6 @@ impl App {
                 duration_ms,
                 epoch,
             } => {
-                // Where it reached is worth folding in whichever playback this was; what
-                // is playing *now* is only this one's to clear.
                 self.mark_progress(&id, position_ms, duration_ms);
                 if self.is_current(epoch) {
                     self.player = None;
@@ -106,8 +95,6 @@ impl App {
         }
     }
 
-    /// Fold the watched position back into the loaded rows, so markers update without
-    /// refetching every screen.
     pub(super) fn mark_progress(&mut self, id: &str, position_ms: i64, duration_ms: i64) {
         let finished = duration_ms > 0 && position_ms * 100 >= duration_ms * 90;
         self.update_item(id, |item| {
@@ -120,9 +107,6 @@ impl App {
         });
     }
 
-    /// Say so whatever the row already shows. A row can be behind the server, and an item
-    /// watched before but started again is both watched and part way through; asking
-    /// again is what clears the resume point.
     pub(super) fn mark_watched(&mut self, watched: bool) {
         let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
             return;
@@ -144,13 +128,9 @@ impl App {
 
         let server = self.server.clone();
         let tx = self.tx.clone();
-        // Marking something watched has no playback behind it. It borrows the playback
-        // failure only to put a message on screen, so it names the playback in force when
-        // it was asked for rather than claiming to be a later one's.
         let epoch = self.epoch;
         self.writes.spawn(async move {
-            // Refresh only once the server has it, or the refetch would hand back the
-            // very rows we just corrected.
+            // Refresh only on success, or the refetch hands back the rows just corrected.
             let msg = match server.mark(&id, watched).await {
                 Ok(()) => Msg::Refresh,
                 Err(e) => Msg::Playback(Playback::Failed {
@@ -162,8 +142,6 @@ impl App {
         });
     }
 
-    /// Apply an edit to every loaded copy of an item; the same item can be on several
-    /// screens at once (home, a library, search results).
     pub(super) fn update_item(&mut self, id: &str, edit: impl Fn(&mut Item)) {
         for screen in &mut self.stack {
             for row in &mut screen.rows {
@@ -176,12 +154,6 @@ impl App {
         }
     }
 
-    /// The server list. Switching tears down everything tied to the current server, so
-    /// it is refused outright while something is playing rather than half-done.
-    /// The ladder, with the file itself at the top and whatever is in force marked.
-    ///
-    /// Built here rather than fetched: the choices are ours, not the server's, so this is
-    /// the one menu that needs nothing from anybody.
     pub(super) fn open_quality(&mut self) {
         let current = self.how.quality;
         let rows: Vec<Row> = std::iter::once(Quality::Original)
@@ -196,13 +168,8 @@ impl App {
         self.place(Screen::new("Quality".into(), Source::Quality, rows, total));
     }
 
-    /// Ask for this much of a file from here on, and start what is playing again at the
-    /// point it had reached.
-    ///
-    /// A conversion is settled when it is asked for - the server is already running an
-    /// encoder at the old ceiling - so the only way to change one is to ask for another
-    /// and throw the first away. Seeking within the new stream is what puts the viewer
-    /// back where they were, which is why this costs a reload rather than a re-fetch.
+    // A conversion is settled when it is asked for, so changing one means a fresh start
+    // from the point the last one had reached.
     pub(super) fn choose_quality(&mut self, quality: Quality) {
         self.how.quality = quality;
         self.back();
@@ -221,8 +188,6 @@ impl App {
         });
     }
 
-    /// `player` covers mpv being up before it has reported anything; `playing` covers a
-    /// cast session this run did not launch. Either one means a switch would strand it.
     pub(super) fn busy_playing(&self) -> Option<String> {
         (self.player.is_some() || self.playing.is_some())
             .then(|| "stop playback before switching servers".into())
@@ -235,8 +200,6 @@ impl App {
         let Some(Row::Item(item)) = screen.selected() else {
             return;
         };
-        // Which list the item was chosen from decides what follows it, so a track picked
-        // out of a mix queues the mix rather than its album.
         let request = match &screen.source {
             Source::Playlist(id) => {
                 playback::Request::from_playlist(&self.server, item, id.clone())
@@ -252,8 +215,6 @@ impl App {
     pub(super) fn launch(&mut self, request: playback::Request) {
         self.status = Some(format!("starting {}", request.entry.title));
         self.stop_player();
-        // A new playback, and so a new epoch: whatever the last one still has to say is
-        // about a playback that is over.
         self.epoch += 1;
         self.player = Some(playback::play(
             self.server.clone(),
@@ -264,16 +225,8 @@ impl App {
         ));
     }
 
-    /// Tear down any running mpv without blocking the draw loop. The task still posts
-    /// its `stopped` ping on the way out.
-    /// Whether something is the current playback's news, or a replaced one's.
-    ///
-    /// Replacing a playback does not stop the task behind the old one; it finishes in its
-    /// own time and reports as it goes. Taken at face value its ending would clear the
-    /// playback that replaced it - and clearing `player` drops the new `Handle`, whose
-    /// dropped stop-signal is exactly what tells that session to shut mpv down. So the
-    /// symptom of getting this wrong is that starting something while something else is
-    /// playing kills the new one a moment after it starts.
+    // The task behind a replaced playback finishes in its own time and reports as it
+    // goes; taken at face value its ending would clear the playback that replaced it.
     pub(super) fn is_current(&self, epoch: Epoch) -> bool {
         epoch == self.epoch
     }
@@ -300,8 +253,6 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    /// Casting is optional, so every path that touches the timeline has to cope with
-    /// there not being one.
     #[tokio::test]
     async fn playback_works_the_same_when_nothing_is_castable() {
         let (mut app, _rx) = test_app();
@@ -365,8 +316,6 @@ mod tests {
             duration_ms: 1000,
         }));
 
-        // Clearing `playing` here would drop the handle that keeps mpv alive, so
-        // pressing `>` would kill the player instead of stepping an episode.
         assert!(
             app.playing.is_some(),
             "the player is still running, on the next episode"
@@ -381,7 +330,6 @@ mod tests {
         );
     }
 
-    // Ending playback refetches the home screen, which needs a runtime to spawn on.
     #[tokio::test]
     async fn progress_updates_are_ignored_once_playback_has_ended() {
         let (mut app, _rx) = test_app();
@@ -401,7 +349,6 @@ mod tests {
         assert!(app.playing.is_none());
     }
 
-    // Ending playback refetches the home screen, which needs a runtime to spawn on.
     #[tokio::test]
     async fn finishing_an_item_marks_it_watched_in_the_loaded_rows() {
         let (mut app, _rx) = test_app();
@@ -427,7 +374,6 @@ mod tests {
         fill_home(&mut app);
 
         press(&mut app, KeyCode::Char('w'));
-        // The scrobble cannot reach a real server, so it reports instead of refreshing.
         app.shutdown().await;
 
         let mut reported = 0;
@@ -442,7 +388,6 @@ mod tests {
         );
     }
 
-    // Ending playback refetches the home screen, which needs a runtime to spawn on.
     #[tokio::test]
     async fn stopping_partway_records_the_resume_point() {
         let (mut app, _rx) = test_app();
@@ -504,18 +449,12 @@ mod tests {
         assert_eq!(watched(&app), (false, None), "and it stays unwatched");
     }
 
-    /// Replacing a playback does not stop the task behind the old one, and its ending
-    /// arrives *after* the new one has started. Taken at face value it clears the playback
-    /// that replaced it - and clearing `player` drops the new handle, whose dropped
-    /// stop-signal is what tells that session to shut mpv down. The symptom is a new
-    /// playback that dies a moment after it starts.
     #[tokio::test]
     async fn a_replaced_playbacks_ending_does_not_stop_the_one_that_replaced_it() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(started("Andor"));
 
-        // What `launch` does when something is started over the top of something else.
         let replaced = app.epoch;
         app.epoch += 1;
         app.handle(started("Andor"));
@@ -532,7 +471,6 @@ mod tests {
             "the old playback's ending is not the new one's"
         );
 
-        // And the current one's ending still clears, or nothing ever would.
         app.handle(Msg::Playback(Playback::Ended {
             id: "1".into(),
             position_ms: 61_000,
@@ -542,8 +480,6 @@ mod tests {
         assert!(app.playing.is_none());
     }
 
-    /// Restarting the same item at a different quality is exactly the case that cannot be
-    /// told apart by asking which item the ending names.
     #[tokio::test]
     async fn a_failure_from_a_replaced_playback_does_not_stop_the_new_one_either() {
         let (mut app, _rx) = test_app();
@@ -566,8 +502,6 @@ mod tests {
         );
     }
 
-    /// The ladder is ours rather than the server's, so it is there without anything being
-    /// fetched - and it says which rung is in force.
     #[tokio::test]
     async fn the_quality_menu_is_the_ladder_with_what_is_in_force_marked() {
         let (mut app, _rx) = test_app();
@@ -588,8 +522,6 @@ mod tests {
         assert!(rows.contains(&"* 4 Mbps 720p".to_string()), "{rows:?}");
     }
 
-    /// Picking a rung is a playback setting rather than a narrowing of a list, so it has
-    /// to work from anywhere - including home, where there is no library to refine.
     #[tokio::test]
     async fn picking_a_rung_changes_what_is_asked_for_from_then_on() {
         let (mut app, _rx) = test_app();
@@ -607,8 +539,6 @@ mod tests {
         );
     }
 
-    /// A conversion is settled when it is asked for, so changing one means asking for
-    /// another and picking up where the first left off.
     #[tokio::test]
     async fn changing_quality_mid_playback_starts_again_where_the_viewer_was() {
         let (mut app, _rx) = test_app();
@@ -628,8 +558,6 @@ mod tests {
         assert_eq!(app.status.as_deref(), Some("restarting at 20 Mbps 1080p"));
     }
 
-    /// The restart has to be of the thing that was playing, fetched fresh so that the new
-    /// stream is built from the same item rather than from whatever row is on screen.
     #[tokio::test]
     async fn the_restart_fetches_the_item_that_was_playing() {
         let plex = MockServer::start().await;
@@ -651,7 +579,6 @@ mod tests {
         settle(&mut app, &mut rx, "the restart", |app| app.pending == 0).await;
     }
 
-    /// Nothing is playing, so there is nothing to restart and nothing to fetch.
     #[tokio::test]
     async fn changing_quality_with_nothing_playing_only_changes_the_setting() {
         let (mut app, _rx) = test_app();

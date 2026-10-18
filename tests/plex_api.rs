@@ -1,5 +1,3 @@
-//! Integration tests for the Plex HTTP layer, against a stub server.
-
 use std::time::{Duration, Instant};
 
 use shelfmpv::media::Change;
@@ -35,7 +33,6 @@ fn resource(connections: Vec<Connection>, access_token: Option<&str>) -> Resourc
     }
 }
 
-/// A port nothing is listening on, so a probe fails fast instead of hanging.
 async fn closed_port_url() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -103,7 +100,6 @@ async fn connect_skips_a_dead_connection_and_keeps_the_next_one() {
     let stub = MockServer::start().await;
     identity_ok(&stub).await;
 
-    // The dead one is local, so ranking tries it first.
     let dead = connection(&closed_port_url().await, true);
     let live = connection(&stub.uri(), false);
     let resource = resource(vec![live, dead], Some("SERVER_TOKEN"));
@@ -177,7 +173,6 @@ async fn a_non_success_probe_is_not_treated_as_reachable() {
     assert!(format!("{error:#}").contains("401"));
 }
 
-/// Connects to a stub and hands back the `Server` plus the stub it is bound to.
 async fn connected() -> (MockServer, shelfmpv::plex::Server) {
     let stub = MockServer::start().await;
     identity_ok(&stub).await;
@@ -245,7 +240,6 @@ async fn unpaginated_requests_omit_the_container_headers() {
     assert!(!request.headers.contains_key("X-Plex-Container-Start"));
 }
 
-/// `/identity`, which connecting asks, does not carry the name; the root does.
 #[tokio::test]
 async fn the_server_is_named_as_its_owner_named_it() {
     let (stub, server) = connected().await;
@@ -376,7 +370,6 @@ async fn polling_gives_up_once_the_pin_expires() {
         id: 1,
         code: "X".into(),
         auth_token: None,
-        // The deadline is checked before each poll, so one interval is enough to trip it.
         expires_in: 1,
     };
 
@@ -419,7 +412,6 @@ async fn a_server_error_during_validation_never_discards_the_token() {
         .mount(&stub)
         .await;
 
-    // Must be an error, not Ok(false), or a plex.tv outage would log the user out.
     let error = auth::validate(&http(&stub), "GOOD")
         .await
         .expect_err("503 must not read as invalid");
@@ -473,8 +465,6 @@ async fn a_whole_season_of_stream_details_costs_one_request() {
     assert_eq!(container.items.len(), 2);
 }
 
-/// The documented path answers with the hub, not the items, so the client has to reach
-/// inside it. Reading the outer `Item` would quietly show an empty shelf.
 #[tokio::test]
 async fn continue_watching_unwraps_the_hub_the_documented_path_returns() {
     let (mock, server) = connected().await;
@@ -504,7 +494,6 @@ async fn continue_watching_unwraps_the_hub_the_documented_path_returns() {
     assert_eq!(titles, ["One", "Two"]);
 }
 
-/// Nothing left to continue is an empty hub list, not an error.
 #[tokio::test]
 async fn continue_watching_with_nothing_in_it_is_empty_rather_than_a_failure() {
     let (mock, server) = connected().await;
@@ -520,8 +509,6 @@ async fn continue_watching_with_nothing_in_it_is_empty_rather_than_a_failure() {
     assert!(container.items.is_empty());
 }
 
-/// Markers are left out of the response unless the request asks for them, and the ask
-/// is a query parameter that appears nowhere in Plex's published API description.
 #[tokio::test]
 async fn a_metadata_fetch_asks_for_intro_markers_and_reads_them_back() {
     let (mock, server) = connected().await;
@@ -550,7 +537,6 @@ async fn a_metadata_fetch_asks_for_intro_markers_and_reads_them_back() {
     assert_eq!(markers[1].end_ms, Some(30_000));
 }
 
-/// An item with no markers must still deserialise, since most things have none.
 #[tokio::test]
 async fn an_item_without_markers_is_not_a_failure() {
     let (mock, server) = connected().await;
@@ -652,7 +638,6 @@ async fn a_remembered_address_that_rejects_the_token_is_not_reused() {
 
 #[tokio::test]
 async fn a_remembered_address_that_has_gone_away_is_not_reused() {
-    // Nothing is listening on this port, so the probe fails rather than hanging.
     assert!(
         Http::new("test-client")
             .expect("client builds")
@@ -663,8 +648,6 @@ async fn a_remembered_address_that_has_gone_away_is_not_reused() {
     );
 }
 
-/// Accepts connections and then says nothing, so a probe waits out its timeout rather
-/// than failing immediately the way a closed port does.
 async fn blackhole_url() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

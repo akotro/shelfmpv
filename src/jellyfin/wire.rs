@@ -1,19 +1,10 @@
-//! Jellyfin's JSON, and what it becomes.
-//!
-//! Everything here is private to the Jellyfin half: past `From`, the rest of the program
-//! sees only `media`'s vocabulary. The field names are the server's own (`PascalCase`),
-//! and every field is optional, because what arrives depends on what `fields=` asked for
-//! and an absent field is not an error.
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer};
 
 use crate::media;
 
-/// Jellyfin counts time in ticks of a hundred nanoseconds, the .NET unit, where everything
-/// else here counts milliseconds. Converting in one place, both ways, is what keeps a
-/// position from coming back ten thousand times too big.
+// Jellyfin counts time in .NET ticks of a hundred nanoseconds; the rest counts milliseconds.
 const TICKS_PER_MS: i64 = 10_000;
 
 pub fn ms(ticks: i64) -> i64 {
@@ -24,7 +15,7 @@ pub fn ticks(ms: i64) -> i64 {
     ms * TICKS_PER_MS
 }
 
-/// A list the server may send as `null` rather than leave out.
+// The server may send a list as `null` rather than leave it out.
 fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -33,7 +24,6 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// What `/Items` and the routes shaped like it answer with.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct QueryResult {
@@ -57,7 +47,6 @@ impl QueryResult {
     }
 }
 
-/// One `BaseItemDto`: a film, a series, a season, a library, a playlist - anything.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Item {
@@ -65,7 +54,6 @@ pub struct Item {
     pub name: Option<String>,
     #[serde(rename = "Type")]
     pub kind: Option<String>,
-    /// Set only on a library root: `movies`, `tvshows`, `music`.
     pub collection_type: Option<String>,
     pub media_type: Option<String>,
     pub overview: Option<String>,
@@ -104,7 +92,7 @@ pub struct Item {
     #[serde(default, deserialize_with = "nullable")]
     pub parent_backdrop_image_tags: Vec<String>,
 
-    /// Absent unless asked for, which is not the same as there being none.
+    // Absent unless asked for; not the same as there being none.
     pub media_sources: Option<Vec<MediaSource>>,
 }
 
@@ -115,8 +103,6 @@ pub struct Named {
     pub name: Option<String>,
 }
 
-/// What `/Items/Filters` lists: the older of the two routes, and the only one with years
-/// and content ratings. Its genres are names, which the newer route supersedes with ids.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Filters {
@@ -128,8 +114,6 @@ pub struct Filters {
     pub years: Vec<i64>,
 }
 
-/// What `/Items/Filters2` lists: genres with their ids, and the languages spoken and
-/// subtitled, none of which the older route has.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Filters2 {
@@ -141,8 +125,6 @@ pub struct Filters2 {
     pub subtitle_languages: Vec<Language>,
 }
 
-/// A language as a filter names it: `Value` is the code the server is told, `Name` the
-/// words to show.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Language {
@@ -150,20 +132,16 @@ pub struct Language {
     pub value: Option<String>,
 }
 
-/// What this viewer has done with an item.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct UserData {
     pub playback_position_ticks: Option<i64>,
     pub play_count: Option<i64>,
-    /// A real boolean, where Plex leaves you to infer it from a count.
     pub played: Option<bool>,
     pub unplayed_item_count: Option<i64>,
     pub last_played_date: Option<String>,
 }
 
-/// One version of an item. Jellyfin does not tell a version apart from its file, so this
-/// becomes both a `Media` and its one `Part`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct MediaSource {
@@ -171,40 +149,31 @@ pub struct MediaSource {
     pub path: Option<String>,
     pub container: Option<String>,
     pub size: Option<i64>,
-    /// Bits per second, where Plex says kilobits.
+    // Bits per second, where Plex says kilobits.
     pub bitrate: Option<i64>,
     pub run_time_ticks: Option<i64>,
     #[serde(default, deserialize_with = "nullable")]
     pub media_streams: Vec<MediaStream>,
-    /// The tracks the server would start this viewer on, weighing their language and
-    /// subtitle settings and what they picked last time. Named by stream index. The audio
-    /// one is there whenever the server made a choice for a file with sound, so a subtitle
-    /// missing beside it is the server choosing none. A file with no sound has only the
-    /// subtitle to say a choice was made.
+    /// The server's choice of tracks, by stream index. The audio one is set whenever the
+    /// server chose for a file with sound, so a subtitle missing beside it means "none".
     pub default_audio_stream_index: Option<i64>,
     pub default_subtitle_stream_index: Option<i64>,
 
-    // Only in a `PlaybackInfo` answer: what the server will do with the file for us.
     pub supports_direct_play: Option<bool>,
     pub supports_direct_stream: Option<bool>,
     pub supports_transcoding: Option<bool>,
-    /// A path on the server, query and all, to fetch a conversion from.
     pub transcoding_url: Option<String>,
 }
 
-/// What `PlaybackInfo` settled: the versions it will serve and how, and the name of the
-/// play every later report about it has to carry.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PlaybackInfo {
     #[serde(default, deserialize_with = "nullable")]
     pub media_sources: Vec<MediaSource>,
     pub play_session_id: Option<String>,
-    /// Set when the server refused, and then usually with no sources at all.
     pub error_code: Option<String>,
 }
 
-/// `/MediaSegments/{id}`: the marked stretches of one file.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Segments {
@@ -212,7 +181,6 @@ pub struct Segments {
     pub items: Vec<Segment>,
 }
 
-/// One stretch of a file somebody marked: an intro, the credits.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Segment {
@@ -223,8 +191,6 @@ pub struct Segment {
 }
 
 impl Segment {
-    /// As a marker, in the names Plex gives the two kinds it also has, so there is one
-    /// vocabulary to skip by. `None` for a kind nothing here skips.
     pub fn marker(self) -> Option<media::Marker> {
         let kind = match self.kind.as_deref()? {
             "Intro" => "intro",
@@ -254,11 +220,8 @@ pub struct MediaStream {
     pub is_default: Option<bool>,
     pub is_external: Option<bool>,
     pub delivery_url: Option<String>,
-    /// How `PlaybackInfo` means a subtitle to reach the player: `External` as a file of
-    /// its own at `DeliveryUrl`, `Encode` burned into the picture.
     pub delivery_method: Option<String>,
-    /// Where a sidecar lives. A url for a subtitle held somewhere else entirely, which is
-    /// what `IsExternalUrl` says.
+    // A url to another server when `IsExternalUrl` is set.
     pub path: Option<String>,
     pub is_external_url: Option<bool>,
     pub width: Option<i64>,
@@ -272,14 +235,11 @@ pub struct MediaStream {
     pub video_range_type: Option<String>,
 }
 
-/// One entry of `/Sessions`: somebody's client, and what it is playing if anything.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Session {
     pub user_name: Option<String>,
-    /// The application - `Jellyfin Web`, `jellyfin-mpv-shim`.
     pub client: Option<String>,
-    /// The machine, as its owner named it.
     pub device_name: Option<String>,
     pub now_playing_item: Option<Item>,
     pub play_state: Option<PlayState>,
@@ -293,8 +253,6 @@ pub struct PlayState {
 }
 
 impl Session {
-    /// The item being played, carrying who is playing it and where - which is what makes
-    /// it a session rather than a library row. Nothing for a client that is idle.
     pub fn playing(self) -> Option<media::Item> {
         let mut item = media::Item::from(self.now_playing_item?);
         let state = self.play_state.unwrap_or_default();
@@ -314,19 +272,16 @@ impl Session {
     }
 }
 
-/// `/System/Info/Public`, which answers without signing in.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PublicInfo {
-    /// What the server is, whatever address it is reached at. What config is keyed by.
     pub id: String,
     pub server_name: Option<String>,
     pub version: Option<String>,
-    // `LocalAddress` is deliberately not read. It is the address the server bound, which
-    // behind a proxy is loopback: an address nobody but the server can reach.
+    // `LocalAddress` is deliberately not read: behind a proxy it is loopback, an address
+    // nobody but the server can reach.
 }
 
-/// What signing in hands back, whichever way it was done.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Authenticated {
@@ -342,7 +297,6 @@ pub struct SignedIn {
     pub name: Option<String>,
 }
 
-/// `/Users/Me`, for the one thing home needs from it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Me {
@@ -352,14 +306,11 @@ pub struct Me {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct UserConfiguration {
-    /// Libraries the viewer asked to keep off home's Latest rows. The server applies this
-    /// itself to everything but the per-library Latest query, which is why we have to.
+    // The server applies this everywhere but the per-library Latest query, so we filter too.
     #[serde(default, deserialize_with = "nullable")]
     pub latest_items_excludes: Vec<String>,
 }
 
-/// The server's `Type` in the words the rest of the program already uses. Anything not
-/// listed keeps its own name, lowercased, and is played rather than opened.
 pub fn kind(wire: &str) -> String {
     match wire {
         "Movie" => "movie",
@@ -376,8 +327,6 @@ pub fn kind(wire: &str) -> String {
     .to_string()
 }
 
-/// The name for a dynamic range, as Plex's parser composes it out of flags. Jellyfin
-/// has already done the composing; this only spells the answer the same way.
 pub fn range(wire: &str) -> Option<String> {
     let named = match wire {
         "HDR10" => "HDR10",
@@ -386,17 +335,12 @@ pub fn range(wire: &str) -> Option<String> {
         "DOVIWithHDR10" => "DoVi/HDR10",
         "DOVIWithHDR10Plus" | "DOVIWithELHDR10Plus" => "DoVi/HDR10+",
         "DOVIWithHLG" => "DoVi/HLG",
-        // Profile 5 and the SDR-compatible profiles have no HDR base layer to name.
         "DOVI" | "DOVIWithSDR" | "DOVIWithEL" => "DoVi",
-        // `SDR`, `Unknown`, `DOVIInvalid` and whatever a later server invents.
         _ => return None,
     };
     Some(named.to_string())
 }
 
-/// An ISO 8601 timestamp as Unix seconds. Jellyfin writes UTC with up to seven fractional
-/// digits (`2024-05-01T12:34:56.1234567Z`); the fraction is dropped, and anything that is
-/// not that shape reads as no date rather than a wrong one.
 pub fn unix_seconds(stamp: &str) -> Option<i64> {
     let (date, time) = stamp.split_once('T')?;
     let mut date = date.splitn(3, '-').map(|part| part.parse::<i64>().ok());
@@ -409,7 +353,7 @@ pub fn unix_seconds(stamp: &str) -> Option<i64> {
         return None;
     }
 
-    // Days from the civil calendar, after Howard Hinnant's `days_from_civil`.
+    // Howard Hinnant's `days_from_civil`.
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -420,16 +364,11 @@ pub fn unix_seconds(stamp: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// Where an image lives. The tag is a hash of the image, so asking with it makes the
-/// address change when the picture does, and nothing stale is ever shown.
 fn art(id: &str, kind: &str, tag: &str) -> media::Art {
     media::Art::new(format!("/Items/{id}/Images/{kind}?tag={tag}"))
 }
 
 impl Item {
-    /// The poster, falling back the way every Jellyfin client does: the item's own, then
-    /// its series' or album's, then its parent's thumbnail. An episode with no still of its
-    /// own shows the series poster.
     fn poster(&self) -> Option<media::Art> {
         if let (Some(id), Some(tag)) = (&self.id, self.image_tags.get("Primary")) {
             return Some(art(id, "Primary", tag));
@@ -446,8 +385,6 @@ impl Item {
         None
     }
 
-    /// The backdrop: the item's own, else the one its series lends it. A season carries
-    /// its series' backdrop with no `fields=` at all.
     fn backdrop(&self) -> Option<media::Art> {
         if let (Some(id), Some(tag)) = (&self.id, self.backdrop_image_tags.first()) {
             return Some(art(id, "Backdrop", tag));
@@ -482,9 +419,6 @@ impl From<Item> for media::Item {
             .first()
             .and_then(|artist| artist.id.clone());
 
-        // Parentage counted in levels the way Plex counts it, since that is what titles
-        // and queues read: one up from a season is its series, one up from an album its
-        // artist, and an episode or a track is two levels down from those.
         let (parent_id, parent_title, grandparent_id, grandparent_title) = match kind.as_deref() {
             Some("season") => (wire.series_id, wire.series_name, None, None),
             Some("album") => (artist_id, wire.album_artist, None, None),
@@ -496,13 +430,11 @@ impl From<Item> for media::Item {
                 wire.series_name,
             ),
         };
-        // Only a count of what is left is sent, so what was watched is the difference.
         let played_leaves = wire
             .recursive_item_count
             .zip(user.unplayed_item_count)
             .map(|(all, left)| (all - left).max(0));
-        // Nothing here says how many times a thing was watched without a count, so a real
-        // `Played` with no count still has to read as watched to `is_watched`.
+        // A real `Played` with no count still has to read as watched.
         let play_count = match (user.play_count, user.played) {
             (Some(count), Some(true)) => Some(count.max(1)),
             (None, Some(true)) => Some(1),
@@ -510,7 +442,6 @@ impl From<Item> for media::Item {
         };
 
         Self {
-            // Somewhere `at` can open again, which is how a playback is restarted.
             path: wire.id.as_ref().map(|id| format!("/Items?ids={id}")),
             id: wire.id,
             queue_id: None,
@@ -524,8 +455,7 @@ impl From<Item> for media::Item {
             grandparent_title,
             index: wire.index_number,
             year: wire.production_year,
-            // The file's own length first. An item played from a `.strm` carries none of its
-            // own, and an alternate version's item says how long the main version is.
+            // The file's own length first: a `.strm` item carries none of its own.
             duration_ms: media
                 .iter()
                 .find_map(|media| media.duration_ms)
@@ -556,8 +486,6 @@ impl From<MediaSource> for media::Media {
     fn from(wire: MediaSource) -> Self {
         let mut streams: Vec<media::Stream> =
             wire.media_streams.iter().map(media::Stream::from).collect();
-        // The server's choice outranks the file's own flags, which know nothing of the
-        // viewer, where it has made one.
         let audio = wire.default_audio_stream_index;
         let subtitle = wire.default_subtitle_stream_index;
         if audio.is_some() || subtitle.is_some() {
@@ -574,7 +502,6 @@ impl From<MediaSource> for media::Media {
             .media_streams
             .iter()
             .find(|stream| stream.kind.as_deref() == Some("Video"));
-        // The track that plays unless asked otherwise, which is the one worth describing.
         let audio = {
             let audio = wire
                 .media_streams
@@ -618,9 +545,6 @@ impl From<MediaSource> for media::Media {
     }
 }
 
-/// One version, named for the item it belongs to - which it cannot do by itself, since a
-/// source does not say whose it is and both its file and its sidecars are fetched by the
-/// item's id.
 fn version(source: MediaSource, item: &str, audio: bool) -> media::Media {
     let source_id = source.id.clone().unwrap_or_default();
     let sidecars: HashMap<String, String> = source
@@ -648,12 +572,8 @@ fn version(source: MediaSource, item: &str, audio: bool) -> media::Media {
     media
 }
 
-/// Where to fetch a subtitle that is its own file, for a stream that is one.
-///
 /// A plain item answer leaves `DeliveryUrl` empty - only `PlaybackInfo` fills it in - so
-/// the route is built here. Left unset, a sidecar would read as a track inside the file and
-/// shift the count of every subtitle after it. One that lives on another server entirely is
-/// fetched from there, which is its own `Path`.
+/// the route is built here. A subtitle on another server is fetched from its own `Path`.
 fn sidecar(stream: &MediaStream, item: &str, source: &str) -> Option<String> {
     if stream.kind.as_deref() != Some("Subtitle") || stream.is_external != Some(true) {
         return None;
@@ -675,7 +595,6 @@ fn sidecar(stream: &MediaStream, item: &str, source: &str) -> Option<String> {
     ))
 }
 
-/// `16:9` as a number, the way Plex sends it.
 fn aspect(ratio: &str) -> Option<f64> {
     let (width, height) = ratio.split_once(':')?;
     let (width, height) = (
@@ -688,20 +607,17 @@ fn aspect(ratio: &str) -> Option<f64> {
 impl From<&MediaStream> for media::Stream {
     fn from(wire: &MediaStream) -> Self {
         Self {
-            // Jellyfin picks tracks by their index in the file, so the index is the id.
             id: wire.index.map(|index| index.to_string()),
             kind: match wire.kind.as_deref() {
                 Some("Video") => Some(media::Track::Video),
                 Some("Audio") => Some(media::Track::Audio),
                 Some("Subtitle") => Some(media::Track::Subtitle),
-                // `EmbeddedImage` (cover art) and `Data` are nothing anyone plays.
                 _ => None,
             },
             codec: wire.codec.clone(),
             language: None,
             language_tag: wire.language.clone(),
             title: wire.display_title.clone(),
-            // The file's own default, until the source says what the server would choose.
             selected: wire.is_default,
             external: match wire.is_external {
                 Some(true) => wire.delivery_url.clone(),
@@ -724,7 +640,6 @@ mod tests {
         for ms_in in [0, 1, 999, 1_234_567, 7_200_000] {
             assert_eq!(ms(ticks(ms_in)), ms_in);
         }
-        // A real `RunTimeTicks`: 42 minutes and a bit.
         assert_eq!(ms(25_200_123_456), 2_520_012);
     }
 
@@ -761,8 +676,6 @@ mod tests {
         assert_eq!(kind("BoxSet"), "boxset");
     }
 
-    /// An episode as `/Shows/{id}/Episodes` sends it: no still of its own, parentage by
-    /// name, and user data as ticks.
     #[test]
     fn an_episode_reads_its_parentage_position_and_the_series_poster() {
         let wire: Item = serde_json::from_value(serde_json::json!({
@@ -789,7 +702,6 @@ mod tests {
         );
     }
 
-    /// `Played` is the truth. A count of zero beside it is the server not having counted.
     #[test]
     fn played_without_a_count_is_still_watched() {
         let wire: Item = serde_json::from_value(serde_json::json!({
@@ -799,8 +711,6 @@ mod tests {
         assert!(media::Item::from(wire).is_watched());
     }
 
-    /// An album and a season are one level down, so their artist and series are their
-    /// parent - which is what puts `Artist - Album` and `Show - Season 1` on a row.
     #[test]
     fn an_album_and_a_season_are_titled_by_what_they_belong_to() {
         let album: Item = serde_json::from_value(serde_json::json!({
@@ -833,7 +743,6 @@ mod tests {
         assert_eq!((item.leaves, item.played_leaves), (Some(10), Some(7)));
     }
 
-    /// A track's parentage is its album and artist, not a season and series.
     #[test]
     fn a_track_hangs_off_its_album() {
         let wire: Item = serde_json::from_value(serde_json::json!({
@@ -855,9 +764,6 @@ mod tests {
         );
     }
 
-    /// A version's file is fetched by the item's id and the version's, and a sidecar the
-    /// item answer gave no url for is given the route the server serves it at. A listing
-    /// that left the files out says so, rather than reading as an item with none.
     #[test]
     fn a_version_is_named_where_it_can_be_fetched() {
         let wire: Item = serde_json::from_value(serde_json::json!({
@@ -900,7 +806,6 @@ mod tests {
         assert!(media::Item::from(row).files_unknown);
     }
 
-    /// Which tracks of a file are on, where the server has said.
     fn chosen(source: serde_json::Value) -> (Vec<i64>, Option<String>) {
         let wire: Item = serde_json::from_value(serde_json::json!({
             "Id": "m1", "Type": "Movie", "MediaSources": [source]
@@ -926,8 +831,6 @@ mod tests {
         { "Type": "Subtitle", "Index": 4, "Codec": "ass" }
     ]"#;
 
-    /// The server weighs the viewer's languages, subtitle mode and last choice, none of
-    /// which the file's flags know about.
     #[test]
     fn the_servers_choice_of_tracks_outranks_the_files_own_flags() {
         let streams: serde_json::Value = serde_json::from_str(STREAMS).unwrap();
@@ -956,8 +859,6 @@ mod tests {
         assert_eq!(audio.as_deref(), Some("ac3"));
     }
 
-    /// A file with no sound has no audio for the server to choose, which leaves the
-    /// subtitle alone to say it chose - a subtitle file beside a silent video, say.
     #[test]
     fn the_servers_subtitle_is_taken_for_a_file_with_no_sound() {
         let (on, _) = chosen(serde_json::json!({
@@ -970,8 +871,6 @@ mod tests {
         assert_eq!(on, [0]);
     }
 
-    /// One media source is both the version and its file, and its streams are named by
-    /// type rather than numbered.
     #[test]
     fn a_media_source_describes_the_file_and_its_streams() {
         let wire: Item = serde_json::from_value(serde_json::json!({

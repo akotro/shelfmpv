@@ -1,31 +1,14 @@
-//! Plex's own shapes, and how they become the neutral model.
-//!
-//! Everything in here is named the way Plex names it - `ratingKey`, `viewOffset`, a
-//! stream type that is the number 3 - so that the spelling stops at this module. Nothing
-//! outside `src/plex/` sees these structs; they are parsed and then turned into
-//! `crate::media` types on the way past.
-//!
-//! The exceptions are `Container`, `Directory` and `Hub`, which are still handed out
-//! whole because nothing has been built yet to replace them. They are the list of what
-//! is left to do.
-
 use serde::{Deserialize, Deserializer};
 
 use super::de;
 use crate::media;
 
-/// Every Plex response is `{"MediaContainer": {...}}`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Envelope {
     #[serde(rename = "MediaContainer")]
     pub media_container: Container,
 }
 
-/// One Plex response, whatever was asked for.
-///
-/// Plex answers every question with the same envelope, so most of these are empty most
-/// of the time: a library listing fills `items`, a sorts menu fills `directories`, a
-/// playback decision fills nothing but the verdict.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Container {
@@ -39,22 +22,16 @@ pub struct Container {
     pub title1: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub title2: Option<String>,
-    /// The server's own identity, from `/identity`. Play queues are built from a URI
-    /// naming the server, and the wrong name there is not an error, only an empty queue.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub machine_identifier: Option<String>,
-    /// What the server's owner named it, from the root. `/identity` does not say.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub friendly_name: Option<String>,
 
-    /// Plex writes these with a capital `ID`, which is not what `camelCase` produces
-    /// from the field name. Named outright, because getting it wrong is not an error -
-    /// the field simply never arrives.
+    // `camelCase` would not produce `playQueueID`; a wrong rename is silently absent.
     #[serde(default, rename = "playQueueID", deserialize_with = "de::opt_i64")]
     pub play_queue_id: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     pub play_queue_version: Option<i64>,
-    /// How long the queue really is. The reply to creating one is only a window onto it.
     #[serde(default, deserialize_with = "de::opt_i64")]
     pub play_queue_total_count: Option<i64>,
     #[serde(
@@ -64,9 +41,6 @@ pub struct Container {
     )]
     pub play_queue_selected_item_id: Option<i64>,
 
-    /// What the server made of a request to play something. With `hasMDE=1` the answer
-    /// arrives in the `mde` pair; without it, in the `general` pair. Neither is promised,
-    /// so a container carrying no verdict at all is a server that did not object.
     #[serde(default, deserialize_with = "de::opt_i64")]
     pub mde_decision_code: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -85,13 +59,10 @@ pub struct Container {
 }
 
 impl Container {
-    /// Parse a whole Plex answer. Fixtures and tests reach for this; the client has its
-    /// own path through `read`, which adds the context of what was being asked for.
     pub fn parse(json: &str) -> serde_json::Result<Self> {
         serde_json::from_str::<Envelope>(json).map(|envelope| envelope.media_container)
     }
 
-    /// The page of items, in the words the rest of the program uses.
     pub fn page(self) -> media::PageItems {
         media::PageItems {
             items: self.items,
@@ -103,18 +74,12 @@ impl Container {
         }
     }
 
-    /// Total item count for pagination, falling back to `size` when the server omits
-    /// `totalSize` (it only appears on paginated endpoints).
     pub fn total(&self) -> i64 {
         self.total_size.or(self.size).unwrap_or(0)
     }
 
-    /// The orderings from `/library/sections/{id}/sorts`.
-    ///
-    /// Plex describes an ordering as a pair of keys, one for each direction, plus which of
-    /// the two it is normally wanted in. The descending one of the pair is always the
-    /// other with `:desc` on the end, so the pair collapses to a single key and a
-    /// direction here and `refined` spells the suffix back on.
+    /// Plex hands out each ordering as a key pair, the descending one being the other
+    /// with `:desc` on the end.
     pub fn sorts(self) -> Vec<media::Sort> {
         self.directories
             .into_iter()
@@ -128,10 +93,6 @@ impl Container {
             .collect()
     }
 
-    /// What a section can be narrowed by, from `/library/sections/{id}/filters`.
-    ///
-    /// A `boolean` facet has no list of values behind it: there is only the one choice, so
-    /// picking the facet is picking it. Everything else lists its values at its own key.
     pub fn facets(self) -> Vec<media::Facet> {
         self.directories
             .into_iter()
@@ -149,9 +110,7 @@ impl Container {
             .collect()
     }
 
-    /// The letters from `/library/sections/{id}/firstCharacter`. The server's key is
-    /// already escaped for a path segment, so it is carried as given rather than rebuilt
-    /// from the label.
+    /// The server's key is already escaped as a path segment; carried as given.
     pub fn letters(self) -> Vec<media::Letter> {
         self.directories
             .into_iter()
@@ -164,10 +123,6 @@ impl Container {
             .collect()
     }
 
-    /// The libraries, from `/library/sections`.
-    ///
-    /// A library with no key is dropped rather than shown: there would be nothing to open
-    /// when the row was picked, and a row that does nothing is worse than no row.
     pub fn sections(self) -> Vec<media::Section> {
         self.directories
             .into_iter()
@@ -181,12 +136,10 @@ impl Container {
             .collect()
     }
 
-    /// The shelves, from wherever shelves were asked for - home, a library, or a search.
     pub fn shelves(self) -> Vec<media::Shelf> {
         self.hubs.into_iter().map(media::Shelf::from).collect()
     }
 
-    /// One facet's values, from wherever the facet said they were listed.
     pub fn choices(self) -> Vec<media::Choice> {
         self.directories
             .into_iter()
@@ -200,8 +153,6 @@ impl Container {
     }
 }
 
-/// Items arrive as Plex writes them and leave as the program says them, so no caller
-/// ever holds a `Metadata`.
 fn items<'de, D>(deserializer: D) -> Result<Vec<media::Item>, D::Error>
 where
     D: Deserializer<'de>,
@@ -225,14 +176,10 @@ pub struct Directory {
     pub kind: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub agent: Option<String>,
-    /// On `/library/sections/{id}/filters`, the query parameter this facet narrows by.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub filter: Option<String>,
-    /// `string` and `integer` facets list their possible values at `key`. A `boolean` one
-    /// has no list: there is only the one choice, so picking the facet is picking it.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub filter_type: Option<String>,
-    /// Which way round a sort is normally wanted: newest first, but titles A to Z.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub default_direction: Option<String>,
 }
@@ -244,16 +191,12 @@ pub struct Hub {
     pub title: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub hub_identifier: Option<String>,
-    /// What kind of shelf this is, without saying which library it came from.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub context: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub hub_key: Option<String>,
-    /// Where the shelf goes on in full. `hub_key` is only the handful of items already
-    /// shown, listed again; this is the query they were taken from.
     #[serde(default, deserialize_with = "de::opt_string")]
     pub key: Option<String>,
-    /// Whether the server has more than it put on the shelf.
     #[serde(default, deserialize_with = "de::opt_bool")]
     pub more: Option<bool>,
     #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
@@ -267,16 +210,8 @@ pub struct Hub {
 }
 
 impl From<Hub> for media::Shelf {
-    /// A shelf carries three names, because the obvious one is not writable.
-    /// `hubIdentifier` carries the library's number for per-library shelves -
-    /// `movie.recentlyadded.1` - which is no good in a config file, since it changes when
-    /// libraries are added or removed. `context` says the same thing without the number,
-    /// and again without its `hub.` prefix, so `movie.recentlyadded` names that shelf on
-    /// any server.
-    ///
-    /// The `Directory` entries a search hub can carry - the people and the genres it
-    /// matched - are dropped here. They are not items, there is nothing behind one to
-    /// open, and the browser never drew them; only `shelfmpv search` printed their names.
+    // `hubIdentifier` carries the library's number, which changes when libraries are
+    // added or removed; `context` (`movie.recentlyadded`) names the shelf on any server.
     fn from(hub: Hub) -> Self {
         let mut names = Vec::new();
         names.extend(hub.hub_identifier);
@@ -300,8 +235,6 @@ impl From<Hub> for media::Shelf {
 struct Metadata {
     #[serde(default, deserialize_with = "de::opt_string")]
     rating_key: Option<String>,
-    /// A queue can hold the same item twice, so position is identified by this rather
-    /// than by `rating_key`. Only present on items that came from a play queue.
     #[serde(default, rename = "playQueueItemID", deserialize_with = "de::opt_i64")]
     play_queue_item_id: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -340,14 +273,10 @@ struct Metadata {
     viewed_leaf_count: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     child_count: Option<i64>,
-    /// Who put it out: a record label on an album, a network on a show.
     #[serde(default, deserialize_with = "de::opt_string")]
     studio: Option<String>,
-    /// `audio` or `video`, on a playlist. What it holds, which decides what kind of queue
-    /// playing out of it builds.
     #[serde(default, deserialize_with = "de::opt_string")]
     playlist_type: Option<String>,
-    /// Set on a playlist the server maintains from a query rather than one built by hand.
     #[serde(default, deserialize_with = "de::opt_bool")]
     smart: Option<bool>,
     #[serde(default, deserialize_with = "de::opt_i64")]
@@ -359,22 +288,16 @@ struct Metadata {
     thumb: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     art: Option<String>,
-    /// A playlist's artwork, which is a mosaic the server builds out of what is on it. It
-    /// has no `thumb` or `art` of its own, so this is the only picture there is.
     #[serde(default, deserialize_with = "de::opt_string")]
     composite: Option<String>,
 
     #[serde(default, rename = "Media")]
     media: Vec<Media>,
-    /// Only present when the request asked for `includeMarkers`.
     #[serde(default, rename = "Marker")]
     marker: Vec<Marker>,
 
-    /// Who is watching. Only sent by `/status/sessions`.
     #[serde(default, rename = "User")]
     user: Option<User>,
-    /// What they are watching it on. Only sent by `/status/sessions`, and the thing that
-    /// makes an item a session rather than a library row.
     #[serde(default, rename = "Player")]
     player: Option<Player>,
 }
@@ -406,12 +329,10 @@ impl From<Metadata> for media::Item {
             smart: wire.smart,
             last_played_at: wire.last_viewed_at,
             added_at: wire.added_at,
-            // Plex addresses artwork by path, so the path is the whole handle.
             poster: wire.thumb.map(media::Art::new),
             backdrop: wire.art.map(media::Art::new),
             mosaic: wire.composite.map(media::Art::new),
             media: wire.media.into_iter().map(media::Media::from).collect(),
-            // Plex lists files with every item, so none listed is none there.
             files_unknown: false,
             markers: wire.marker.into_iter().map(media::Marker::from).collect(),
             user: wire.user.map(media::User::from),
@@ -420,7 +341,6 @@ impl From<Metadata> for media::Item {
     }
 }
 
-/// Whose session it is.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct User {
@@ -434,21 +354,14 @@ impl From<User> for media::User {
     }
 }
 
-/// The client a session is running on, as the server sees it.
-///
-/// The sibling `Session` element is deliberately not modelled: the only fields on it are
-/// bandwidth and a wan/lan label, and its `id` is a token. Nothing here is worth reading a
-/// credential next to.
+// The sibling `Session` element is deliberately not modelled: its `id` is a token.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Player {
-    /// The name of the machine, as its owner set it - `keiko`, `Pixel 7`.
     #[serde(default, deserialize_with = "de::opt_string")]
     title: Option<String>,
-    /// The application - `shelfmpv`, `Plex for Android`.
     #[serde(default, deserialize_with = "de::opt_string")]
     product: Option<String>,
-    /// `playing`, `paused` or `buffering`.
     #[serde(default, deserialize_with = "de::opt_string")]
     state: Option<String>,
 }
@@ -463,7 +376,6 @@ impl From<Player> for media::Player {
     }
 }
 
-/// A stretch of an episode the server has recognised as skippable.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Marker {
@@ -508,12 +420,8 @@ struct Media {
     aspect_ratio: Option<f64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     audio_channels: Option<i64>,
-    /// What the audio really is, past the codec: `dolby truehd + dolby atmos`, `ma + dts:x`,
-    /// `ma`, `lc`. Present at this level, so the object formats can be named without
-    /// asking for the streams.
     #[serde(default, deserialize_with = "de::opt_string")]
     audio_profile: Option<String>,
-    /// Already a label rather than a number: `24p`, `60p`, `PAL`.
     #[serde(default, deserialize_with = "de::opt_string")]
     video_frame_rate: Option<String>,
     #[serde(default, rename = "Part")]
@@ -545,7 +453,6 @@ impl From<Media> for media::Media {
 struct Part {
     #[serde(default, deserialize_with = "de::opt_string")]
     id: Option<String>,
-    /// Server-relative path to the raw file, e.g. `/library/parts/123/456/file.mkv`.
     #[serde(default, deserialize_with = "de::opt_string")]
     key: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -592,13 +499,11 @@ struct Stream {
     display_title: Option<String>,
     #[serde(default, deserialize_with = "de::opt_bool")]
     selected: Option<bool>,
-    /// Present only on external subtitle streams.
     #[serde(default, deserialize_with = "de::opt_string")]
     key: Option<String>,
 
-    /// Dolby Vision and HDR10+ are announced by flags whose names `camelCase` would never
-    /// produce, so they are named outright. Getting one wrong is not an error - the field
-    /// simply never arrives and everything quietly looks like plain HDR.
+    // Renamed outright - `camelCase` would never produce these names; a wrong rename
+    // is silently absent.
     #[serde(default, rename = "DOVIPresent", deserialize_with = "de::opt_bool")]
     dovi_present: Option<bool>,
     #[serde(
@@ -607,40 +512,22 @@ struct Stream {
         deserialize_with = "de::opt_bool"
     )]
     hdr10_plus_present: Option<bool>,
-    /// The transfer characteristic, which is what says HDR at all: `smpte2084` is PQ and
-    /// `arib-std-b67` is HLG. Anything else, `bt709` included, is ordinary range.
     #[serde(default, deserialize_with = "de::opt_string")]
     color_trc: Option<String>,
-    /// Bits per sample. On a video stream this is the colour depth, on an audio stream the
-    /// sample depth - the same word for two different things, which is why it is read off
-    /// whichever stream is being described rather than off the file.
     #[serde(default, deserialize_with = "de::opt_i64")]
     bit_depth: Option<i64>,
-    /// Audio only, in Hz.
     #[serde(default, deserialize_with = "de::opt_i64")]
     sampling_rate: Option<i64>,
-    /// What the stream itself calls its layout: `stereo`, `5.1(side)`, `7.1`. More exact
-    /// than counting the channels, but absent from every listing.
     #[serde(default, deserialize_with = "de::opt_string")]
     audio_channel_layout: Option<String>,
 }
 
-/// Transfer characteristics that mean high dynamic range.
 const PQ: &str = "smpte2084";
 const HLG: &str = "arib-std-b67";
 
 impl Stream {
-    /// How the dynamic range should be named, or `None` for ordinary range.
-    ///
-    /// Worked out from the flags rather than taken from the server's own `displayTitle`,
-    /// which reads `4K DoVi/HDR10` - it leads with the resolution, which is already shown
-    /// beside this and would read twice.
-    ///
-    /// Dolby Vision is carried over a base of HDR10 or HDR10+ rather than instead of one,
-    /// and Plex's own apps name both, so these compose rather than choosing a winner.
-    ///
-    /// This is Plex's alone: every other server hands back a name and has nothing to work
-    /// out, which is why the answer rather than the flags is what travels onwards.
+    // Dolby Vision rides over an HDR10/HDR10+ base rather than replacing it, so both
+    // are named.
     fn dynamic_range(&self) -> Option<String> {
         let dolby_vision = self.dovi_present.unwrap_or(false);
         let base = if self.hdr10_plus_present.unwrap_or(false) {
@@ -691,9 +578,6 @@ impl From<Stream> for media::Stream {
 mod tests {
     use super::*;
 
-    /// Sessions are the one listing that carries `User` and `Player`, and they are what
-    /// tells a session apart from a library row. The JSON is a cut-down copy of a real
-    /// `/status/sessions` answer.
     #[test]
     fn a_session_carries_who_is_watching_and_what_they_are_watching_on() {
         let container = Container::parse(
@@ -720,9 +604,6 @@ mod tests {
         assert_eq!(player.state.as_deref(), Some("playing"));
     }
 
-    /// The flags Plex announces dynamic range with are not names `camelCase` produces, so
-    /// a wrong guess is silent: the field never arrives and Dolby Vision quietly reads as
-    /// plain HDR. Parsed from the server's own wording rather than built by hand.
     #[test]
     fn dolby_vision_is_named_alongside_the_base_layer_it_rides_on() {
         let range = |json: &str| {
@@ -731,7 +612,6 @@ mod tests {
                 .dynamic_range()
         };
 
-        // Taken verbatim from a 4K disc rip; the server renders this "4K DoVi/HDR10+".
         assert_eq!(
             range(
                 r#"{"streamType":1,"codec":"hevc","DOVIPresent":true,
@@ -771,8 +651,6 @@ mod tests {
         );
     }
 
-    /// What is described has to be what would play, so the stream is taken from the part
-    /// that would actually be opened rather than from whichever version came first.
     #[test]
     fn the_video_stream_described_is_the_one_that_would_play() {
         let container = Container::parse(
@@ -808,8 +686,6 @@ mod tests {
         );
     }
 
-    /// A name written into a config file has to survive libraries being added and removed,
-    /// and the obvious name does not: `hubIdentifier` has the library's number in it.
     #[test]
     fn a_shelf_answers_to_its_context_as_well_as_to_its_numbered_identifier() {
         let hub: Hub = serde_json::from_str(
@@ -856,9 +732,6 @@ mod tests {
         assert_eq!(Container::default().total(), 0);
     }
 
-    /// Every rename in this module is one that `camelCase` would not have produced, and
-    /// every one of them fails silently. This is the one test that opens a whole answer
-    /// and checks what came out the far side of the conversion.
     #[test]
     fn a_realistic_envelope_round_trips() {
         let json = r#"{

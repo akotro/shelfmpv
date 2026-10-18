@@ -29,10 +29,6 @@ struct Cli {
     settings: SettingsArgs,
 }
 
-/// Everything settable that is not about casting. Optional throughout, so saying
-/// nothing here leaves the environment and the config file to decide.
-/// Marked global throughout: `shelfmpv serve --cast-port 32500` is the way anyone would
-/// reach for these, and clap otherwise only accepts them before the subcommand.
 #[derive(clap::Args, Clone)]
 struct SettingsArgs {
     /// Use a different config file [env: PLEXMPV_CONFIG]
@@ -42,8 +38,7 @@ struct SettingsArgs {
     #[arg(long, value_name = "PATH", global = true)]
     mpv: Option<String>,
     /// Extra argument to hand to mpv; repeat for more than one
-    // mpv arguments start with a hyphen, which clap would otherwise read as the next
-    // flag rather than as this one's value.
+    // mpv args start with a hyphen, which clap would otherwise read as the next flag.
     #[arg(
         long = "mpv-arg",
         value_name = "ARG",
@@ -105,7 +100,6 @@ impl From<SettingsArgs> for settings::Options {
     fn from(args: SettingsArgs) -> Self {
         Self {
             mpv: args.mpv,
-            // An empty list is nobody asking, not somebody asking for no arguments.
             mpv_args: (!args.mpv_args.is_empty()).then_some(args.mpv_args),
             posters: either(args.posters, args.no_posters),
             skip_intro: either(args.skip_intro, args.no_skip_intro),
@@ -121,7 +115,6 @@ impl From<SettingsArgs> for settings::Options {
     }
 }
 
-/// A pair of opposed flags, where saying neither is no opinion at all.
 fn either(yes: bool, no: bool) -> Option<bool> {
     match (yes, no) {
         (true, false) => Some(true),
@@ -130,8 +123,6 @@ fn either(yes: bool, no: bool) -> Option<bool> {
     }
 }
 
-/// Casting, as asked for on the command line. Everything is optional so that saying
-/// nothing here leaves the environment and the config file to decide.
 #[derive(clap::Args)]
 struct CastArgs {
     /// Do not offer this player as a cast target.
@@ -154,8 +145,6 @@ struct CastArgs {
 impl From<CastArgs> for cast::Options {
     fn from(args: CastArgs) -> Self {
         Self {
-            // Only ever a refusal: there is nothing to turn casting on over, since it
-            // is on unless something turns it off.
             enabled: args.no_cast.then_some(false),
             name: args.cast_name,
             bind: args.cast_bind,
@@ -235,15 +224,10 @@ enum Command {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // Before the config is read, because it decides which config is read. The env var
-    // is already the override everything else goes through, so the flag feeds it.
     if let Some(path) = &cli.settings.config {
         std::env::set_var("PLEXMPV_CONFIG", path);
     }
 
-    // Headless has no screen to keep clear and nothing else to show for itself, so it
-    // says what it is doing unless asked for something else. This sits underneath the
-    // config file, so any of the three layers still overrides it.
     let floor = match cli.command {
         Some(Command::Serve) => settings::Options {
             log: Some("shelfmpv=info".into()),
@@ -252,9 +236,6 @@ async fn main() -> Result<()> {
         _ => settings::Options::default(),
     };
     let settings = settle(cli.settings.clone(), floor)?;
-    // The browsing session owns the screen, so its logs go to a file and to the pane
-    // rather than over the top of the frame. Everything else is printing to the
-    // terminal anyway and keeps writing to stderr.
     let records = match cli.command {
         None => Some(logging::in_app(
             &settings.log,
@@ -262,10 +243,6 @@ async fn main() -> Result<()> {
         )?),
         _ => {
             logging::to_stderr(&settings.log)?;
-            // Accepted everywhere because it is a global flag, and it does nothing here:
-            // stderr is where a service wants its logs, since that is what journald and
-            // anything like it reads. Said rather than ignored, so a `--log-file` in a
-            // unit file is not quietly doing nothing.
             if cli.settings.log_file.is_some() {
                 tracing::warn!(
                     "--log-file applies to the browsing session; this command logs to stderr"
@@ -274,7 +251,6 @@ async fn main() -> Result<()> {
             None
         }
     };
-    // The mark everything later in the log is timed against.
     tracing::debug!("started");
 
     match cli.command {
@@ -399,7 +375,6 @@ async fn login() -> Result<()> {
     pick_server(&http, &mut cfg).await
 }
 
-/// Auto-select the server when there is exactly one, otherwise list the choices.
 async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
     let resources = http.resources(cfg.plex.token()?).await?;
     match resources.as_slice() {
@@ -419,7 +394,6 @@ async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
-/// Sign in again to whichever server is in use, which is Plex unless a Jellyfin one is.
 async fn login_again() -> Result<()> {
     let cfg = Config::load()?;
     match cfg.chosen_jellyfin() {
@@ -466,8 +440,6 @@ async fn login_jellyfin(
     let info = http.info(&base).await?;
     let name = info.server_name.clone().unwrap_or_else(|| base.clone());
 
-    // Only when nothing was asked of us: asking with a name or a key means signing in
-    // with them, whatever is already stored.
     let asked = user.is_some() || api_key.is_some();
     if let Some(known) = cfg
         .jellyfin
@@ -548,29 +520,53 @@ fn jellyfin_server(
     }
 }
 
-/// Ask for one line on the terminal. A hidden answer is read with echo off, so a password
-/// does not sit on screen; where there is no terminal to turn it off on, it is read anyway.
 fn prompt(label: &str, hidden: bool) -> Result<String> {
-    use std::io::Write;
+    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use ratatui::crossterm::terminal;
+    use std::io::{IsTerminal, Write};
 
-    let stty = |arg: &str| {
-        std::process::Command::new("stty")
-            .arg(arg)
-            .stdin(std::process::Stdio::inherit())
-            .status()
-            .is_ok_and(|status| status.success())
-    };
     print!("{label}: ");
     std::io::stdout().flush()?;
-    let silenced = hidden && stty("-echo");
-    let mut line = String::new();
-    let read = std::io::stdin().read_line(&mut line);
-    if silenced {
-        stty("echo");
-        println!();
+    if !hidden || !std::io::stdin().is_terminal() {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("reading from the terminal")?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
     }
-    read.context("reading from the terminal")?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+
+    // In raw mode ^C is a key, not a signal; leave with the terminal restored, or echo stays off.
+    terminal::enable_raw_mode()?;
+    let mut line = String::new();
+    let read = loop {
+        match event::read() {
+            Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
+                KeyCode::Enter => break Ok(true),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    break Ok(false)
+                }
+                KeyCode::Backspace => {
+                    if line.pop().is_some() {
+                        print!("\x08 \x08");
+                    }
+                }
+                KeyCode::Char(c) => {
+                    line.push(c);
+                    print!("*");
+                }
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+        let _ = std::io::stdout().flush();
+    };
+    terminal::disable_raw_mode()?;
+    println!();
+    match read.context("reading from the terminal")? {
+        true => Ok(line),
+        false => std::process::exit(130),
+    }
 }
 
 fn logout() -> Result<()> {
@@ -593,8 +589,6 @@ fn logout() -> Result<()> {
 async fn servers() -> Result<()> {
     let cfg = Config::load()?;
 
-    // Known without asking anybody, so listed first and even when plex.tv is not signed
-    // in to.
     for known in &cfg.jellyfin {
         let selected = cfg.server == Some(Chosen::Jellyfin(known.id.clone()));
         println!(
@@ -666,22 +660,9 @@ async fn use_server(needle: &str) -> Result<()> {
     Ok(())
 }
 
-/// Everything settable that is not about casting, with the command line beating the
-/// environment, and the environment beating the config file.
-/// What the settings actually are, and what put them there.
-///
-/// Defaults live in code so that they can be improved without everyone who ever ran an
-/// older version being stuck with the old value, which leaves no file to read them off.
-/// This stands in for that file. Naming the layer matters as much as the value: an
-/// override that is not taking looks identical to one that was never written, until
-/// something says which of the four had the last word.
 fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
-    // Reported as absent rather than fatal, exactly as `settle` treats it, or this could
-    // not be used to work out what is wrong with a config file that will not parse.
     let configured = Config::load().ok();
 
-    // Each group merges itself, because each has its own `overridden_by`; the reporting is
-    // the only part that is the same for both.
     let general = [
         ("default", settings::Options::defaults()),
         (
@@ -719,8 +700,6 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
         });
 
     let mut rows = settings::effective(&general, &merged);
-    // Prefixed because `name` and `port` mean nothing on their own, and because that is
-    // how they are nested in the config file.
     rows.extend(
         settings::effective(&casting, &merged_cast)
             .into_iter()
@@ -734,8 +713,6 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
         Ok(path) => println!("config file  {}", path.display()),
         Err(e) => println!("config file  not known: {e:#}"),
     }
-    // The server is the other thing anyone opens this to check. The tokens that sit beside
-    // it in the same file are deliberately never printed.
     let in_use = configured
         .as_ref()
         .and_then(|cfg| match cfg.chosen_jellyfin() {
@@ -760,8 +737,6 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
 }
 
 fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Settings> {
-    // A config that cannot be read should not stop `shelfmpv login` from writing one, so
-    // the layer below is skipped rather than the whole thing failing.
     let configured = Config::load().map(|cfg| cfg.settings).unwrap_or_default();
 
     Ok(floor
@@ -771,12 +746,6 @@ fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Set
         .settle())
 }
 
-/// How shelfmpv presents itself as a cast target, with the command line beating the
-/// environment, and the environment beating the config file.
-///
-/// A Jellyfin server is handed back offering us to controllers itself; a Plex one needs
-/// a cast target of our own starting, which is what the launch is for. It is there
-/// whichever server is in use, since a switch to Plex needs it just the same.
 fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast::plex::Launch>)> {
     let cfg = Config::load()?;
     let settings = cfg
@@ -799,8 +768,6 @@ fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast
             Server::Jellyfin(jellyfin.castable(&setup.player.name)),
             None,
         ),
-        // Without knowing which server the media came from, a controller cannot make
-        // sense of our timeline, so there is nothing worth announcing.
         plex => {
             let target = (cfg.plex.server_id.clone())
                 .map(|server_id| cast::plex::Target::new(server_id, plex.base()));
@@ -829,9 +796,6 @@ async fn connect() -> Result<Server> {
     }
 }
 
-/// A remembered address that still answers is not necessarily the one the server wants
-/// used, and it may move while nothing is looking. Re-check off the critical path so the
-/// cache heals before anyone waits on it failing.
 fn refresh_in_background(http: Http, cfg: Config) {
     tokio::spawn(async move {
         let refreshed = plex::discover::discover(&http, &cfg.plex)
@@ -847,6 +811,8 @@ fn refresh_in_background(http: Http, cfg: Config) {
 fn open_browser(url: &str) {
     let opener = if cfg!(target_os = "macos") {
         "open"
+    } else if cfg!(windows) {
+        "explorer"
     } else {
         "xdg-open"
     };
@@ -1010,8 +976,6 @@ mod tests {
         assert!(Cli::try_parse_from(["shelfmpv", "--cast-bind", "over there"]).is_err());
     }
 
-    /// The flags belong to the browsing session, so they have to survive alongside a
-    /// subcommand rather than being swallowed by it.
     #[test]
     fn cast_flags_sit_beside_the_subcommands() {
         let cli = Cli::parse_from(["shelfmpv", "--cast-port", "32501", "sections"]);
@@ -1046,8 +1010,6 @@ mod tests {
         assert_eq!(asked.log.as_deref(), Some("shelfmpv=debug"));
     }
 
-    /// An argument with a space in it is exactly what the environment cannot carry, so
-    /// the flag has to take one argument whole rather than splitting it.
     #[test]
     fn an_mpv_argument_containing_a_space_survives() {
         assert_eq!(

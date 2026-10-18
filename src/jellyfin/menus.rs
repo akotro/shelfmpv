@@ -1,12 +1,3 @@
-//! The menus over a Jellyfin library: its orderings, what it can be narrowed by, and its
-//! letters.
-//!
-//! Plex hands out all three, each at a route of its own, already shaped for the library.
-//! Jellyfin hands out only the values some facets can take, so the rest is a table here,
-//! written against what the server was seen to honour rather than everything its API
-//! accepts. Resolution is asked as a width rather than by `isHd`/`is4K`, whose `false`
-//! forms answer with nothing on 12.1 even where the library has plenty that matches.
-
 use anyhow::{Context, Result};
 
 use super::client::{shape, Library, Server, Shape};
@@ -14,8 +5,6 @@ use super::wire::{Filters, Filters2};
 use crate::event::Refine;
 use crate::media::{Choice, Facet, Letter, Listing, Page, PageItems, Sort};
 
-/// One line of a sort menu: what to call it, the `ItemSortBy` it asks for, and whether it
-/// is normally wanted newest or most first.
 type Ordering = (&'static str, &'static str, bool);
 
 const TITLE: Ordering = ("Title", "SortName", false);
@@ -40,10 +29,8 @@ const VIDEOS: &[Ordering] = &[
     RANDOM,
 ];
 
-/// A show is added once and then grows, so when it arrived and when it last had an
-/// episode added are both worth ordering by, and are told apart. What was played of a
-/// show is its episodes, which is what `SeriesDatePlayed` reads; `DatePlayed` reads the
-/// series itself, and answers in no useful order.
+// `DatePlayed` on a series answers in no useful order; `SeriesDatePlayed` reads its
+// episodes.
 const SHOWS: &[Ordering] = &[
     TITLE,
     ADDED,
@@ -56,21 +43,14 @@ const SHOWS: &[Ordering] = &[
     RANDOM,
 ];
 
-/// A music library lists its artists. Playing a track leaves the artist's own record of
-/// plays untouched, so every artist reads as never played, whatever was heard, and
-/// ordering by plays would only order by name.
+// An artist is never played, whatever was heard; ordering by plays would order by name.
 const ARTISTS: &[Ordering] = &[TITLE, ADDED, RANDOM];
 
-/// Facets that are the whole of their own choice. The names are ours, and `narrowed`
-/// spells each as the query it stands for. Only the positive side of the server's
-/// `filters=` flags is offered: they combine as a union, so "not a favourite" cannot be
-/// asked for, only "a favourite".
 const UNPLAYED: (&str, &str) = ("unplayed", "Unplayed");
 const PLAYED: (&str, &str) = ("played", "Played");
 const RESUMABLE: (&str, &str) = ("resumable", "In Progress");
 const FAVOURITE: (&str, &str) = ("favorite", "Favourites");
 
-/// Facets with values, named by the query parameter they set.
 const GENRE: (&str, &str) = ("genreIds", "Genre");
 const YEARS: (&str, &str) = ("years", "Year");
 const CONTENT_RATINGS: (&str, &str) = ("officialRatings", "Content Rating");
@@ -78,23 +58,18 @@ const TAG: (&str, &str) = ("tags", "Tag");
 const AUDIO_LANGUAGE: (&str, &str) = ("audioLanguages", "Audio Language");
 const SUBTITLE_LANGUAGE: (&str, &str) = ("subtitleLanguages", "Subtitle Language");
 const STATUS: (&str, &str) = ("seriesStatus", "Status");
-/// Also ours: one parameter cannot say a range, so `narrowed` spells each bucket as the
-/// widths that bound it. Buckets rather than flags, so HD and SD cannot both be asked.
+// Ours: widths rather than `isHd`/`is4K`, which answer with nothing on Jellyfin 12.1.
 const RESOLUTION: (&str, &str) = ("resolution", "Resolution");
 
-/// The resolution buckets, as `(value, label, minWidth, maxWidth)`. Widths rather than
-/// heights, because a film cropped to a wide frame keeps its width and loses height.
 const RESOLUTIONS: [(&str, &str, Option<&str>, Option<&str>); 3] = [
     ("4k", "4K", Some("3800"), None),
     ("hd", "HD", Some("1200"), Some("3799")),
     ("sd", "SD", None, Some("1199")),
 ];
 
-/// The numerals and punctuation, which sort before `A`.
 const BEFORE_A: &str = "#";
 
 impl Server {
-    /// The orderings a library offers, which differ by what it holds.
     pub async fn sorts(&self, section: &str) -> Result<Vec<Sort>> {
         let orderings = match Library::parse(section).collection {
             "tvshows" => SHOWS,
@@ -111,9 +86,6 @@ impl Server {
             .collect())
     }
 
-    /// What a library can be narrowed by. A facet with values is offered only where the
-    /// library has some: a music library has no content ratings, and a list of none would
-    /// be a dead end.
     pub async fn filters(&self, section: &str) -> Result<Vec<Facet>> {
         let library = Library::parse(section);
         let (filters, filters2) = tokio::try_join!(
@@ -135,8 +107,6 @@ impl Server {
 
         let music = library.collection == "music";
         let shows = library.collection == "tvshows";
-        // An artist is never played, whatever of theirs was heard (see `ARTISTS`), so
-        // narrowing artists by what was played would leave all of them or none.
         let mut facets = if music {
             Vec::new()
         } else {
@@ -149,8 +119,6 @@ impl Server {
                 listed(YEARS, !filters.years.is_empty()),
                 listed(CONTENT_RATINGS, !filters.official_ratings.is_empty()),
                 listed(STATUS, shows),
-                // A show's files are its episodes, and an artist's are tracks, so neither
-                // has a resolution.
                 listed(RESOLUTION, !shows && !music),
                 listed(AUDIO_LANGUAGE, !filters2.audio_languages.is_empty()),
                 listed(SUBTITLE_LANGUAGE, !filters2.subtitle_languages.is_empty()),
@@ -162,8 +130,6 @@ impl Server {
         Ok(facets)
     }
 
-    /// The letters a library can be jumped into. Not asked for: every library has the
-    /// same alphabet, and an empty letter is an empty list rather than an error.
     pub async fn letters(&self, _section: &str) -> Result<Vec<Letter>> {
         Ok(std::iter::once(BEFORE_A.to_string())
             .chain(('A'..='Z').map(String::from))
@@ -174,8 +140,6 @@ impl Server {
             .collect())
     }
 
-    /// The values one facet can take, asked for again rather than carried from the facet
-    /// menu. A library's tags run to thousands, and most facets are never opened.
     pub async fn values(&self, values: &Listing) -> Result<Vec<Choice>> {
         let (param, section) = values
             .as_str()
@@ -212,7 +176,6 @@ impl Server {
                         .collect()
                 };
                 match param {
-                    // Newest first, as a year is usually wanted.
                     "years" => filters
                         .years
                         .into_iter()
@@ -226,8 +189,6 @@ impl Server {
         })
     }
 
-    /// A library's list as a refinement now describes it. The title breaks ties, so an
-    /// ordering most items share - a year, a rating - still reads in some sense.
     pub async fn refined(&self, refine: &Refine, page: Option<Page>) -> Result<PageItems> {
         let (sort_by, sort_order) = match &refine.sort {
             Some(sort) if sort.key != "SortName" => (
@@ -254,8 +215,6 @@ impl Server {
         Ok(result.page())
     }
 
-    /// Either filters route, asked about the types the library lists: a music library's
-    /// facets are its artists', which is also what the artists route narrows by.
     async fn facet_values<T: serde::de::DeserializeOwned>(
         &self,
         section: &str,
@@ -288,8 +247,6 @@ fn languages(languages: Vec<super::wire::Language>) -> Vec<Choice> {
         .collect()
 }
 
-/// The query a narrowing stands for. A facet with values set its own parameter; the
-/// yes-or-no ones and resolution are named by us, and spelled here.
 fn narrowed<'a>(param: &'a str, value: &'a str) -> Vec<(&'a str, &'a str)> {
     match param {
         "unplayed" => vec![("isPlayed", "false")],

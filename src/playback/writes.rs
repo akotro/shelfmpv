@@ -1,5 +1,3 @@
-//! The one ordered queue every write to the server goes through.
-
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -7,17 +5,16 @@ use crate::media::progress::{Playing, Report};
 use crate::media::Change;
 use crate::server::Server;
 
-/// A write to the server, queued rather than awaited: the event loop is the only thing
-/// reading mpv's socket, and mpv stalls once that socket fills up.
+/// Queued rather than awaited: the event loop is the only thing reading mpv's socket,
+/// and mpv stalls once that socket fills up.
 pub(super) enum Write {
     Timeline(Playing, Report),
     Streams(Change),
-    /// This item was played to its end.
     Finished(String),
 }
 
-/// One task drains the queue in order. Two timeline posts that crossed would leave
-/// the server holding the older position.
+/// One task drains the queue in order: two timeline posts that crossed would leave the
+/// server holding the older position.
 pub(super) fn spawn_writes(server: Server) -> (mpsc::UnboundedSender<Write>, JoinHandle<()>) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Write>();
     let task = tokio::spawn(async move {
@@ -65,8 +62,6 @@ mod tests {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/:/timeline"))
-            // Slow enough that awaiting these in the event loop would stop it reading
-            // mpv's socket for most of a second.
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(80)))
             .mount(&mock)
             .await;
@@ -132,8 +127,6 @@ mod tests {
         assert!(sent[2].contains("audioStreamID=102"), "{:?}", sent[2]);
     }
 
-    /// Plex was seen not to count a film played out as watched from the reports alone,
-    /// so it is told. Jellyfin counts it from the stopped report, and hears nothing more.
     #[tokio::test]
     async fn an_item_played_to_its_end_is_marked_watched_where_the_reports_are_not_enough() {
         let mock = MockServer::start().await;

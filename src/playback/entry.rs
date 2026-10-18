@@ -1,5 +1,3 @@
-//! What to play: one playable thing, what it belongs to, and how to ask for it.
-
 use anyhow::Result;
 
 use crate::event::Playback;
@@ -14,13 +12,8 @@ use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 use crate::server::Server;
 
-/// One file in mpv's playlist, with everything needed to play it and to report it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// Where the file is, as the server names it. Not a url: what to fetch is the
-    /// server's to settle, and it settles it per entry at the moment mpv is handed one.
-    /// `None` until known, for a row out of a listing that does not say what files an
-    /// item has - which is all of them, on Jellyfin.
     pub file: Option<String>,
     pub title: String,
     pub item: Playing,
@@ -28,22 +21,11 @@ pub struct Entry {
     pub duration_ms: i64,
     pub tracks: Option<Tracks>,
     pub kind: Kind,
-    /// The file a track choice would be remembered against.
     pub part_id: Option<String>,
-    /// Which version of the item this is, by position. Plex names versions by index, and
-    /// asking it about the file we are about to open means naming the same one we chose.
     pub media_index: usize,
     pub part_index: usize,
-    /// Only ever filled from a full metadata fetch; listings carry no markers.
     pub segments: Vec<Segment>,
-    /// Which slot of the play queue this is, when it came from one. A queue can hold the
-    /// same item twice, so this and not the rating key is what names a position. A string
-    /// because not every server numbers its slots.
     pub queue_item_id: Option<String>,
-    /// How the server settled on sending this, once it has been asked. `None` for an
-    /// entry mpv was never handed - a season is queued in full and quitting part way
-    /// through leaves the rest of it unsettled, which is also what makes it nothing to
-    /// tidy up after.
     pub playable: Option<Playable>,
 }
 
@@ -55,9 +37,6 @@ impl Entry {
             .clone()
             .ok_or_else(|| "item has no ratingKey".to_string())?;
         let part_key = item.best_part().and_then(|part| part.path.clone());
-        // Only something that plays, from a listing that did not say what files it has, is
-        // let through without one, to have it looked up before it is opened. Anything else
-        // is refused here, where saying so is cheap.
         if part_key.is_none() && !(item.files_unknown && plays(item)) {
             return Err(format!("no playable file for {title}"));
         }
@@ -91,10 +70,6 @@ impl Entry {
         })
     }
 
-    /// What to ask the server about this entry: which file, and how much of it.
-    ///
-    /// The same description the url was built from, so that what is asked about and what
-    /// is then fetched are the same thing rather than two guesses that happen to agree.
     pub fn wanted(&self, quality: Quality) -> Wanted<'_> {
         let tracks = self.tracks.as_ref();
         Wanted {
@@ -113,7 +88,6 @@ impl Entry {
         }
     }
 
-    /// What mpv is handed for this entry, once the server has settled how.
     pub fn opened(&self) -> Option<Open<'_>> {
         let playable = self.playable.as_ref()?;
         Some(Open {
@@ -128,11 +102,8 @@ impl Entry {
         })
     }
 
-    /// Take on how the server settled this entry.
-    ///
-    /// A server that chose its own version may have chosen a different one from the one
-    /// the tracks were counted in. Their positions would then name tracks of another file,
-    /// so mpv is left to pick its own rather than be pointed at the wrong ones.
+    /// The server may have settled a different version than the one the tracks were
+    /// counted in, and their positions would then name tracks of another file.
     pub fn settle(&mut self, playable: Playable) {
         let elsewhere = match (&playable.source, &self.part_id) {
             (Some(chosen), Some(counted)) => chosen != counted,
@@ -150,9 +121,6 @@ impl Entry {
         self.playable = Some(playable);
     }
 
-    /// Put in the log how the server is having this played, and why it converts where it
-    /// said. Once as the entry starts rather than as it is settled: a season is settled all
-    /// at once, and most of it is never reached.
     pub fn log_how(&self) {
         let Some(playable) = &self.playable else {
             return;
@@ -171,7 +139,6 @@ impl Entry {
         }
     }
 
-    /// How this entry announces itself to the rest of the program.
     pub fn started(&self, queued: Option<Slot>) -> Playback {
         Playback::Started {
             title: self.title.clone(),
@@ -188,10 +155,6 @@ impl Entry {
     }
 }
 
-/// Learn where the skippable stretches are, where a server keeps them apart from the item.
-///
-/// Asked only of what is about to play: a queue of a whole season would otherwise cost a
-/// request per episode before the first had begun.
 pub(super) async fn with_markers(server: &Server, entry: &mut Entry) {
     if !entry.segments.is_empty() || entry.kind != Kind::Video {
         return;
@@ -203,7 +166,6 @@ pub(super) async fn with_markers(server: &Server, entry: &mut Entry) {
     }
 }
 
-/// Whether an item is a file that plays, as against something holding files.
 fn plays(item: &Item) -> bool {
     matches!(
         item.kind.as_deref(),
@@ -211,13 +173,6 @@ fn plays(item: &Item) -> bool {
     )
 }
 
-/// What is actually asked for, given what is being played.
-///
-/// The ladder is a picture-quality ladder: its rungs are video bitrates and resolutions,
-/// which mean nothing to an album. Music is always the file itself. Decided here rather
-/// than at the menu so that a queue holding both converts its video and leaves its music
-/// alone, and so that turning the quality down does not quietly re-encode a library of
-/// flac against a video bitrate.
 fn asked_of(kind: Kind, quality: Quality) -> Quality {
     match kind {
         Kind::Video => quality,
@@ -225,14 +180,8 @@ fn asked_of(kind: Kind, quality: Quality) -> Quality {
     }
 }
 
-/// An episode queues the rest of its show and a track the rest of its album; a film has
-/// nothing to step on to.
-///
-/// The list is named by the show or the album, not by the episode or the track. A server
-/// asked to queue one file answers with a queue of that one file, having no way to know
-/// the point of the question was everything around it. Which one to start on is asked
-/// separately, and an item that never said what it belongs to is played on its own rather
-/// than queued around a guess.
+/// Named by the show or the album, not the episode or the track: a server asked to queue
+/// one file answers with a queue of that one file.
 fn queue_of(item: &Item) -> Option<Follow> {
     let (id, queue) = match item.kind.as_deref()? {
         "episode" => (item.grandparent_id.clone()?, Queue::Video),
@@ -242,8 +191,6 @@ fn queue_of(item: &Item) -> Option<Follow> {
     Some(Follow::Siblings { id, queue })
 }
 
-/// A playlist is followed by the rest of itself whatever is on it, so anything picked out
-/// of one has something after it - including a film, which on its own would not.
 fn queue_on(item: &Item) -> Queue {
     match Kind::of(item) {
         Kind::Music => Queue::Audio,
@@ -253,12 +200,10 @@ fn queue_on(item: &Item) -> Queue {
 
 pub struct Request {
     pub entry: Entry,
-    /// What to queue up behind this item, if anything follows it at all.
     pub follow: Option<Follow>,
 }
 
 impl Request {
-    /// Play an item from wherever the server says it was left.
     pub fn new(server: &Server, item: &Item) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item)?,
@@ -266,16 +211,12 @@ impl Request {
         })
     }
 
-    /// The same, for an item a controller chose. Its offset wins over the server's stored
-    /// resume point, because it is what the person just picked.
     pub fn starting_at(server: &Server, item: &Item, offset_ms: i64) -> Result<Self, String> {
         let mut request = Request::new(server, item)?;
         request.entry.start_ms = offset_ms;
         Ok(request)
     }
 
-    /// The same, for an item picked out of a playlist, which is what it will be followed
-    /// by rather than its own surroundings.
     pub fn from_playlist(server: &Server, item: &Item, id: String) -> Result<Self, String> {
         Ok(Request {
             entry: Entry::from_metadata(server, item)?,
@@ -287,11 +228,6 @@ impl Request {
     }
 }
 
-/// The row we were handed came from a listing, so mpv would otherwise start on whichever
-/// tracks it picks for itself rather than the ones the server would start it on.
-///
-/// A row that did not even say which files the item has learns that here too, from the
-/// same answer.
 pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
     if entry.tracks.is_some() && entry.file.is_some() {
         return;
@@ -312,7 +248,6 @@ pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
             entry.tracks = item
                 .and_then(Item::best_part)
                 .and_then(|part| Tracks::from_part(server, part));
-            // The listing this entry was built from had no markers either.
             entry.segments = item.map(Skipper::segments_of).unwrap_or_default();
         }
         Err(e) => tracing::warn!("could not load the tracks for {}: {e:#}", entry.title),
@@ -331,7 +266,6 @@ mod tests {
         assert_eq!(Kind::of(&episode("101", 1)), Kind::Video);
     }
 
-    /// The whole container counts as music, so picking an album plays it as one.
     #[test]
     fn everything_under_an_artist_counts_as_music() {
         for kind in ["track", "album", "artist"] {
@@ -347,9 +281,6 @@ mod tests {
         assert_eq!(Kind::Video.as_plex(), "video");
     }
 
-    /// The show and not the season: a season names only itself, and the queue is meant to
-    /// run on into the next one. The album and not the artist, for the same reason in
-    /// reverse - an album is where a listen ends.
     #[test]
     fn an_episode_queues_its_show_and_a_track_queues_its_album() {
         assert_eq!(
@@ -373,10 +304,6 @@ mod tests {
         assert_eq!(queue_of(&of_kind("movie")), None);
     }
 
-    /// Naming the item itself and letting the server work out the rest was tried, and is
-    /// answered literally: a track asked for that way comes back as a queue holding that
-    /// one track. So the list has to be named, and an item whose listing carried no parent
-    /// is played on its own rather than queued around a guess at what it belongs to.
     #[test]
     fn an_item_that_never_said_what_it_belongs_to_is_played_on_its_own() {
         let mut orphan = of_kind("track");
@@ -418,9 +345,6 @@ mod tests {
         assert_eq!(entry.item.key, "/library/metadata/901");
     }
 
-    /// A rung names a video bitrate and a resolution. An album has neither, and asking
-    /// the server to fit a flac under a picture-quality ceiling would re-encode a library
-    /// nobody asked to have re-encoded.
     #[test]
     fn music_is_always_the_file_itself_whatever_the_ladder_says() {
         let mut song = playable();
@@ -436,8 +360,6 @@ mod tests {
         );
     }
 
-    /// The question asked about a file and the url then fetched have to describe the same
-    /// thing, or the server approves one stream and is sent for another.
     #[test]
     fn what_is_asked_about_is_what_is_then_fetched() {
         let four: Quality = "4 Mbps".parse().unwrap();
@@ -451,8 +373,6 @@ mod tests {
         assert_eq!(wanted.file, Some("/library/parts/2/file.mkv"));
     }
 
-    /// Whatever the server did not send as it stands arrives in segments, a repackaged
-    /// file as much as a converted one, and only those are read from ahead of the start.
     #[test]
     fn everything_but_the_file_itself_is_opened_as_a_conversion() {
         let mut entry = Entry::from_metadata(&test_server(), &playable()).expect("playable");
@@ -499,9 +419,6 @@ mod tests {
         );
     }
 
-    /// A film has nothing to step on to, so on its own it queues nothing. Picked out of
-    /// a playlist it does have something after it, and that has to be the playlist rather
-    /// than the film's own surroundings.
     #[test]
     fn anything_out_of_a_playlist_is_followed_by_the_playlist() {
         let film =
@@ -529,7 +446,6 @@ mod tests {
 
     #[test]
     fn an_item_a_remote_chose_starts_where_the_remote_said_not_where_plex_left_off() {
-        // The stored resume point on this item is two minutes in.
         let request = Request::starting_at(&test_server(), &playable(), 61_000).expect("playable");
         assert_eq!(request.entry.start_ms, 61_000);
     }

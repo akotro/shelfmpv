@@ -1,10 +1,3 @@
-//! Signing in to a Jellyfin server, three ways.
-//!
-//! QuickConnect is the counterpart of Plex's PIN: a code shown here, approved from any
-//! client already signed in. It has to be switched on server-side, so a name and password
-//! is the fallback, and a pasted API key is there for anyone who would rather hand over
-//! neither.
-
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -15,11 +8,8 @@ use super::wire::Authenticated;
 use super::Http;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
-/// How long a code is worth waiting on. The server forgets a request after ten minutes,
-/// and polling past that would only ask about a secret nobody can approve any more.
 const QUICK_CONNECT_WAIT: Duration = Duration::from_secs(600);
 
-/// What signing in leaves us holding, however it was done.
 #[derive(Debug, Clone)]
 pub struct Account {
     pub token: String,
@@ -37,7 +27,6 @@ impl From<Authenticated> for Account {
     }
 }
 
-/// A QuickConnect request under way. `code` is for the viewer; the secret is ours.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Pending {
@@ -74,12 +63,8 @@ pub async fn initiate(http: &Http, base: &str) -> Result<Pending> {
         .context("reading the QuickConnect code")
 }
 
-/// Wait for somebody to approve the code, then sign in with it.
-///
-/// A request that fails in transit is not a refusal: the viewer may be approving the code
-/// on the same flaky network, and giving up on the first dropped poll would throw away a
-/// code they are halfway through typing. Only the server saying it has forgotten the
-/// secret, or the wait running out, ends it.
+// A failed poll is not a refusal: the viewer may be approving the code on the same
+// flaky network.
 pub async fn wait(http: &Http, base: &str, pending: &Pending) -> Result<Account> {
     let deadline = tokio::time::Instant::now() + QUICK_CONNECT_WAIT;
     let url = format!("{base}/QuickConnect/Connect");
@@ -165,8 +150,6 @@ struct User {
     name: Option<String>,
 }
 
-/// An API key belongs to no user, so it cannot say whose library to show. The viewer
-/// names one, and the key - which may list every user - is asked who that is.
 pub async fn by_key(http: &Http, base: &str, key: &str, user: &str) -> Result<Account> {
     let response = http
         .request(Method::GET, &format!("{base}/Users"), Some(key))
@@ -196,8 +179,6 @@ pub async fn by_key(http: &Http, base: &str, key: &str, user: &str) -> Result<Ac
     })
 }
 
-/// `Ok(false)` only when the server says the token is no good. A server that cannot be
-/// reached says nothing about the token, and a token is never thrown away on silence.
 pub async fn validate(http: &Http, base: &str, token: &str) -> Result<bool> {
     let response = http
         .request(Method::GET, &format!("{base}/System/Info"), Some(token))

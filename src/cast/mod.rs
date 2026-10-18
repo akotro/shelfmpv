@@ -1,17 +1,3 @@
-//! Being something other devices can cast to.
-//!
-//! What a remote asks for is the same whichever server it came through: play this, pause,
-//! go down the list. How it arrives is not. Plex controllers find a player over GDM and
-//! talk to it over HTTP, which is [`plex`]; a Jellyfin controller never talks to the
-//! player at all, and relays its commands through the server over the player's own event
-//! socket.
-//!
-//! Commands arrive from outside but are never carried out here. They are posted to the
-//! app as [`Msg::Cast`] and reach mpv by the same route a keypress does, so the task
-//! that owns the mpv socket stays the only writer on it.
-//!
-//! [`Msg::Cast`]: crate::event::Msg::Cast
-
 pub mod jellyfin;
 pub mod plex;
 
@@ -24,27 +10,17 @@ use crate::media::{Item, Track};
 use crate::playback::{self, Pick};
 use crate::settings::{flag, parsed, text};
 
-/// What can be asked for about casting, at each of the places it can be asked: the
-/// config file, the environment, the command line. Nothing is decided here, so a layer
-/// with no opinion leaves the layer beneath it alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// What to call this player in cast menus. Defaults to the machine's hostname.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// What the control server listens on. Narrowing this to a loopback or a single
-    /// interface is how a player is kept off the rest of the network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bind: Option<IpAddr>,
-    /// `0` asks the operating system for any free port, which is then the port
-    /// announced, so two instances on one machine do not fight over it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    /// Address of the interface to be discovered on, for a machine on more than one
-    /// network. Defaults to letting the routing table choose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<Ipv4Addr>,
 }
@@ -60,7 +36,6 @@ impl Options {
         })
     }
 
-    /// Anything `top` has an opinion about wins; the rest is left as it was.
     #[must_use]
     pub fn overridden_by(self, top: Self) -> Self {
         Self {
@@ -72,22 +47,17 @@ impl Options {
         }
     }
 
-    /// Every setting at its default, as a layer like any other. Kept this way for the
-    /// same reason `settings::Options::defaults` is: so a default is a value that can be
-    /// compared against and reported, not an `unwrap_or` buried in `settle`.
     pub fn defaults() -> Self {
         Self {
             enabled: Some(true),
             name: Some(hostname()),
             bind: Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
             port: Some(plex::DEFAULT_PORT),
-            // Unspecified is not "nothing": it is what asks the routing table to choose.
             interface: Some(Ipv4Addr::UNSPECIFIED),
         }
     }
 
     pub fn settle(self) -> Settings {
-        // Every field is filled by the layer underneath, so nothing here can be absent.
         let all = Self::defaults().overridden_by(self);
         Settings {
             enabled: all.enabled.expect("enabled has no default"),
@@ -99,7 +69,6 @@ impl Options {
     }
 }
 
-/// Casting as settled, with every layer consulted and the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: bool,
@@ -113,9 +82,6 @@ pub(crate) fn hostname() -> String {
     gethostname::gethostname().to_string_lossy().into_owned()
 }
 
-/// A press on a remote's direction pad. Advertising `navigation` and then ignoring it
-/// is worse than not advertising it, so these drive the list the same way the keyboard
-/// does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Up,
@@ -127,47 +93,29 @@ pub enum Nav {
     Home,
 }
 
-/// How far a remote's step forward or back moves. Neither server says, and the
-/// controllers that send one label it as a jump rather than a nudge.
 pub(crate) const STEP_MS: i64 = 30_000;
 
-/// What a remote controller has asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Remote {
     Play(Chosen),
-    /// Add these to what is playing: straight after it, or at the end.
-    Add {
-        ids: Vec<String>,
-        next: bool,
-    },
+    Add { ids: Vec<String>, next: bool },
     Stop,
     Player(playback::Command),
     Navigate(Nav),
 }
 
-/// Something a controller asked to have played, and how.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chosen {
-    /// The item, as [`Server::named`](crate::server::Server::named) looks it up.
     pub key: String,
-    /// Where to start. The controller's word wins over the server's resume point,
-    /// because it is what the person just picked, and a controller asking for the
-    /// beginning says so by saying nothing.
+    /// The controller's word wins over the server's resume point; 0 means the beginning.
     pub offset_ms: i64,
-    /// The list it was chosen out of, where the controller sent one, and where in it the
-    /// item sits. A list may hold the same item twice, so the position is what names it.
-    /// Without one the item is followed by its own surroundings, as it would be if picked
-    /// here.
     pub queue: Option<(Vec<String>, usize)>,
-    /// Which version, by the server's id for it.
     pub source: Option<String>,
-    /// Which tracks, by the server's ids for them.
     pub audio: Option<String>,
     pub subtitle: Option<Pick>,
 }
 
 impl Chosen {
-    /// The item, from the point given, however the server would play it otherwise.
     pub fn new(key: impl Into<String>, offset_ms: i64) -> Self {
         Self {
             key: key.into(),
@@ -179,10 +127,6 @@ impl Chosen {
         }
     }
 
-    /// Make the item what the controller asked for: the one version, with the tracks
-    /// chosen marked as the selected ones, so everything downstream plays it the way it
-    /// would play the server's own choice. A version or track this item does not have
-    /// is ignored rather than leaving nothing selected.
     pub fn apply(&self, item: &mut Item) {
         if let Some(source) = self.source.as_deref() {
             if item
@@ -266,8 +210,6 @@ mod tests {
             .collect()
     }
 
-    /// What a controller chose is made the item's own choice, so playing it is no
-    /// different from playing what the server would have picked.
     #[test]
     fn a_controllers_choice_becomes_what_the_item_has_selected() {
         let mut item = Item {
@@ -293,8 +235,6 @@ mod tests {
         assert_eq!(selected(&item), ["2"], "the sound is left as it was");
     }
 
-    /// A choice the item cannot honour leaves it as the server had it, rather than with
-    /// no version or no sound at all.
     #[test]
     fn a_choice_the_item_does_not_have_changes_nothing() {
         let mut item = Item {
@@ -319,10 +259,6 @@ mod tests {
         }
     }
 
-    /// `settle` unwraps rather than defaulting a second time, which is only sound while
-    /// `defaults` fills every field. Building the struct exhaustively makes an added field
-    /// a compile error - but not if someone reaches for `..Default::default()`, which
-    /// would leave it absent and panic the first time anyone started shelfmpv.
     #[test]
     fn every_cast_setting_has_a_default_to_fall_back_on() {
         let all = serde_json::to_value(Options::defaults()).expect("defaults serialise");
@@ -382,8 +318,6 @@ mod tests {
         assert_eq!(settled.port, Some(32501));
     }
 
-    /// Every field is layered on its own, so naming a player in the config file and
-    /// picking a port on the command line do not have to be repeated together.
     #[test]
     fn layers_are_combined_field_by_field_rather_than_replacing_each_other() {
         let config = Options {
@@ -413,7 +347,6 @@ mod tests {
         assert!(!off.overridden_by(Options::default()).settle().enabled);
     }
 
-    /// Zero is how you ask for any free port, which is not the same as refusing to cast.
     #[test]
     fn a_port_of_zero_is_a_request_not_a_refusal() {
         let settings = options(0).settle();
@@ -451,8 +384,7 @@ mod tests {
         );
     }
 
-    /// One test for all of the environment, because the environment is shared by every
-    /// test in this process and cannot be set in two places at once.
+    // The environment is process-wide and shared, so one test sets all of it.
     #[test]
     fn casting_is_configured_in_the_environment() {
         for (name, value) in [
@@ -484,8 +416,6 @@ mod tests {
             assert_eq!(Options::from_env().unwrap().enabled, Some(false), "{off}");
         }
 
-        // A value nobody can act on is worth complaining about, because ignoring it
-        // quietly means casting not being where it was asked to be and nobody knowing.
         std::env::set_var("PLEXMPV_CAST", "maybe");
         assert!(Options::from_env()
             .unwrap_err()
@@ -502,7 +432,6 @@ mod tests {
         std::env::set_var("PLEXMPV_CAST_BIND", "over there");
         assert!(Options::from_env().is_err());
 
-        // An empty value is a shell saying nothing, not a shell saying "".
         let names = [
             "PLEXMPV_CAST",
             "PLEXMPV_CAST_NAME",

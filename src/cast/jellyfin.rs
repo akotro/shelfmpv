@@ -1,23 +1,10 @@
-//! Being cast to from Jellyfin.
-//!
-//! Nothing listens for a controller here. A Jellyfin controller asks the server, and the
-//! server passes the command on over the event socket the player already holds open, so
-//! all there is to being castable is saying so and reading what arrives. Where the
-//! controller shows the play at comes from the progress reports every playback sends
-//! anyway, so there is no separate timeline to keep either.
-
 use serde_json::{json, Value};
 
 use super::{Chosen, Nav, Remote, STEP_MS};
 use crate::playback::{Command, Pick};
 
-/// What the server is told this player does. It is the whole contract: a controller
-/// draws only the controls for what is declared here, and everything declared has to do
-/// what it says.
-///
-/// Left out: repeat modes, which a controller then expects to see reported back; a new
-/// bitrate mid-play, which is a reload; showing an item's page; and the handful of
-/// television-remote keys nothing here has a use for.
+// The whole contract: a controller draws only what is declared, and everything declared
+// has to work. Repeat modes are left out because a controller expects them reported back.
 const COMMANDS: &[&str] = &[
     "MoveUp",
     "MoveDown",
@@ -40,30 +27,22 @@ const COMMANDS: &[&str] = &[
     "Play",
     "PlayState",
     "PlayMediaSource",
-    // Play next and play last both: the one command stands for the pair.
     "PlayNext",
 ];
 
-/// How far a controller's volume buttons move it, as Jellyfin's own players do.
 const VOLUME_STEP: i64 = 2;
 
-/// How long a controller's message stays up when it does not say.
 const MESSAGE_MS: i64 = 5_000;
 
-/// The body of `POST /Sessions/Capabilities/Full`.
 pub fn capabilities() -> Value {
     json!({
         "PlayableMediaTypes": ["Video", "Audio"],
         "SupportedCommands": COMMANDS,
         "SupportsMediaControl": true,
-        // The device id is the installation's own and survives a restart, so a
-        // controller that had us picked can find us again.
         "SupportsPersistentIdentifier": true,
     })
 }
 
-/// What a message relayed from a controller asks for, where it asks for anything this
-/// player does.
 pub fn remote(kind: &str, data: &Value) -> Option<Remote> {
     match kind {
         "Play" => play(data),
@@ -85,8 +64,6 @@ fn play(data: &Value) -> Option<Remote> {
         .unwrap_or(0);
     match data["PlayCommand"].as_str().unwrap_or("PlayNow") {
         "PlayNow" => {}
-        // Everything in the list, not only from where it points: a list added to what
-        // is playing has nowhere to start from.
         added @ ("PlayNext" | "PlayLast") => {
             return (!ids.is_empty()).then(|| Remote::Add {
                 ids,
@@ -101,7 +78,6 @@ fn play(data: &Value) -> Option<Remote> {
     let subtitle = number(&data["SubtitleStreamIndex"]).map(subtitle);
     Some(Remote::Play(Chosen {
         key: ids.get(at)?.clone(),
-        // Ticks are a ten-millionth of a second.
         offset_ms: number(&data["StartPositionTicks"]).map_or(0, |ticks| ticks / 10_000),
         queue: Some((ids, at)),
         source: data["MediaSourceId"].as_str().map(str::to_string),
@@ -173,7 +149,6 @@ fn general(data: &Value) -> Option<Remote> {
     Some(Remote::Player(command))
 }
 
-/// Jellyfin's way of saying no subtitles: there is no stream -1.
 fn subtitle(index: i64) -> Pick {
     match index {
         -1 => Pick::Off,
@@ -181,8 +156,6 @@ fn subtitle(index: i64) -> Pick {
     }
 }
 
-/// A number, however it came. A command's arguments are a map of strings, and the rest
-/// of a message is numbers.
 fn number(value: &Value) -> Option<i64> {
     value
         .as_i64()
@@ -231,7 +204,6 @@ mod tests {
         };
         assert_eq!((chosen.key.as_str(), chosen.offset_ms), ("a", 0));
         assert_eq!((chosen.audio, chosen.subtitle), (None, None));
-        // Pointing past the end is pointing nowhere in particular.
         let Some(Remote::Play(chosen)) =
             heard("Play", json!({ "ItemIds": ["a", "b"], "StartIndex": 5 }))
         else {
@@ -240,7 +212,6 @@ mod tests {
         assert_eq!(chosen.key, "a");
     }
 
-    /// Added to what is playing, the whole list goes in, wherever it pointed.
     #[test]
     fn a_list_played_next_or_last_is_added_whole() {
         let added = |command: &str| {
@@ -289,7 +260,6 @@ mod tests {
         );
     }
 
-    /// A command's arguments arrive as strings, whatever they hold.
     #[test]
     fn a_command_is_read_with_its_arguments() {
         let command = |name: &str, arguments: Value| {
@@ -334,20 +304,16 @@ mod tests {
             command("GoHome", json!({})),
             Some(Remote::Navigate(Nav::Home))
         );
-        // Declared nowhere, so never sent, and ignored if it is.
         assert_eq!(
             command("SetRepeatMode", json!({ "RepeatMode": "RepeatAll" })),
             None
         );
     }
 
-    /// Everything declared is something `remote` reads, or a controller would draw a
-    /// button that does nothing.
     #[test]
     fn every_command_declared_is_one_that_is_carried_out() {
         for &name in COMMANDS {
             let understood = match name {
-                // Whole messages of their own, rather than a named command.
                 "Play" | "PlayState" | "PlayMediaSource" | "PlayNext" => true,
                 _ => heard(
                     "GeneralCommand",

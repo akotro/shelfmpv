@@ -1,6 +1,3 @@
-//! Plex is inconsistent about int-vs-string and about which fields exist at all.
-//! Every tolerant deserializer lives here so the model structs stay readable.
-
 use serde::{Deserialize, Deserializer};
 
 #[derive(Deserialize)]

@@ -1,10 +1,3 @@
-//! Finding Jellyfin servers on the local network, for a viewer who has not said where one
-//! is.
-//!
-//! A broadcast to port 7359 that every server on the segment answers with where it is.
-//! Offered as a list to choose from rather than raced: there is nothing to rank, and a
-//! server that is only reachable through a proxy will not answer at all.
-
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -14,11 +7,8 @@ use tokio::net::UdpSocket;
 
 const PORT: u16 = 7359;
 const QUESTION: &[u8] = b"who is JellyfinServer?";
-/// How long to listen for answers. Servers on the same segment answer within
-/// milliseconds; this is generous so a busy one is not missed.
 const LISTEN: Duration = Duration::from_millis(1500);
 
-/// A server that answered, and the address it gave.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Found {

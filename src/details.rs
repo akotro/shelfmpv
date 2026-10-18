@@ -1,47 +1,21 @@
-//! Full metadata for items a listing described only in part.
-//!
-//! A library listing carries `Media` and `Part` but not the `Stream` records under them,
-//! so anything that lives on a stream - dynamic range above all - is missing for most of
-//! what is on screen. Which listings leave streams out is the server's business and is
-//! not consistent: the Continue Watching shelf sends them, the Recently Added in Movies
-//! shelf on the same screen does not, and search never does whatever it is asked.
-//!
-//! Rather than pay for streams on every row of every page, the one item being looked at
-//! is fetched in full when it is looked at. Shaped after [`crate::ui::poster::Posters`],
-//! which has the same job for artwork.
-//!
-//! An album is short in a different way: it is not a file, so it has no streams to be
-//! missing, and no listing says how many tracks are on one. What it is made of is fetched
-//! alongside it, so the panel can say what its tracks are where they are all the same.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::media::Item;
 
-/// Items kept around. Walking a long library would otherwise accumulate every item ever
-/// selected.
 const CAPACITY: usize = 64;
 
-/// One item, as fully as the server will describe it.
 #[derive(Default)]
 pub struct Detail {
     pub key: String,
     pub item: Item,
-    /// What the item is made of, for something that is made of files rather than being
-    /// one. Empty for anything with a file of its own, which describes itself.
     pub contents: Vec<Item>,
 }
 
 pub type Details = Bounded<Detail, CAPACITY>;
 
-/// Whatever is fetched per key and drawn on redraw: at most `CAP` of them, the oldest
-/// dropped first.
 pub struct Bounded<V, const CAP: usize> {
     ready: HashMap<String, V>,
-    /// Insertion order, for evicting the oldest once `CAP` is passed.
     order: VecDeque<String>,
-    /// Every key requested so far, whether or not it produced anything, so a key the
-    /// server has nothing for is asked about once rather than on every redraw.
     asked: HashSet<String>,
 }
 
@@ -56,8 +30,6 @@ impl<V, const CAP: usize> Default for Bounded<V, CAP> {
 }
 
 impl<V, const CAP: usize> Bounded<V, CAP> {
-    /// Whether this key is worth a fetch. Marks it as asked, so a caller that checks on
-    /// every redraw still only fires one request.
     pub fn claim(&mut self, key: &str) -> bool {
         self.asked.insert(key.to_string())
     }
@@ -82,8 +54,6 @@ impl<V, const CAP: usize> Bounded<V, CAP> {
         self.ready.get_mut(key)
     }
 
-    /// Rating keys are only unique within one server, so everything held has to go when
-    /// the server changes.
     pub fn clear(&mut self) {
         self.ready.clear();
         self.order.clear();
@@ -110,8 +80,6 @@ mod tests {
         }
     }
 
-    /// A caller that asks on every redraw must still only fetch once, including for an
-    /// item the server turned out to have nothing more to say about.
     #[test]
     fn an_item_is_asked_about_once_however_often_it_is_looked_at() {
         let mut details = Details::default();
@@ -131,8 +99,6 @@ mod tests {
         );
     }
 
-    /// Walking a long library must not accumulate every item ever selected, and an item
-    /// dropped that way becomes askable again rather than staying silently claimed.
     #[test]
     fn the_oldest_items_are_dropped_once_enough_have_been_looked_at() {
         let mut details = Details::default();
@@ -157,8 +123,6 @@ mod tests {
         );
     }
 
-    /// Rating keys mean nothing on a server they did not come from, so switching servers
-    /// must not leave the previous one's items behind to be drawn under the same keys.
     #[test]
     fn nothing_survives_a_change_of_server() {
         let mut details = Details::default();

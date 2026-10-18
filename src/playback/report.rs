@@ -1,12 +1,8 @@
-//! Turning mpv's event stream into progress pings, at the pace the server expects.
-
 use std::time::{Duration, Instant};
 
 use crate::media::progress::{Report, State};
 use crate::mpv;
 
-/// Turns a stream of mpv events into progress pings. Pure, so the pacing rules can be
-/// tested without a player or a server.
 pub struct Reporter {
     position_ms: i64,
     duration_ms: i64,
@@ -16,7 +12,6 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// `heartbeat` is how often an unchanged, still-playing session is reported.
     pub fn new(position_ms: i64, duration_ms: i64, heartbeat: Duration) -> Self {
         Self {
             position_ms,
@@ -39,7 +34,6 @@ impl Reporter {
         self.paused
     }
 
-    /// The ping this event calls for, if any.
     pub fn on_event(&mut self, event: mpv::Event, now: Instant) -> Option<Report> {
         match event {
             mpv::Event::Duration(secs) => {
@@ -64,7 +58,6 @@ impl Reporter {
                 };
                 Some(self.post(state, now))
             }
-            // The session deals with these; none of them move the clock.
             mpv::Event::Pause(_)
             | mpv::Event::PlaylistPos(_)
             | mpv::Event::Aid(_)
@@ -76,10 +69,8 @@ impl Reporter {
         }
     }
 
-    /// The ping a quiet stretch calls for, if any. mpv says nothing while paused, but
-    /// the server takes a play it has not heard from in a while to be over, so a paused
-    /// play still reports on the heartbeat, as Jellyfin's and Plex's own players do.
-    /// Nothing is said before the first report, since until then no play has started.
+    /// The server takes a play it has not heard from in a while to be over, so a paused
+    /// play still reports on the heartbeat; mpv itself says nothing while paused.
     pub fn tick(&mut self, now: Instant) -> Option<Report> {
         let last = self.last_post?;
         (now.duration_since(last) >= self.heartbeat).then(|| self.post(self.state(), now))
@@ -101,9 +92,6 @@ impl Reporter {
         }
     }
 
-    /// The first report about a file says it started, whatever prompted it. That is not
-    /// always a position: mpv seeks by itself as a file opens, before it has played any of
-    /// it, and that seek is reported too.
     fn post(&mut self, state: State, now: Instant) -> Report {
         let state = match (self.last_post.replace(now), state) {
             (None, State::Playing) => State::Started,
@@ -205,7 +193,6 @@ mod tests {
         let base = Instant::now();
         let mut reporter = Reporter::new(0, 0, HEARTBEAT);
 
-        // mpv sends the current value as soon as the property is observed.
         assert_eq!(reporter.on_event(mpv::Event::Pause(false), base), None);
 
         reporter.on_event(mpv::Event::Pause(true), base);

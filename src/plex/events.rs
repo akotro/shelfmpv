@@ -1,6 +1,3 @@
-//! The server's own change feed. Plex publishes what it is up to over server-sent
-//! events, which is both cheaper and far more timely than asking it again on a timer.
-
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -12,27 +9,18 @@ use crate::event::Msg;
 use crate::media::events::{Debounce, News};
 use crate::plex::Server;
 
-/// The server also streams per-file scan progress, which arrives in the thousands and
-/// says nothing about what we show. Asking for less is a hint rather than a promise, so
-/// the dispatch below still decides for itself.
+// The `filters` param is only a hint, so client-side filtering below is still needed.
 const PATH: &str = "/:/eventsource/notifications?filters=playing,activity";
 
-/// Keepalives arrive about every ten seconds, so a stream this silent has died in a
-/// way that never reached us as an error.
 const SILENCE: Duration = Duration::from_secs(60);
 
-/// The client caps every request at thirty seconds, which would cut the stream off
-/// mid-flow. Reconnecting is ordinary for server-sent events, so we do it deliberately
-/// rather than being surprised by it.
+// The HTTP client caps requests at 30s, which would kill the stream mid-flow.
 const SESSION: Duration = Duration::from_secs(3600);
 
-/// How long to leave the server alone after the stream drops.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// A frame that never ends is the stream having gone wrong, not a very long frame.
 const LONGEST_FRAME: usize = 64 * 1024;
 
-/// Watch until the receiver goes away, picking the stream back up whenever it ends.
 pub async fn listen(server: Server, tx: mpsc::Sender<Msg>) {
     while !tx.is_closed() {
         if let Err(e) = follow(&server, &tx).await {
@@ -85,7 +73,6 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
     }
 }
 
-/// Whether a frame is the server telling us that something we show has moved on.
 fn changed(frame: &str) -> Option<News> {
     let (Some(kind), Some(data)) = (field(frame, "event"), field(frame, "data")) else {
         return None;
@@ -95,22 +82,13 @@ fn changed(frame: &str) -> Option<News> {
     };
 
     match kind {
-        // A stop means the view offset we show for that item has settled on something new,
-        // which any screen may be showing. Anything else is a session part way through: it
-        // changes the list of what is playing without changing what anything else shows.
-        //
-        // Sessions we are driving ourselves are not filtered out, deliberately. The
-        // notification identifies a client, and our client identifier belongs to the
-        // config file rather than the process, so two shelfmpv instances sharing a config
-        // cannot be told apart here - discarding our own would have discarded the other
-        // instance's too. Letting ours through costs one extra refresh at the moment we
-        // were about to refresh anyway.
+        // Our own sessions are deliberately not filtered out: the client identifier comes
+        // from the config file, not the process, so another shelfmpv instance sharing the
+        // config is indistinguishable from us here.
         "playing" => match data["PlaySessionStateNotification"]["state"] == "stopped" {
             true => Some(News::Settled),
             false => Some(News::Playing),
         },
-        // A scan finished. The thousands of per-file updates leading up to it say
-        // nothing that is still true by the end.
         "activity" => {
             let activity = &data["ActivityNotification"];
             let ended = activity["event"] == "ended"
@@ -123,7 +101,6 @@ fn changed(frame: &str) -> Option<News> {
     }
 }
 
-/// One `name: value` line out of a server-sent event frame.
 fn field<'a>(frame: &'a str, name: &str) -> Option<&'a str> {
     frame
         .lines()
@@ -135,7 +112,6 @@ fn field<'a>(frame: &'a str, name: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
 
-    /// Captured from a real server, trimmed only of the token.
     fn playing(client: &str, state: &str) -> String {
         format!(
             "event: playing\ndata: {{\"PlaySessionStateNotification\":{{\"sessionKey\":\"10\",\
@@ -156,15 +132,11 @@ mod tests {
 
     const US: &str = "256c6f02-6662-4734-8c57-62b1249f2ee8";
 
-    /// A stop settles the view offset for whatever was being watched, and any screen may
-    /// be showing that item, so it is news everywhere.
     #[test]
     fn anyone_finishing_with_something_is_news_everywhere() {
         assert_eq!(changed(&playing("a-phone", "stopped")), Some(News::Settled));
     }
 
-    /// A session part way through changes the list of what is playing and nothing else, so
-    /// it is news only where that list is what is on screen.
     #[test]
     fn a_session_still_running_is_news_only_where_sessions_are_shown() {
         for state in ["playing", "paused", "buffering"] {
@@ -176,8 +148,6 @@ mod tests {
         }
     }
 
-    /// Our client identifier belongs to the config file, not to the process, so a second
-    /// instance sharing that config is indistinguishable from us here. Both are news.
     #[test]
     fn a_session_wearing_our_own_identity_is_still_news() {
         assert_eq!(changed(&playing(US, "stopped")), Some(News::Settled));
@@ -223,7 +193,6 @@ mod tests {
         assert_eq!(field(frame, "event"), Some("playing"));
         assert_eq!(field(frame, "data"), Some("{\"a\":1}"));
         assert_eq!(field(frame, "id"), None);
-        // `eventsource` starts with `event` but is a different field.
         assert_eq!(field("eventsource: x\n", "event"), None);
     }
 }

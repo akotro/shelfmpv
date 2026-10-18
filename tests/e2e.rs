@@ -1,6 +1,3 @@
-//! End-to-end: the real binary, in a real pty, against a stub Plex. No network, no
-//! credentials, no assumptions about the machine it runs on.
-
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,9 +10,6 @@ const READY: Duration = Duration::from_secs(20);
 const ROWS: u16 = 30;
 const COLS: u16 = 100;
 
-/// A running shelfmpv, with its pty fed through a terminal emulator. ratatui only
-/// redraws the cells that changed, so the raw byte stream is not readable on its own -
-/// the emulator is what turns it back into a screen.
 struct Session {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
@@ -44,14 +38,11 @@ impl Session {
         command.env("PLEXMPV_CONFIG", config);
         command.env("PLEXMPV_PLEX_TV", plex_tv);
         command.env("TERM", "xterm-256color");
-        // Keep the run hermetic even if the developer has these set. `false` exits at
-        // once, so a test can press play without a video window appearing.
         command.env("PLEXMPV_LOG", "off");
-        // No stray log file in whatever state directory this machine keeps.
         command.env("PLEXMPV_LOG_FILE", "off");
         command.env("PLEXMPV_MPV", "false");
-        // Nothing answers the graphics query on this pty, so the probe would sit there
-        // swallowing the keystrokes the test is trying to send.
+        // Nothing answers a graphics query on this pty: the probe would sit there
+        // swallowing the keystrokes the test sends.
         command.env("PLEXMPV_POSTERS", "0");
         command.cwd(config.parent().expect("config has a parent"));
 
@@ -59,9 +50,7 @@ impl Session {
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
         let writer = pair.master.take_writer().expect("take writer");
 
-        // The read side only ends once every handle to the slave is gone. The child has
-        // inherited its own, so ours has to go or the drain below would wait out its
-        // deadline on every run.
+        // The child inherits its own slave handle: ours has to go or the read side never ends.
         drop(pair.slave);
 
         let screen = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
@@ -85,12 +74,10 @@ impl Session {
         }
     }
 
-    /// What is on the screen right now.
     fn output(&self) -> String {
         self.screen.lock().unwrap().screen().contents()
     }
 
-    /// Wait until `needle` is on screen, and hand back the screen it appeared on.
     fn wait_for(&mut self, needle: &str) -> String {
         let deadline = Instant::now() + READY;
         while Instant::now() < deadline {
@@ -111,16 +98,12 @@ impl Session {
         self.writer.flush().expect("flush keys");
     }
 
-    /// A press and its release, in the form a terminal reports them once the program has
-    /// asked: `button;column;row`, counted from one, `M` down and `m` up.
     fn click(&mut self, button: u8, column: u16, row: u16) {
         self.send(&format!(
             "\x1b[<{button};{column};{row}M\x1b[<{button};{column};{row}m"
         ));
     }
 
-    /// Home's rows are fetched independently and land in any order, so waiting on one of
-    /// them says nothing about the others.
     fn wait_for_all(&mut self, needles: &[&str]) -> String {
         let deadline = Instant::now() + READY;
         while Instant::now() < deadline {
@@ -138,9 +121,8 @@ impl Session {
         panic!("timed out waiting for {missing:?}\n--- screen ---\n{seen}");
     }
 
-    /// Exiting says nothing about the pty having been read to the end. Whatever the
-    /// binary printed on its way out may still be in flight on the reading thread, so
-    /// give that thread a chance to finish before anyone looks at the screen.
+    // Exit does not mean the pty was read to the end: the last output may still be
+    // in flight on the reading thread, so wait for it before anyone reads the screen.
     fn drain(&mut self) {
         let Some(pump) = self.reader.take() else {
             return;
@@ -178,7 +160,6 @@ fn json(value: serde_json::Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(value)
 }
 
-/// A stub that answers both plex.tv and library requests.
 async fn fake_plex() -> MockServer {
     let stub = MockServer::start().await;
     let uri = stub.uri();
@@ -209,7 +190,6 @@ async fn fake_plex() -> MockServer {
     Mock::given(method("GET"))
         .and(path("/hubs/continueWatching"))
         .respond_with(json(
-            // The real server wraps the items in the hub, and the client unwraps it.
             serde_json::json!({ "MediaContainer": { "size": 1, "Hub": [{
                 "hubIdentifier": "home.continue",
                 "title": "Continue Watching",
@@ -353,7 +333,6 @@ async fn browse_drill_down_search_and_quit() {
     assert!(home.contains("Andor - S01E04 - Reckoning"), "{home}");
     assert!(home.contains("50%"), "resume progress should show: {home}");
 
-    // Four rows down from Continue Watching lands on TV Shows, skipping headers.
     session.send("jjjj\r");
     let library = session.wait_for("shelfmpv › TV Shows");
     assert!(library.contains("Andor"), "{library}");
@@ -375,18 +354,15 @@ async fn browse_drill_down_search_and_quit() {
     assert!(show.contains("shelfmpv › TV Shows › Andor"), "{show}");
     assert!(show.contains("Season 1"), "{show}");
 
-    // Escape pops back to the library, where the detail pane describes the show again.
     session.send("\x1b");
     let back = session.wait_for("12/12 watched");
     assert!(back.contains("shelfmpv › TV Shows"), "{back}");
 
-    // '?' overlays the keybinds, and the next keypress clears it.
     session.send("?");
     let help = session.wait_for("filter the rows on screen");
     assert!(help.contains("search the whole library"), "{help}");
     session.send(" ");
 
-    // '/' filters what is already on screen and never reaches the server.
     session.send("/zzz");
     let filtered = session.wait_for("/zzz");
     assert!(
@@ -398,7 +374,6 @@ async fn browse_drill_down_search_and_quit() {
     let restored = session.wait_for("ALL TV SHOWS");
     assert!(restored.contains("Andor"), "{restored}");
 
-    // 'f' is the one that asks the server, and it leaves the library behind.
     let results = {
         session.send("fstalker\r");
         session.wait_for("Stalker (1979)")
@@ -409,9 +384,6 @@ async fn browse_drill_down_search_and_quit() {
     assert_eq!(session.wait_for_exit(), 0);
 }
 
-/// The pty is a real terminal, so this is the whole path: the binary asks for mouse
-/// reporting, the sequences a terminal would send arrive on stdin, and crossterm turns
-/// them back into clicks at the place the frame was drawn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
     let stub = fake_plex().await;
@@ -421,15 +393,12 @@ async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
     let mut session = Session::start(&config, &stub.uri());
     let home = session.wait_for_all(&["CONTINUE WATCHING", "RECENTLY ADDED", "LIBRARIES"]);
 
-    // Rows are counted from one in a mouse report, and the screen from zero.
     let row = home
         .lines()
         .position(|line| line.contains("TV Shows"))
         .expect("home lists the libraries") as u16
         + 1;
 
-    // The first click takes the row, the second opens it, the way a pointer says which
-    // one and then says go.
     session.click(0, 10, row);
     session.click(0, 10, row);
     let library = session.wait_for("shelfmpv › TV Shows");
@@ -442,8 +411,6 @@ async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
         "the right button should have backed out: {back}"
     );
 
-    // The header trail is the way back from deeper than one screen: into the library, into
-    // a show, then home in one click on the name that says home.
     session.click(0, 10, row);
     session.click(0, 10, row);
     session.wait_for("ALL TV SHOWS");
@@ -484,15 +451,11 @@ async fn a_player_that_will_not_start_is_reported_without_taking_the_ui_down() {
         "the browser should still be usable: {failed}"
     );
 
-    // Still responsive afterwards.
     session.send("j");
     session.send("q");
     assert_eq!(session.wait_for_exit(), 0);
 }
 
-/// The bug this is here for: a log line printed to the terminal lands on top of the
-/// frame ratatui last drew, and ratatui only repaints cells it thinks have changed, so
-/// the line sits there over the list until something happens to redraw it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
     let stub = fake_plex().await;
@@ -522,7 +485,6 @@ async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
         "and not onto the screen: {screen}"
     );
 
-    // And they are readable without leaving the app or the file.
     session.send("L");
     let pane = session.wait_for("logs");
     assert!(
@@ -535,9 +497,6 @@ async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
     assert_eq!(session.wait_for_exit(), 0);
 }
 
-/// The headless mode has always left by this door; the browser now does too. A terminal
-/// closing or a session manager tidying up sends SIGTERM, and whatever progress has not
-/// reached Plex yet is lost if that kills us outright.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_browser_stops_cleanly_on_sigterm() {
     let stub = fake_plex().await;
@@ -596,8 +555,7 @@ async fn a_signed_out_config_says_how_to_sign_in() {
     );
 }
 
-/// A stand-in for mpv that records how it was called and then fails, so the arguments
-/// can be read back without a video window ever appearing.
+#[cfg(unix)]
 fn recording_player(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
@@ -616,7 +574,7 @@ fn recording_player(dir: &std::path::Path) -> (std::path::PathBuf, std::path::Pa
     (script, record)
 }
 
-/// Poll a growing file until the line we are waiting for turns up in it.
+#[cfg(unix)]
 fn wait_for_line(path: &std::path::Path, needle: &str) -> String {
     let deadline = Instant::now() + READY;
     while Instant::now() < deadline {
@@ -644,8 +602,7 @@ fn wait_for_file(path: &std::path::Path) -> String {
     panic!("the player was never launched");
 }
 
-/// The command line has to beat the environment, which here asks for a player that
-/// records nothing, and the extra arguments have to survive the whole way down.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_player_and_its_arguments_come_from_the_command_line() {
     let stub = fake_plex().await;
@@ -682,8 +639,6 @@ async fn the_player_and_its_arguments_come_from_the_command_line() {
     );
 }
 
-/// The lossy parse would drop a bad directive and carry on producing no logs, which is
-/// the sort of thing nobody notices until they need the logs.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_log_filter_is_refused_at_startup() {
     let stub = MockServer::start().await;
@@ -697,8 +652,7 @@ async fn an_unreadable_log_filter_is_refused_at_startup() {
     assert!(output.contains("not a usable log filter"), "{output}");
 }
 
-/// Headless has no terminal and nothing to press, so it is driven entirely from
-/// outside: a controller hands it a key and it has to put that in front of the player.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn headless_plays_what_a_controller_sends_it() {
     let stub = fake_plex().await;
@@ -710,16 +664,13 @@ async fn headless_plays_what_a_controller_sends_it() {
     let mut child = Headless(
         std::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
             .arg("serve")
-            // Loopback and a kernel-chosen port: the test must not open a door on the LAN,
-            // and must not fight another copy of itself for a fixed one.
             .args(["--cast-bind", "127.0.0.1", "--cast-port", "0"])
             .arg("--mpv")
             .arg(&player)
             .env("PLEXMPV_CONFIG", &config)
             .env("PLEXMPV_PLEX_TV", stub.uri())
             .stderr(std::fs::File::create(&log).expect("create log"))
-            // Not inherited: an orphan holding cargo's output pipe open outlives the test
-            // and the run never ends.
+            // Stdout must not be inherited: an orphan holding cargo's output pipe open hangs the run.
             .stdout(std::process::Stdio::null())
             .stdin(std::process::Stdio::null())
             .spawn()
@@ -754,12 +705,10 @@ async fn headless_plays_what_a_controller_sends_it() {
         "the player was not told what it was playing: {argv}"
     );
 
-    // The way a service manager would stop it, rather than the way the guard would.
     assert_eq!(terminate(&mut child), 0, "SIGTERM was not a clean stop");
 }
 
-/// SIGTERM, then the exit status. Killing it outright would throw away whatever
-/// progress has not been reported to Plex yet, so the graceful path has to work.
+#[cfg(unix)]
 fn terminate(child: &mut Headless) -> i32 {
     let sent = std::process::Command::new("kill")
         .args(["-TERM", &child.0.id().to_string()])
@@ -777,10 +726,11 @@ fn terminate(child: &mut Headless) -> i32 {
     panic!("shelfmpv ignored SIGTERM");
 }
 
-/// A background process that has to die even when an assertion above it fails, or the
-/// orphan keeps cargo's output pipe open and the whole run hangs.
+// Killed in Drop: an orphan holding cargo's output pipe open would hang the whole run.
+#[cfg(unix)]
 struct Headless(std::process::Child);
 
+#[cfg(unix)]
 impl Drop for Headless {
     fn drop(&mut self) {
         let _ = self.0.kill();

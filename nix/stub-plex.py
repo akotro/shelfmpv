@@ -1,12 +1,3 @@
-"""A Plex server just real enough for shelfmpv to play something.
-
-A cast session only touches four things: the reachability probe, the metadata for the
-item it was told to play, the file itself, and the timeline reports that come back. This
-answers those and writes every timeline report to a file so a test can assert on them.
-
-Usage: stub-plex.py <media-file> <timeline-record> [port]
-"""
-
 import json
 import os
 import sys

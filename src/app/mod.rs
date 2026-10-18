@@ -1,6 +1,5 @@
 use anyhow::{bail, Context, Result};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use tokio::signal::unix::Signal;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -18,70 +17,54 @@ use crate::server::Server;
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
-/// How close to the end of the loaded rows the cursor gets before the next page is
-/// requested.
 const PREFETCH_MARGIN: usize = 10;
+
+pub struct Terminate(
+    #[cfg(unix)] tokio::signal::unix::Signal,
+    #[cfg(windows)] tokio::signal::windows::CtrlClose,
+);
+
+impl Terminate {
+    pub fn new() -> Result<Self> {
+        #[cfg(unix)]
+        let s = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        #[cfg(windows)]
+        let s = tokio::signal::windows::ctrl_close();
+        Ok(Self(s.context("could not listen for termination")?))
+    }
+
+    pub async fn recv(&mut self) {
+        self.0.recv().await;
+    }
+}
 
 pub struct App {
     server: Server,
     tx: mpsc::Sender<Msg>,
     player: Option<playback::Handle>,
-    /// Detached work whose side effect is the whole point, so quitting has to wait for
-    /// it. Plain data fetches stay off this set - dropping those on exit is free.
     writes: JoinSet<()>,
     pub stack: Vec<Screen>,
     pub status: Option<String>,
     pub prompt: Option<Prompt>,
     pub help: bool,
-    /// Where the last frame put the things a click can land on. Filled in by the drawing
-    /// code, since nothing else knows how wide the window turned out to be.
     pub hits: Hits,
-    /// The recent logs, and the pane that shows them. A log printed to the terminal
-    /// would sit on top of the frame until something drew over it, so this is where
-    /// they are read instead.
     pub logs: crate::logging::Records,
     pub logs_open: bool,
-    /// How far back through the logs the pane has been scrolled, in rows from the
-    /// newest. Nought follows whatever is being said now.
     pub logs_scroll: usize,
-    /// Warnings counted as of the last look, so the header can say that something has
-    /// gone wrong since without saying it forever afterwards.
     pub logs_seen: u64,
     pub playing: Option<Playing>,
-    /// What the server in use is called, once it has said. Kept apart from `server`
-    /// because the name arrives after it: asked for at the start, or brought by a switch.
     pub server_name: Option<String>,
     pub pending: usize,
     pub tick: usize,
     pub quit: bool,
-    /// Replaced with `Posters::detect()` once the terminal has been asked what it can
-    /// draw. Disabled until then, so nothing fetches artwork it cannot show.
     pub posters: Posters,
-    /// The whole of items whose listing described only part of them, so the detail panel
-    /// says the same things wherever a row was reached from.
     pub details: Details,
-    /// Set when shelfmpv is castable. Everything that happens to playback is mirrored
-    /// here so remote controllers see it.
     pub cast: Option<std::sync::Arc<cast::plex::Shared>>,
-    /// How to be cast to, kept so that switching server can offer us from the new one.
-    /// `None` when casting is turned off.
     pub casting: Option<cast::plex::Setup>,
-    /// The Plex cast target `cast` belongs to, while there is one. Held here rather than
-    /// by whoever started it because a switch away from Plex has to take us out of Plex's
-    /// cast menus, and a switch back has to put us in again.
     plex_target: Option<cast::plex::Cast>,
-    /// Which playback is the current one. Bumped every time one is started, so that a
-    /// replaced playback's parting messages can be told from its successor's.
     epoch: Epoch,
-    /// Shelves to keep off home, named as the server names them. What belongs on home is
-    /// the server's to say; this is the one say we keep over it.
     pub hidden_shelves: Vec<String>,
-    /// How to play: which mpv, whether to step over intros, and how much of a file to
-    /// ask the server for. Defaulted here so tests need not care, and replaced by
-    /// `ui::run` with what the config, environment and command line settled on.
     pub how: playback::How,
-    /// Live only once a front end has asked to be told about changes, which keeps tests
-    /// off the network.
     events: Option<tokio::task::AbortHandle>,
     home: HomeRows,
 }
@@ -120,8 +103,6 @@ impl App {
         }
     }
 
-    /// Take the server's change feed, so what someone does elsewhere reaches the screen
-    /// without anyone pressing anything. Nothing pushes until this is called.
     pub fn watch_server(&mut self) {
         let listening = tokio::spawn(self.server.clone().listen(self.tx.clone()));
         if let Some(previous) = self.events.replace(listening.abort_handle()) {
@@ -129,7 +110,6 @@ impl App {
         }
     }
 
-    /// Which kind of server is in use.
     pub fn backend(&self) -> Backend {
         match self.server {
             Server::Plex(_) => Backend::Plex,
@@ -137,9 +117,6 @@ impl App {
         }
     }
 
-    /// Ask the server what it is called, for the header. Only the start has to ask: a
-    /// switch arrives with the name the server was picked by. Nothing is said when it
-    /// will not tell, since the kind of server still goes up without it.
     pub fn name_server(&self) {
         let (server, tx) = (self.server.clone(), self.tx.clone());
         tokio::spawn(async move {
@@ -153,7 +130,6 @@ impl App {
         });
     }
 
-    /// Stop mpv and wait for the final progress ping. Must be awaited before exit.
     pub async fn shutdown(&mut self) {
         if let Some(events) = self.events.take() {
             events.abort();
@@ -167,18 +143,13 @@ impl App {
         }
     }
 
-    /// Be a Plex cast target: mirror playback to it, and say goodbye through it on the
-    /// way out.
     pub fn hold(&mut self, target: cast::plex::Cast) {
         self.cast = Some(target.shared.clone());
-        // Two switches in quick succession can each start one; only the last is wanted.
         if let Some(before) = self.plex_target.replace(target) {
             tokio::spawn(before.shutdown());
         }
     }
 
-    /// Stop being a Plex cast target, now that the media no longer comes from Plex. A
-    /// Plex controller that found us would otherwise send us items we cannot play.
     fn leave_plex_casting(&mut self) {
         self.cast = None;
         if let Some(target) = self.plex_target.take() {
@@ -194,17 +165,11 @@ impl App {
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
             Msg::Refresh => self.catch_up(),
-            // Asked of the server in use at the start, which a quick switch can have
-            // replaced by the time it answers.
             Msg::Named { base, name } => {
                 if self.server.base() == base {
                     self.server_name = Some(name);
                 }
             }
-            // A session reports itself every few seconds for as long as it runs. That is
-            // worth acting on only where sessions are what is on screen: anywhere else it
-            // would rebuild the screen under the viewer for the length of a film. The
-            // cursor survives because a refresh takes the place of the screen it refreshes.
             Msg::Sessions => {
                 if matches!(
                     self.screen().map(|screen| &screen.source),
@@ -233,31 +198,20 @@ impl App {
             Msg::Poster(key, image) => self.posters.insert(key, *image),
             Msg::Details(detail) => self.details.insert(detail.key.clone(), *detail),
         }
-        // Every message that can move the cursor lands here, so this is the one place
-        // the selection's artwork and full description have to be kept in step with it.
         self.fetch_poster();
         self.fetch_details();
     }
 
-    /// Fetches the whole of the selected item when the listing it came from described
-    /// only part of it.
-    ///
-    /// Which listings carry the streams is the server's business and is not consistent,
-    /// so what is missing is checked for rather than inferred from where the row came
-    /// from. Deliberately not counted in `pending`: the listing's own description already
-    /// draws, and this only ever adds to it.
     fn fetch_details(&mut self) {
         let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
             return;
         };
-        // A session already describes itself, and the library's answer would be discarded.
         if item.is_session() {
             return;
         }
-        // Worth asking only where the listing is known to have left something out. A file
-        // whose streams are missing cannot say what kind of picture or sound it is; an
-        // item with no file is described by what is inside it instead, and albums are
-        // the kind that arrive without that count while shows and seasons carry theirs.
+        // Ask only where the listing is known to leave something out: a file without
+        // streams, or a container whose leaf count the listing did not carry (albums
+        // do not carry one; shows and seasons do).
         let missing = match item.best_media() {
             Some(_) => item.video_stream().is_none() && item.audio_stream().is_none(),
             None => item.leaves.is_none(),
@@ -276,18 +230,14 @@ impl App {
         tokio::spawn(async move {
             let item = match server.metadata(&key).await {
                 Ok(container) => container.items.into_iter().next(),
-                // What the listing gave is still on screen; a fuller description is an
-                // addition to it, not a precondition for it.
                 Err(e) => return tracing::warn!(key, "details: {e:#}"),
             };
             let Some(item) = item else {
                 return tracing::warn!(key, "details: the server returned no item");
             };
 
-            // An album is not a file, so there is nothing about it to describe except what
-            // it is made of - asked for with its streams, which children otherwise leave
-            // out. Only where the item says it holds something: an album counts its
-            // tracks, an artist does not count its songs.
+            // Children leave the streams out unless asked for, and an item with no file
+            // is described by what it is made of.
             let contents = match item.best_media().is_none() && item.leaves.is_some() {
                 true => match server.children_described(&key).await {
                     Ok(container) => container.items,
@@ -329,7 +279,6 @@ impl App {
                 Ok(image) => {
                     let _ = tx.send(Msg::Poster(key, Box::new(image))).await;
                 }
-                // Artwork is decoration; a missing poster is not worth a status line.
                 Err(e) => tracing::warn!(key, "poster: {e:#}"),
             }
         });
@@ -350,12 +299,6 @@ impl App {
         });
     }
 
-    /// Reach the chosen server and write it down, so the next run starts there too. The
-    /// switch itself only happens once this lands, so a failure leaves the run untouched.
-    ///
-    /// Casting comes along. A Jellyfin server is offered us as it is reached; a Plex one
-    /// gets a cast target started here when there is none to point at it, so that it is
-    /// announcing by the time the switch lands.
     fn switch_to(&mut self, kind: Backend, id: String, name: String) {
         if let Some(reason) = self.busy_playing() {
             self.status = Some(reason);
@@ -383,9 +326,6 @@ impl App {
             return;
         };
         let near_end = screen.state.selected().unwrap_or(0) + PREFETCH_MARGIN >= screen.view.len();
-        // Scrolling towards the end is the usual reason to want more rows. A filter is the
-        // other one: it matches only what we are already holding, so it cannot see a page
-        // that was never fetched, and it wants the section whole.
         if near_end || screen.filter.is_some() {
             self.load_more();
         }
@@ -422,9 +362,6 @@ impl App {
         });
     }
 
-    /// Something on the server changed. Whatever is in front of the viewer has to catch
-    /// up, and so does home underneath it: Continue Watching is the row a finished episode
-    /// falls out of, and the viewer will be back there soon enough.
     fn catch_up(&mut self) {
         self.refresh();
         if self.stack.len() > 1 {
@@ -432,23 +369,17 @@ impl App {
         }
     }
 
-    /// Re-fetch what this screen is showing. It goes out through the same call that
-    /// opened the screen, so a refreshed screen is built exactly like a fresh one.
     fn refresh(&mut self) {
         let Some(screen) = self.stack.last() else {
             return;
         };
-        // A refresh is the server saying something changed. A description fetched before
-        // that is preferred over the listing when the panel draws, so keeping it would
-        // hide the very correction being fetched - a film watched to the end would go on
-        // showing the progress it had when it was first looked at.
+        // A description fetched before the change is preferred over the listing when
+        // drawing, so keeping it would hide the very correction being fetched.
         self.details.clear();
         let title = screen.title.clone();
         match screen.source.clone() {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
-            // Built from what is in force right now, which is the only thing about it
-            // that can have changed.
             Source::Quality => self.open_quality(),
             Source::Section(section) => self.open_library(title, section),
             source @ (Source::Children(_)
@@ -464,8 +395,6 @@ impl App {
         }
     }
 
-    /// A screen reporting the source already on top is a refresh of it, so it takes that
-    /// screen's place and its cursor. Anything else is somewhere new to be.
     fn place(&mut self, screen: Screen) {
         match self.stack.last_mut() {
             Some(top) if top.source == screen.source => {
@@ -562,8 +491,6 @@ impl App {
                 source,
                 shelves,
             } => {
-                // A search arrives whole, like a menu, so what is on screen is all there
-                // is to count and nothing here ever pages.
                 let rows = search_rows(shelves);
                 let total = rows.len() as i64;
                 self.place(Screen::new(title, source, rows, total));
@@ -573,9 +500,6 @@ impl App {
                 source,
                 menu,
             } => {
-                // A menu arrives whole, so what is on screen is all there is: the count is
-                // the list's own length rather than anything the server said about it, and
-                // nothing here ever pages.
                 let refine = match &source {
                     Source::Sorts(refine)
                     | Source::Filters(refine)
@@ -609,7 +533,6 @@ impl App {
                     let Some(shelf_title) = shelf.title else {
                         continue;
                     };
-                    // Only a shelf the server says it has more of is worth opening.
                     let key = shelf.more.then_some(shelf.key).flatten();
                     rows.extend(group(&shelf_title, key, shelf.items));
                 }
@@ -645,8 +568,6 @@ impl App {
             } => {
                 self.server = *server;
                 self.server_name = Some(name.clone());
-                // The feed only ever speaks for the server it was opened against. For a
-                // Jellyfin server it is also how controllers find us.
                 if self.events.is_some() {
                     self.watch_server();
                 }
@@ -659,7 +580,6 @@ impl App {
                     }
                     (Server::Jellyfin(_), None) => self.leave_plex_casting(),
                 }
-                // Rating keys only mean anything on the server they came from.
                 self.posters.clear();
                 self.details.clear();
                 self.stack.clear();
@@ -668,8 +588,6 @@ impl App {
                 self.load_home();
             }
             Load::Page { screen: id, page } => {
-                // Navigating away, refreshing or switching servers all leave a page in
-                // flight that would append rows from an offset this screen never had.
                 let mut filtering = false;
                 if let Some(screen) = self.stack.last_mut().filter(|screen| screen.id == id) {
                     let arrived = page.items.len();
@@ -677,12 +595,10 @@ impl App {
                     screen.rows.extend(page.items.into_iter().map(Row::Item));
                     screen.loading_more = false;
                     screen.refresh_view();
-                    // A page that brings nothing back ends the chain whatever the total
-                    // claims, or a stale one would have us asking the same offset for ever.
+                    // An empty page ends the chain whatever the total claims, or a stale
+                    // one would be asked at the same offset forever.
                     filtering = arrived > 0 && screen.filter.is_some();
                 }
-                // Pages arrive one at a time, so while a filter is up the page that just
-                // landed is what asks for the next, until the section is all here.
                 if filtering {
                     self.maybe_load_more();
                 }
@@ -691,8 +607,6 @@ impl App {
     }
 }
 
-/// One page of whatever a source lists. A library and a shelf opened out are both
-/// windows onto a longer list, and differ only in the address of that list.
 async fn page_of(server: &Server, source: &Source, page: Page) -> Result<PageItems> {
     match source {
         Source::Section(id) => server.section_items(id, page).await,
@@ -703,11 +617,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<PageIte
     }
 }
 
-/// Whatever one screen is made of, fetched. A menu comes back typed rather than as a
-/// response to be picked over, so which of the two a source produces is settled here and
-/// nowhere else.
 async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
-    // The menus are short lists the server hands over whole.
     let menu = match &source {
         Source::Sorts(refine) => Some(Menu::Sorts(server.sorts(&refine.section).await?)),
         Source::Filters(refine) => Some(Menu::Facets(server.filters(&refine.section).await?)),
@@ -758,8 +668,6 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
     })
 }
 
-/// A heading plus its items, or nothing at all: an empty group must not leave a heading
-/// stranded on screen.
 fn group(title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
     if items.is_empty() {
         return Vec::new();
@@ -785,17 +693,10 @@ fn search_rows(shelves: Vec<Shelf>) -> Vec<Row> {
         .collect()
 }
 
-/// The message loop both front ends run: handle whatever arrives until the channel
-/// closes, a signal lands, or the app asks to quit. `before_each` is the front end's
-/// chance to put something on screen, and does nothing when there is no screen.
-///
-/// `terminate` is passed in rather than registered here because a service manager that
-/// gives up on a slow start must not find the default disposition still in place; the
-/// headless front end installs it before it does any real work.
 pub async fn pump(
     app: &mut App,
     rx: &mut mpsc::Receiver<Msg>,
-    terminate: &mut Signal,
+    terminate: &mut Terminate,
     mut before_each: impl FnMut(&mut App) -> Result<()>,
 ) -> Result<()> {
     loop {
@@ -805,8 +706,8 @@ pub async fn pump(
                 Some(msg) => app.handle(msg),
                 None => return Ok(()),
             },
-            // Raw mode turns Ctrl-C into a key event, so this is for the signal
-            // arriving some other way. Either path must still report progress.
+            // Raw mode turns Ctrl-C into a key event; this arm is for the signal
+            // arriving some other way.
             _ = tokio::signal::ctrl_c() => return Ok(()),
             _ = terminate.recv() => return Ok(()),
         }
@@ -822,9 +723,6 @@ mod mouse;
 pub use mouse::Hits;
 mod playing;
 mod remote;
-/// Reach a server from the Tab list, choosing it in `cfg` for the caller to write down.
-/// `casting` is how to be cast to, if at all; `targeting` says a Plex cast target is
-/// already running, and only wants pointing at the new server once this lands.
 async fn reach(
     cfg: &mut Config,
     kind: Backend,
@@ -861,10 +759,6 @@ async fn reach(
     }
 }
 
-/// Everything Tab can switch to: the Plex account's servers, then each Jellyfin server
-/// signed in to, with the one in use marked. `plex` is plex.tv's answer, if there is an
-/// account to ask about. Its not answering costs only its own rows - unless they would
-/// have been all there was.
 fn servers(cfg: &Config, plex: Option<Result<Vec<plex::client::Resource>>>) -> Result<Vec<Row>> {
     let jellyfin_in_use = cfg.chosen_jellyfin().map(|known| known.id.as_str());
     let mut rows = Vec::new();
@@ -951,9 +845,6 @@ mod tests {
         assert_eq!(app.pending, 1);
     }
 
-    /// Building a queue is a round trip, so it lands after playback was announced and
-    /// has already moved on. Applying it must add the queue and nothing else - re-sending
-    /// the whole of what is playing would walk the position back to the start.
     #[tokio::test]
     async fn the_queue_catches_up_without_rewinding_what_is_playing() {
         let (mut app, _rx) = test_app();
@@ -980,8 +871,6 @@ mod tests {
         assert!(video.contains("time=\"61000\""), "{video}");
     }
 
-    /// It is a heading with a key like any other, so it opens onto a screen of its own -
-    /// which is what makes it safe to rebuild as often as the server reports a change.
     #[tokio::test]
     async fn opening_it_asks_the_server_what_is_playing() {
         let mock = MockServer::start().await;
@@ -1001,7 +890,6 @@ mod tests {
 
         let (mut app, mut rx) = app_against(&mock);
         fill_home(&mut app);
-        // The cursor starts on content, and the only landable row above it is the way in.
         press(&mut app, KeyCode::Char('k'));
         press(&mut app, KeyCode::Enter);
 
@@ -1013,8 +901,6 @@ mod tests {
         assert_eq!(labels(&app), ["Big Thief - Change"]);
     }
 
-    /// A session reports itself every few seconds. Acting on that is right where sessions
-    /// are what is on screen - it is a live list, and the cursor survives the rebuild.
     #[tokio::test]
     async fn a_session_reporting_itself_refreshes_the_sessions_screen() {
         let (mut app, _rx) = test_app();
@@ -1027,8 +913,6 @@ mod tests {
         assert_eq!(app.pending, 1, "the list was asked for again");
     }
 
-    /// Anywhere else the same notification would rebuild the screen under the viewer every
-    /// few seconds for the length of a film.
     #[tokio::test]
     async fn a_session_reporting_itself_leaves_every_other_screen_alone() {
         let (mut app, _rx) = test_app();
@@ -1041,12 +925,6 @@ mod tests {
         assert_eq!(app.pending, 0, "the library was left as it was");
     }
 
-    /// Whatever comes back for a session is unusable by construction: `described` will
-    /// discard it in favour of the session itself, because only the session knows who is
-    /// watching and where they have got to. So asking is waste whatever the answer.
-    ///
-    /// A session usually arrives fully described and so would not be asked about anyway.
-    /// This one is missing its streams, which is the shape that would otherwise ask.
     #[tokio::test]
     async fn what_is_playing_is_not_looked_up_again() {
         let (mut app, _rx) = test_app();
@@ -1073,7 +951,6 @@ mod tests {
             "the cursor is not on the session"
         );
 
-        // Claiming succeeds only for a key nothing has asked about yet.
         assert!(
             app.details.claim("9499"),
             "the session row was looked up anyway"
@@ -1154,7 +1031,7 @@ mod tests {
             duration_ms: 1000,
             epoch: 0,
         }));
-        // The refetch that Ended kicked off comes back.
+
         fill_home(&mut app);
 
         assert_eq!(
@@ -1213,7 +1090,6 @@ mod tests {
         type_in(&mut app, "solaris");
         assert_eq!(app.pending, 1);
 
-        // The total still says three, so on that alone we would ask for this offset again.
         let id = app.screen().unwrap().id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
@@ -1258,7 +1134,6 @@ mod tests {
             ),
         })));
 
-        // Sitting on the last loaded row should have asked for more.
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.pending, 1);
         assert!(app.screen().unwrap().loading_more);
@@ -1275,7 +1150,6 @@ mod tests {
         assert_eq!(labels(&app), ["First (2000)", "Second (2001)"]);
         assert!(!app.screen().unwrap().loading_more);
 
-        // Everything is loaded now, so further movement must not refetch.
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.pending, 0);
     }
@@ -1303,8 +1177,6 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(library_load())));
 
-        // Five rows are on screen but only one belongs to the paginated tail, so the
-        // next page starts at 1. Counting rows instead would skip past the real items.
         assert_eq!(app.screen().unwrap().paged, 1);
 
         press(&mut app, KeyCode::Char('G'));
@@ -1428,8 +1300,6 @@ mod tests {
         let stale = app.screen().expect("a screen is open").id;
         assert_eq!(app.pending, 1, "the tail is short of the total, so fetch");
 
-        // The refresh lands first. The page still in flight was asked for at an offset
-        // the replacement screen never had.
         press(&mut app, KeyCode::Char('r'));
         app.handle(Msg::Loaded(Box::new(library_load())));
         let rows = labels(&app);
@@ -1489,7 +1359,6 @@ mod tests {
         assert_eq!(in_use(&servers_of(&app)), vec!["server-1"]);
     }
 
-    /// Which rows of the list are marked as the server in use, by id.
     fn in_use(rows: &[Row]) -> Vec<&str> {
         rows.iter()
             .filter_map(|row| match row {
@@ -1609,9 +1478,6 @@ mod tests {
         );
     }
 
-    /// The header names the server in use. A switch brings the name along; the one asked
-    /// for at the start belongs to the server it was asked of, and a switch made while
-    /// waiting for it has already said what the new one is called.
     #[tokio::test]
     async fn the_server_named_is_the_one_in_use() {
         let (mut app, _rx) = test_app();
@@ -1653,7 +1519,6 @@ mod tests {
         assert!(video.contains("machineIdentifier=\"server-2\""), "{video}");
     }
 
-    /// Where Plex casting is, as launched: listening on loopback, on any free port.
     fn loopback() -> cast::plex::Setup {
         cast::plex::Setup {
             player: cast::plex::Player::new("player-1", "workshop", 0),
@@ -1662,9 +1527,6 @@ mod tests {
         }
     }
 
-    /// Launched on Jellyfin there is no Plex cast target. Switching to Plex brings one,
-    /// and switching away again takes it down, so Plex's cast menus only ever offer us
-    /// while Plex is where the media comes from.
     #[tokio::test]
     async fn plex_casting_comes_and_goes_with_the_plex_server() {
         let (mut app, _rx) = test_app();
@@ -1702,8 +1564,6 @@ mod tests {
         );
     }
 
-    /// A Jellyfin server offers us to its controllers only if told to, and a switch has
-    /// to tell the new one just as launching told the first.
     #[tokio::test]
     async fn reaching_a_jellyfin_server_offers_us_to_its_controllers() {
         let mock = MockServer::start().await;
@@ -1741,9 +1601,6 @@ mod tests {
         assert!(!server.relays_casting(), "casting turned off stays off");
     }
 
-    /// The way in to playlists, end to end: the entry that is always on home, the list of
-    /// playlists behind it, and what is on one of them. A playlist does not answer to the
-    /// children route everything else uses, so opening one has to ask for its items.
     #[tokio::test]
     async fn a_playlist_opens_onto_what_is_on_it() {
         let mock = MockServer::start().await;
@@ -1768,8 +1625,6 @@ mod tests {
             ))
             .mount(&mock)
             .await;
-        // The route the rest of the library opens by answers nothing for a playlist, so
-        // taking it would leave an empty screen rather than an error.
         Mock::given(method("GET"))
             .and(path("/library/metadata/10681/children"))
             .respond_with(ResponseTemplate::new(200))
@@ -1806,9 +1661,6 @@ mod tests {
         );
     }
 
-    /// Which listings carry the streams is the server's business and is not consistent,
-    /// so what the panel can say must not depend on which shelf a row was reached from.
-    /// The rest of the item is fetched for whatever is being looked at.
     #[tokio::test]
     async fn an_item_its_listing_described_only_in_part_is_fetched_in_full() {
         let mock = MockServer::start().await;
@@ -1849,8 +1701,6 @@ mod tests {
         );
     }
 
-    /// Music is described by its streams as much as film is, and no music listing carries
-    /// them either, so a track is asked about on the same terms.
     #[tokio::test]
     async fn a_track_is_fetched_in_full_the_same_as_anything_else() {
         let mock = MockServer::start().await;
@@ -1901,9 +1751,6 @@ mod tests {
         );
     }
 
-    /// An album has no file, so nothing about streams applies - but no listing says how
-    /// many tracks are on one either, so it is still worth asking. Shows and seasons do
-    /// carry that count, and an artist has nothing to count at all.
     #[tokio::test]
     async fn an_album_is_asked_about_because_no_listing_says_what_is_on_it() {
         let mock = MockServer::start().await;
@@ -1918,8 +1765,6 @@ mod tests {
             .expect(1)
             .mount(&mock)
             .await;
-        // Children leave the streams out unless asked, and without them there is nothing
-        // to say about the tracks - so the request that is made has to be the asking one.
         Mock::given(method("GET"))
             .and(path("/library/metadata/229/children"))
             .and(query_param("includeElements", "Stream"))
@@ -1980,13 +1825,9 @@ mod tests {
         );
     }
 
-    /// A listing that already carried the streams has nothing left to ask about, an item
-    /// whose count the listing gave has nothing left either, and an item with no file
-    /// behind it has nothing to ask about at all.
     #[tokio::test]
     async fn an_item_already_described_in_full_is_left_alone() {
         let mock = MockServer::start().await;
-        // Any request at all is the failure this is looking for.
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"MediaContainer":{}}"#))
             .expect(0)
@@ -2029,8 +1870,6 @@ mod tests {
             "a listing that counted the episodes left nothing to ask"
         );
 
-        // A track has no video stream by its nature, so having none cannot be what makes
-        // a file look unfinished - what matters is whether any stream arrived at all.
         app.handle(Msg::Loaded(Box::new(Load::Screen {
             title: "Mind Palace Music".into(),
             source: Source::Children("229".into()),
@@ -2051,10 +1890,6 @@ mod tests {
         );
     }
 
-    /// A refresh is the server saying that something has changed, which is exactly when a
-    /// description fetched before it stops being trustworthy. It would otherwise be
-    /// preferred over the very listing that just corrected it - so a film watched to the
-    /// end would keep drawing the progress it had when it was first looked at.
     #[tokio::test]
     async fn refreshing_drops_descriptions_fetched_before_it() {
         let mock = MockServer::start().await;
@@ -2069,8 +1904,6 @@ mod tests {
             ))
             .mount(&mock)
             .await;
-        // What the refresh itself goes out and asks for, so the screen comes back rather
-        // than failing and leaving the test reading a different message.
         Mock::given(method("GET"))
             .and(path("/library/sections/1/all"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -2107,9 +1940,6 @@ mod tests {
             "what was fetched before the refresh cannot speak for what is after it"
         );
 
-        // Dropped is only half of it: the row under the cursor has to be asked about
-        // again, or the panel would simply say less than it did a moment ago. The
-        // refreshed screen arrives down the same channel, so take whatever comes.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.details.get("77").is_none() {
             let msg = tokio::time::timeout_at(deadline, rx.recv())
@@ -2120,8 +1950,6 @@ mod tests {
         }
     }
 
-    /// An artist counts nothing, so there is nothing for a list of its contents to say -
-    /// and asking for one anyway would be a request per artist walked past.
     #[tokio::test]
     async fn an_artist_is_not_asked_what_it_is_made_of() {
         let mock = MockServer::start().await;

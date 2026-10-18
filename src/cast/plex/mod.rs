@@ -1,11 +1,3 @@
-//! Being cast to from Plex.
-//!
-//! Two halves, and the UDP one is what makes the web UI work as well. A browser cannot
-//! speak UDP, so it never finds a player by itself: it asks the Plex server, and the
-//! server knows about players because they announce themselves over GDM. Announcing
-//! once therefore covers phones, other Plex apps and the web UI alike, with no
-//! per-client arrangement.
-
 mod gdm;
 mod http;
 mod xml;
@@ -25,27 +17,17 @@ use crate::playback::Kind;
 use crate::plex::timeline::Slot;
 use crate::plex::Http;
 
-/// The port real Plex players listen on. Controllers will try it without being told.
 pub const DEFAULT_PORT: u16 = 32500;
 
-/// How long a `poll?wait=1` is held open before answering anyway. Plex clients expect
-/// to be answered well inside their own read timeout, so this stays under 30s.
+// Held under 30s: clients expect an answer well inside their own read timeout.
 const POLL_WAIT: Duration = Duration::from_secs(25);
 
-/// How long to give a controller that has stopped listening. It is one of several, and
-/// none of them may hold up the others.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long after its last command a controller that never subscribed still counts as
-/// driving this player. Plex's own web client long-polls the timeline while its remote
-/// is open, so this only lapses once someone has really gone away.
 const RECENT: Duration = Duration::from_secs(60);
-/// How long the goodbye is given before the exit carries on without it.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How shelfmpv describes itself, in GDM and over HTTP alike. The two have to agree:
-/// a controller that finds one identity by UDP and another by HTTP treats them as two
-/// different players.
+// The GDM and HTTP identities must agree, or a controller treats them as two players.
 #[derive(Debug, Clone)]
 pub struct Player {
     pub id: String,
@@ -64,14 +46,11 @@ impl Player {
 
     pub const PRODUCT: &'static str = "shelfmpv";
     pub const VERSION: &'static str = env!("CARGO_PKG_VERSION");
-    /// What we will actually do when asked. `playqueues` is left out: a queue handed to
-    /// us is played as the item it names, not as a queue we keep in step with the
-    /// server, and claiming otherwise makes controllers offer controls that do nothing.
+    // `playqueues` is left out: we do not keep a server queue in step, and claiming it
+    // makes controllers offer controls that do nothing.
     pub const CAPABILITIES: &'static str = "timeline,playback,navigation";
 }
 
-/// Where the media being played comes from. A controller needs this to know which
-/// server the item on our timeline belongs to.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub machine_identifier: String,
@@ -104,7 +83,6 @@ impl Target {
     }
 }
 
-/// The direction names a Plex controller sends.
 impl Nav {
     pub fn named(action: &str) -> Option<Self> {
         Some(match action {
@@ -120,7 +98,6 @@ impl Nav {
     }
 }
 
-/// The current item, as far as a controller is concerned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub kind: Kind,
@@ -129,17 +106,12 @@ pub struct Snapshot {
     pub time_ms: i64,
     pub duration_ms: i64,
     pub paused: bool,
-    /// Where this sits in the server's play queue, once there is one to sit in.
     pub queued: Option<Slot>,
 }
 
 #[derive(Debug, Clone)]
 struct Controller {
-    /// What the controller calls itself, for showing on screen. Controllers are known
-    /// to the protocol by an opaque identifier, which is no use to a person.
     name: String,
-    /// Where to push the timeline, for those that asked to be pushed to. Subscribing is
-    /// optional, and plenty of controllers only ever poll, so this is often nothing.
     url: Option<String>,
     command_id: i64,
     seen: Instant,
@@ -148,20 +120,14 @@ struct Controller {
 #[derive(Debug, Default)]
 struct Now {
     snapshot: Option<Snapshot>,
-    /// mpv is never asked what its volume is, so this is only ever what we last set it
-    /// to. That is still the truth, and a controller with no volume at all is worse.
     volume: i64,
 }
 
-/// The bit of cast state the rest of the program touches: what is playing, and who
-/// wants to be told about it.
 pub struct Shared {
     target: Mutex<Target>,
     player: Player,
     now: Mutex<Now>,
     controllers: Mutex<HashMap<String, Controller>>,
-    /// Bumped on every change. Pollers and the pusher both wait on it rather than
-    /// sampling, so a pause shows up on a phone at once instead of on the next tick.
     revision: watch::Sender<u64>,
 }
 
@@ -179,8 +145,6 @@ impl Shared {
         })
     }
 
-    /// Attach the play queue to whatever is already playing. Building a queue is a
-    /// round trip, so it turns up after the item it belongs to.
     pub fn queued(&self, queued: Option<Slot>) {
         if let Some(snapshot) = self.now.lock().unwrap().snapshot.as_mut() {
             snapshot.queued = queued;
@@ -192,8 +156,8 @@ impl Shared {
         self.changed();
     }
 
-    /// A position report. Anything arriving after playback ended is ignored rather
-    /// than resurrecting a stopped timeline, since the two race on the way in.
+    // Reports race with the end of playback; late ones are dropped rather than
+    // resurrecting a stopped timeline.
     pub fn progress(&self, time_ms: i64, duration_ms: i64, paused: bool) {
         {
             let mut now = self.now.lock().unwrap();
@@ -228,15 +192,11 @@ impl Shared {
         (now.snapshot.clone(), now.volume)
     }
 
-    /// Remember a controller and where to push timelines to. Re-subscribing replaces
-    /// the old entry: a client that restarted keeps its identifier but not its port.
+    // A restarted client keeps its identifier but not its port, so re-subscribing replaces.
     fn subscribe(&self, id: String, name: String, url: String, command_id: i64) {
         self.saw(id, name, Some(url), Some(command_id));
     }
 
-    /// Remember whoever just gave us an order. Subscribing is optional in this
-    /// protocol - a controller that only ever posts commands, as Plex's own web client
-    /// does, is still driving this player and is still worth naming on screen.
     fn saw(&self, id: String, name: String, url: Option<String>, command_id: Option<i64>) {
         let mut controllers = self.controllers.lock().unwrap();
         if let Some(known) = controllers.get_mut(&id) {
@@ -267,15 +227,12 @@ impl Shared {
         }
     }
 
-    /// Controllers currently listening to us, by the name each gave for itself.
     pub fn controllers(&self) -> Vec<String> {
         let mut names: Vec<_> = self
             .controllers
             .lock()
             .unwrap()
             .values()
-            // A subscriber stays until it says otherwise; anyone else is only driving
-            // for as long as they keep asking for things.
             .filter(|controller| controller.url.is_some() || controller.seen.elapsed() < RECENT)
             .map(|controller| controller.name.clone())
             .collect();
@@ -284,8 +241,6 @@ impl Shared {
         names
     }
 
-    /// The timeline document controllers poll for. Rendering it is `xml`'s job; this
-    /// is only about handing over the state to render.
     pub fn timeline(&self, command_id: Option<i64>) -> String {
         let (snapshot, volume) = self.snapshot();
         xml::timeline(
@@ -296,37 +251,29 @@ impl Shared {
         )
     }
 
-    /// The host of the server we are pointed at, so we can announce ourselves straight
-    /// to it rather than trusting multicast to carry us there.
     fn server_host(&self) -> String {
         self.target.lock().unwrap().address.clone()
     }
 
-    /// Point remote controllers at a different server. Whatever they are told to play
-    /// next has to be looked up somewhere that actually holds it.
     pub(crate) fn retarget(&self, target: Target) {
         *self.target.lock().unwrap() = target;
         self.changed();
     }
 
-    /// What shelfmpv is, for `/resources`.
     fn resources(&self) -> String {
         xml::resources(&self.player)
     }
 }
 
-/// Everything cast needs kept alive. Dropping it stops announcing and stops listening.
 pub struct Cast {
     pub shared: Arc<Shared>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
-    /// Held separately from the other tasks because saying goodbye has to be waited
-    /// for, and aborting it would be the one thing that skips the goodbye.
+    // Held separately: saying goodbye has to be waited for, and aborting it would be
+    // the one thing that skips the goodbye.
     goodbye: Option<(oneshot::Sender<()>, tokio::task::JoinHandle<()>)>,
 }
 
 impl Cast {
-    /// Stop announcing and leave the cast menus of everything on the network. Worth
-    /// waiting for, but not worth hanging an exit on.
     pub async fn shutdown(mut self) {
         let Some((signal, task)) = self.goodbye.take() else {
             return;
@@ -347,9 +294,6 @@ impl Drop for Cast {
     }
 }
 
-/// Who we are and where to listen: everything cast needs that is decided before the UI
-/// exists. Where the media comes from is not part of it, because that changes whenever
-/// the viewer switches server, and a target is started afresh on switching back to Plex.
 #[derive(Debug, Clone)]
 pub struct Setup {
     pub player: Player,
@@ -357,18 +301,12 @@ pub struct Setup {
     pub interface: Ipv4Addr,
 }
 
-/// Casting as it stands at launch: how to be a cast target, and - when the server in use
-/// is Plex and known - which server the controllers that find us are to be sent to.
-/// Without a target there is nothing worth announcing yet, but the setup is kept for
-/// whenever a switch to a Plex server supplies one.
 #[derive(Debug, Clone)]
 pub struct Launch {
     pub setup: Setup,
     pub target: Option<Target>,
 }
 
-/// Start announcing and listening. The bound address is returned so a test can talk to
-/// the server without guessing, and so the port actually in use is the one announced.
 pub async fn start(
     setup: Setup,
     target: Target,
@@ -408,8 +346,6 @@ pub async fn start(
                 tokio::spawn(gdm::announce(socket, player, shared.clone(), shutdown)),
             ))
         }
-        // Without GDM we are still reachable by anyone told where we are, which is
-        // what the browser script does, so this is a reduction and not a failure.
         Err(e) => {
             tracing::warn!("not discoverable on the network: {e:#}");
             None
@@ -426,7 +362,6 @@ pub async fn start(
     ))
 }
 
-/// `start` for where a failure costs only casting, never what was being started.
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn try_start(
     setup: Setup,
@@ -446,7 +381,6 @@ pub async fn try_start(
     }
 }
 
-/// Push the timeline to every subscribed controller whenever something changes.
 async fn push(shared: Arc<Shared>, http: Http) {
     let mut revision = shared.revision.subscribe();
     while revision.changed().await.is_ok() {
@@ -471,8 +405,6 @@ async fn push(shared: Arc<Shared>, http: Http) {
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .timeout(PUSH_TIMEOUT)
                 .body(body);
-            // Fired and forgotten on purpose: a controller that has gone away must not
-            // delay the ones that are still there, nor the next change.
             tokio::spawn(async move {
                 if let Err(e) = request.send().await {
                     tracing::debug!("could not push a timeline to {url}: {e}");
@@ -505,7 +437,6 @@ mod tests {
         }
     }
 
-    /// The one `Timeline` element for this media type, as raw text.
     fn line(document: &str, kind: &str) -> String {
         document
             .split("<Timeline ")
@@ -627,8 +558,6 @@ mod tests {
         assert_eq!(controllers["phone"].command_id, 2);
     }
 
-    /// Someone who only ever fired one command is not still at the controls an hour
-    /// later, but a subscriber stays until it says it has gone.
     #[test]
     fn a_controller_that_has_gone_quiet_stops_being_shown() {
         let shared = shared();

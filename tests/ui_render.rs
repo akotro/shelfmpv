@@ -1,6 +1,3 @@
-//! Rendering tests: drive the real widgets into an in-memory terminal and read back
-//! what the user would actually see.
-
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -70,7 +67,6 @@ fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
         .collect()
 }
 
-/// Just the right-hand pane, at a width where nothing wraps.
 fn detail_pane(app: &mut App) -> String {
     render(app, 160, 14)
         .iter()
@@ -79,9 +75,8 @@ fn detail_pane(app: &mut App) -> String {
         .join("\n")
 }
 
-/// A vertical gradient. Half blocks collapse a cell whose two halves match into a
-/// coloured space, so the picture has to vary down the rows for the paint to show up as
-/// block characters.
+// Graded down the rows, not a flat colour: half-blocks collapse a uniform cell into a
+// coloured space, so a flat colour would never show up as blocks.
 fn swatch() -> DynamicImage {
     DynamicImage::ImageRgb8(RgbImage::from_fn(40, 60, |_, y| {
         Rgb([200, (y * 4) as u8, 40])
@@ -101,8 +96,6 @@ fn fill_home(app: &mut App) {
     }
 }
 
-/// Home's three rows arrive separately now, so a test that wants a full home
-/// screen has to hand over all three.
 fn home_loads() -> [Load; 3] {
     [
         Load::ContinueWatching(page(
@@ -147,7 +140,6 @@ async fn the_home_screen_leads_with_continue_watching() {
     let screen = render(&mut app, 100, 12);
 
     assert!(screen[0].contains("shelfmpv"), "{:?}", screen[0]);
-    // The way in to what is playing, always the first row and never a surprise.
     assert!(screen[1].contains("NOW PLAYING"), "{:?}", screen[1]);
     assert!(screen[2].contains("CONTINUE WATCHING"), "{:?}", screen[2]);
     assert!(
@@ -196,7 +188,6 @@ async fn the_detail_pane_is_blank_for_a_library_row() {
 
     assert!(detail_pane(&mut app).contains("Junk Jungle"));
 
-    // The last row is a library, which has nothing to describe.
     press(&mut app, KeyCode::Char('G'));
     assert!(!detail_pane(&mut app).contains("Junk"));
 }
@@ -265,8 +256,6 @@ async fn the_status_bar_shows_hints_when_idle() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
 
-    // Wide enough for the whole bar, so the assertion covers all of it rather than
-    // whatever happens to survive truncation.
     let screen = render(&mut app, 120, 8);
     assert_eq!(
         screen[7],
@@ -274,8 +263,6 @@ async fn the_status_bar_shows_hints_when_idle() {
     );
 }
 
-/// The bar is clipped from the right by whatever draws it, so on a narrow window the way
-/// to the full list is exactly what used to disappear.
 #[tokio::test]
 async fn a_narrow_window_still_says_which_key_lists_the_rest() {
     let (mut app, _rx) = test_app();
@@ -409,8 +396,6 @@ async fn the_help_popup_covers_the_list_and_lists_the_keys() {
     );
 }
 
-/// A log printed to the terminal sits on top of the frame until something draws over
-/// it, so the logs are read here instead.
 #[tokio::test]
 async fn the_log_pane_shows_what_was_logged_over_the_top_of_the_list() {
     let (mut app, _rx) = test_app();
@@ -450,8 +435,6 @@ async fn the_log_pane_shows_what_was_logged_over_the_top_of_the_list() {
     );
 }
 
-/// The corner marker is the only sign that anything went wrong, now that nothing is
-/// printed over the screen.
 #[tokio::test]
 async fn a_warning_is_announced_in_the_corner_until_it_has_been_looked_at() {
     let (mut app, _rx) = test_app();
@@ -584,11 +567,9 @@ async fn long_titles_are_clipped_rather_than_wrapping_the_list() {
     })));
 
     let screen = render(&mut app, 40, 6);
-    // The second row must still be the second movie, not a wrapped remainder.
     assert!(screen[2].contains("Second (2002)"), "{:?}", screen[2]);
 }
 
-/// A screen of numbered films, long enough that a small window has to scroll.
 fn many(count: usize) -> PageItems {
     let items: Vec<String> = (0..count)
         .map(|n| format!(r#"{{"type":"movie","title":"Film {n:02}","ratingKey":"{n}"}}"#))
@@ -625,11 +606,8 @@ fn wheel(app: &mut App, column: u16, row: u16, kind: MouseEventKind) {
     })));
 }
 
-/// Which line the cursor bar is on, which is the only thing on screen that says what is
-/// selected.
 fn cursor(screen: &[String]) -> usize {
-    // From the second line down: the title wears the same bar as a flourish, and it is
-    // never what is selected.
+    // The title line wears the same bar as a flourish, so the search starts below it.
     screen
         .iter()
         .skip(1)
@@ -638,15 +616,11 @@ fn cursor(screen: &[String]) -> usize {
         .unwrap_or_else(|| panic!("nothing is selected: {screen:#?}"))
 }
 
-/// The unit tests hand `on_mouse` a made-up frame, which proves what a click means but
-/// not that the drawing agrees about where anything is. This draws for real and clicks at
-/// what came back.
 #[tokio::test]
 async fn a_click_selects_the_row_it_was_drawn_over_once_the_list_has_scrolled() {
     let (mut app, _rx) = test_app();
     films(&mut app, 40);
 
-    // To the end, so the list is scrolled and a row on screen is not its own position.
     press(&mut app, KeyCode::Char('G'));
     let before = render(&mut app, 40, 12);
     let y = cursor(&before) - 2;
@@ -681,8 +655,6 @@ async fn the_wheel_scrolls_the_list_that_was_drawn() {
     assert_eq!(cursor(&render(&mut app, 40, 12)), before);
 }
 
-/// The hint bar is the only place the app says what its keys are, so it is the one part
-/// worth aiming at with a pointer.
 #[tokio::test]
 async fn clicking_a_hint_presses_the_key_it_names() {
     let (mut app, _rx) = test_app();
@@ -713,7 +685,6 @@ async fn clicking_beside_the_log_pane_puts_it_down() {
     let open = render(&mut app, 80, 20);
     assert!(open.iter().any(|line| line.contains("careful")));
 
-    // The pane is inset, so the very corner of the frame is outside it.
     click(&mut app, 0, 0);
     let shut = render(&mut app, 80, 20);
     assert!(
@@ -722,8 +693,6 @@ async fn clicking_beside_the_log_pane_puts_it_down() {
     );
 }
 
-/// The header is the one thing on screen that says where you have been, so a click has to
-/// land on the name the drawing actually put there - not where a byte count says it is.
 #[tokio::test]
 async fn clicking_a_name_in_the_header_walks_back_to_it() {
     let (mut app, _rx) = test_app();

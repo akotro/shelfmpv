@@ -1,12 +1,7 @@
-//! What the server says a file contains, and which tracks to start it on.
-
 use crate::media::progress::Picked;
 use crate::media::{Part, Pick, Stream, Track};
 use crate::server::Server;
 
-/// The tracks the server would start an item on, in the form mpv wants them: `aid` and
-/// `sid` are 1-based positions among the tracks of that type in the file, which is not
-/// the same thing as the stream ids the server uses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tracks {
     pub audio: Option<i64>,
@@ -14,20 +9,13 @@ pub struct Tracks {
     pub ids: StreamIds,
 }
 
-/// The server's stream ids of the tracks inside the file, in the order mpv numbers them,
-/// so a track mpv reports can be named back to the server. Sidecar subtitles are left out:
-/// mpv puts those after the embedded ones, so their numbering depends on what we handed
-/// it rather than on the file.
+/// The server's ids in mpv's numbering. No sidecar subtitles: mpv numbers one after the
+/// file's own, so its position depends on what mpv was handed rather than on the file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamIds {
     pub audio: Vec<String>,
     pub subtitle: Vec<String>,
-    /// The server's id for the sidecar handed to mpv, if one was. mpv numbers it straight
-    /// after the subtitles in the file.
     pub sidecar: Option<String>,
-    /// Where that sidecar is fetched from. Kept apart from the subtitle chosen, so that a
-    /// conversion switched off the sidecar and onto a subtitle inside the file can be
-    /// switched back again.
     pub sidecar_url: Option<String>,
 }
 
@@ -35,13 +23,10 @@ pub struct StreamIds {
 pub enum Subtitle {
     Off,
     Embedded(i64),
-    /// A sidecar file the server holds rather than a track inside the video.
     External(String),
 }
 
 impl Tracks {
-    /// `None` when the part carries no streams at all, which is how a listing arrives:
-    /// better to leave mpv to its own defaults than to assert subtitles are off.
     pub(super) fn from_part(server: &Server, part: &Part) -> Option<Self> {
         if part.streams.is_empty() {
             return None;
@@ -67,11 +52,6 @@ impl Tracks {
         })
     }
 
-    /// The same tracks with a controller's picks made, by the server's ids. A pick that
-    /// names nothing this file has is left unmade, and said so.
-    ///
-    /// The only sidecar that can be picked is the one handed to mpv at the start, since
-    /// that is the only one whose url is known.
     pub fn picking(&self, audio: Option<&str>, subtitle: Option<&Pick>) -> Tracks {
         let mut tracks = self.clone();
         if let Some(id) = audio {
@@ -96,15 +76,9 @@ impl Tracks {
         tracks
     }
 
-    /// What mpv is told to select, as `aid` and `sid`, for a file handed over with a
-    /// subtitle file of its own or without.
-    ///
-    /// A conversion holds only the tracks the server put in it: the one sound track asked
-    /// for, and no subtitle tracks at all. Numbered as in the file, the second sound track
-    /// would be `aid=2` in a stream that has one - which mpv answers by selecting no sound
-    /// at all. So there mpv takes what it is given, and shows a subtitle only where it
-    /// was handed one to fetch - a sidecar, or one the server lifted out of the file for
-    /// the conversion. Anything else asked for is burned into the picture, or is off.
+    /// A conversion holds only the tracks the server put in it, numbered afresh: a
+    /// number past what the stream has mpv answers with no sound at all, so there mpv
+    /// takes what it is given and shows a subtitle only where it was handed one to fetch.
     pub fn args(&self, converted: bool, sidecar: bool) -> [String; 2] {
         if !converted {
             return [self.audio_arg(), self.subtitle_arg()];
@@ -126,13 +100,6 @@ impl Tracks {
         }
     }
 
-    /// The server's id for the chosen subtitle, where it is a track inside the file.
-    ///
-    /// What the server has to be told to keep one through a conversion: `sid` counts
-    /// tracks in the original file, and a converted stream does not have them. Plex burns
-    /// it into the picture; Jellyfin burns in a picture subtitle and hands text back as a
-    /// file of its own. A sidecar needs none of this - mpv fetches it itself and lays it
-    /// over whatever it is playing.
     pub fn burned(&self) -> Option<&str> {
         match self.subtitle {
             Subtitle::Embedded(n) => self
@@ -144,7 +111,6 @@ impl Tracks {
         }
     }
 
-    /// The tracks as they were asked for, by the server's ids.
     pub fn asked(&self) -> Picked {
         Picked {
             audio: self.audio_id().map(str::to_owned),
@@ -156,14 +122,11 @@ impl Tracks {
         }
     }
 
-    /// The sound track to play, by the server's id for it.
     pub fn audio_id(&self) -> Option<&str> {
         let position = usize::try_from(self.audio?).ok()?.checked_sub(1)?;
         self.ids.audio.get(position).map(String::as_str)
     }
 
-    /// Where the server's stream sits among the file's tracks of its kind, in mpv's
-    /// numbering.
     pub fn number(&self, kind: Track, id: &str) -> Option<i64> {
         let ids = match kind {
             Track::Audio => &self.ids.audio,
@@ -183,7 +146,6 @@ impl Tracks {
     }
 }
 
-/// Where the selected stream of this type sits among its own kind, counting from one.
 fn position(streams: &[Stream], kind: Track) -> Option<i64> {
     streams
         .iter()
@@ -192,8 +154,7 @@ fn position(streams: &[Stream], kind: Track) -> Option<i64> {
         .map(|i| i as i64 + 1)
 }
 
-/// Empty when any id is missing, since a gap would shift every position after it and
-/// quietly write the wrong track back.
+/// Empty when any id is missing: a gap would shift every position after it.
 fn ids(streams: &[Stream], kind: Track) -> Vec<String> {
     streams
         .iter()
@@ -213,7 +174,6 @@ fn subtitle(server: &Server, streams: &[Stream]) -> Subtitle {
         None => Subtitle::Off,
         Some(stream) => match stream.external.as_deref() {
             Some(key) => Subtitle::External(server.file_url(key)),
-            // Sidecars are not tracks in the file, so they must not be counted here.
             None => streams
                 .iter()
                 .filter(|s| s.kind == Some(Track::Subtitle) && s.external.is_none())
@@ -262,8 +222,6 @@ mod tests {
 
     #[test]
     fn plex_stream_ids_become_the_positions_mpv_counts_in() {
-        // The layout of a real episode: one video, two audio, several subtitles, with
-        // the second audio and the second subtitle chosen.
         let part = part(vec![
             stream(Track::Video, false, None),
             stream(Track::Audio, false, None),
@@ -305,8 +263,6 @@ mod tests {
 
         let tracks = Tracks::from_part(&test_server(), &part).expect("streams are present");
 
-        // No token in the url: mpv carries it as a header, which covers the sidecar
-        // fetch as much as it covers the media itself.
         assert_eq!(
             tracks.sub_file(),
             Some("http://server:32400/library/streams/77")
@@ -353,9 +309,6 @@ mod tests {
         );
     }
 
-    /// A conversion throws the original track numbering away, so the only way to keep a
-    /// subtitle is to have the server paint it on - and that is asked for by the server's id,
-    /// not by the position mpv would have counted.
     #[test]
     fn the_chosen_subtitle_is_named_to_plex_by_its_own_id_for_burning_in() {
         let part = part(vec![
@@ -371,8 +324,6 @@ mod tests {
         assert_eq!(tracks.burned(), Some("201"));
     }
 
-    /// A sidecar survives a conversion untouched because it never went through it, and
-    /// asking the server to burn in a stream that is not in the file would be a lie.
     #[test]
     fn nothing_is_burned_in_for_a_sidecar_or_for_subtitles_that_are_off() {
         let sidecar = part(vec![
@@ -398,8 +349,6 @@ mod tests {
         );
     }
 
-    /// The numbering is dropped whole when any id is missing, so there is nothing to name
-    /// the chosen track by - and guessing would burn in the wrong one.
     #[test]
     fn a_subtitle_with_no_id_is_not_burned_in_by_guesswork() {
         let part = part(vec![
@@ -437,8 +386,6 @@ mod tests {
         assert_eq!(picked, tracks);
     }
 
-    /// A conversion can be switched off the sidecar and onto something else, and then
-    /// back, because where the sidecar comes from outlives its being chosen.
     #[test]
     fn the_sidecar_can_be_picked_again_once_it_was_left() {
         let url = "http://server/subs.srt".to_string();
@@ -453,8 +400,6 @@ mod tests {
         assert_eq!(back.audio, Some(1), "the sound was not asked about");
     }
 
-    /// A conversion carries one sound track and no subtitle tracks, so the file's numbers
-    /// would point mpv at tracks the stream does not have.
     #[test]
     fn mpv_takes_what_a_conversion_holds_rather_than_the_files_numbering() {
         let embedded = tracks(Some(2), Subtitle::Embedded(2));

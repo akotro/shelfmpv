@@ -1,10 +1,3 @@
-//! Plex's LAN discovery, from the player's side.
-//!
-//! Plex servers and controllers find players by shouting `M-SEARCH` at a multicast
-//! group and collecting the replies. Answering that is the whole job. It is also, less
-//! obviously, what makes the web UI able to cast: a browser cannot send UDP, so it
-//! relies on the server having done this for it.
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,17 +7,10 @@ use tokio::net::{lookup_host, UdpSocket};
 use tokio::sync::oneshot;
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 0, 0, 250);
-/// Where players listen and are searched for.
 const PLAYER_PORT: u16 = 32412;
-/// Where a player announces its arrival and departure.
 const REGISTER_PORT: u16 = 32413;
-/// How often we say we are still here.
-///
-/// A server forgets a player it stops hearing from. Measured against a real one, a
-/// registration made by a single announcement lasted about two and a half minutes, so
-/// announcing once at startup - which is what this used to do, and what plex-mpv-shim
-/// still does - keeps us listed only that long, and only on servers that go looking for
-/// players of their own accord.
+// A server forgets a player it stops hearing from: a single announcement is listed for
+// only about two and a half minutes.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
 
 use super::{Player, Shared};
@@ -36,17 +22,12 @@ pub async fn bind(interface: Ipv4Addr) -> Result<UdpSocket> {
     socket
         .join_multicast_v4(GROUP, interface)
         .with_context(|| format!("could not join the plex discovery group on {interface}"))?;
-    // Discovery is link-local in practice, but Plex uses the maximum and a lower value
-    // would silently drop us on networks that route between segments.
+    // Plex uses the maximum TTL; a lower value silently drops us on networks that
+    // route between segments.
     socket.set_multicast_ttl_v4(255)?;
     Ok(socket)
 }
 
-/// Keep saying hello, answer searches until told to stop, then say goodbye.
-///
-/// The goodbye is why this takes a shutdown signal rather than being aborted: without
-/// it we sit in cast menus as a player that is no longer there, until the server gets
-/// round to noticing we have stopped answering.
 pub async fn announce(
     socket: UdpSocket,
     player: Player,
@@ -63,7 +44,6 @@ pub async fn announce(
     let mut buffer = [0u8; 1024];
     loop {
         let (read, from) = tokio::select! {
-            // The first tick lands straight away, so this is also the arrival.
             _ = ticker.tick() => {
                 if let Err(e) = socket.send_to(&hello, register).await {
                     tracing::debug!("could not announce this player on the network: {e}");
@@ -98,13 +78,9 @@ pub async fn announce(
     }
 }
 
-/// Tell one server directly that we are here.
-///
-/// Discovery is multicast, which a server never receives if it runs in a container's
-/// own network namespace, or if the access point does not carry multicast from the
-/// wireless side to the wired one. Both are ordinary. The same datagram aimed straight
-/// at the server registers us just as well: measured against a real one, it listed the
-/// player with nothing listening for searches at all.
+// Multicast never reaches a server in a container's own network namespace, or across
+// an access point that does not carry it; the same datagram aimed straight at the
+// server registers us just as well.
 async fn tell(socket: &UdpSocket, hello: &[u8], host: &str) {
     if host.is_empty() {
         return;
@@ -125,11 +101,8 @@ async fn tell(socket: &UdpSocket, hello: &[u8], host: &str) {
     }
 }
 
-/// The first address that is on our own network.
-///
-/// An announcement carries no address of its own - the server reads it off the packet -
-/// so telling a server across the internet about us would register something it could
-/// never reach.
+// The server reads our address off the packet, so announcing to a distant server would
+// register a player it could never reach.
 fn pick(mut found: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
     found.find(|server| nearby(server.ip()))
 }
@@ -141,8 +114,7 @@ fn nearby(ip: IpAddr) -> bool {
     }
 }
 
-/// Plex sends `M-SEARCH * HTTP/1.0`, but has used 1.1 too, so the version is not
-/// matched on.
+// Plex sends `M-SEARCH * HTTP/1.0` but has used 1.1 too, so the version is not matched on.
 fn is_search(datagram: &[u8]) -> bool {
     datagram.starts_with(b"M-SEARCH * HTTP/1.")
 }
@@ -155,8 +127,6 @@ fn message(line: &[u8], details: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The player's details, in the header-shaped format GDM uses. This has to agree with
-/// what `/resources` says, or a controller treats the two as different players.
 fn details(player: &Player) -> Vec<u8> {
     let fields = [
         ("Name", player.name.as_str()),
@@ -226,8 +196,6 @@ mod tests {
         assert!(nearby(address("127.0.0.1:32413").ip()));
     }
 
-    /// An announcement carries no address, so a server reads ours off the packet. One
-    /// across the internet would be registering something it cannot reach.
     #[test]
     fn a_server_somewhere_else_is_not() {
         assert!(!nearby(address("8.8.8.8:32413").ip()));

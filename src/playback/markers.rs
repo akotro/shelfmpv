@@ -1,30 +1,19 @@
-//! Markers, and deciding what to do when playback reaches one.
-
 use std::time::{Duration, Instant};
 
 use crate::media::{Item, Marker};
 
-/// How long an offer to skip stands. A seek forward inside it is taken as "get past
-/// this"; after it, a seek is only a seek. Without a limit, every seek anywhere in a
-/// long stretch was taken as asking to leave it, long after the viewer had last been
-/// told that was what a seek would do.
 pub const OFFER: Duration = Duration::from_secs(10);
 
-/// Which stretch of a video this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stretch {
     Intro,
     Credits,
-    /// "Previously on". Only Jellyfin marks these.
     Recap,
-    /// Scenes from the next episode, after the credits. Only Jellyfin marks these.
     Preview,
-    /// An advertisement cut into a recording. Only Jellyfin marks these.
     Commercial,
 }
 
 impl Stretch {
-    /// What to call it on mpv's OSD.
     pub fn noun(self) -> &'static str {
         match self {
             Stretch::Intro => "intro",
@@ -36,7 +25,6 @@ impl Stretch {
     }
 }
 
-/// A stretch worth stepping over, in milliseconds from the start of the video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment {
     pub stretch: Stretch,
@@ -44,7 +32,6 @@ pub struct Segment {
     pub end_ms: i64,
 }
 
-/// Which stretches to say anything about, and which to step over unasked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Skip {
     pub intro: bool,
@@ -63,11 +50,6 @@ impl Default for Skip {
 }
 
 impl Skip {
-    /// Whether this stretch is handled at all. Off means an ordinary seek stays one.
-    ///
-    /// The kinds only Jellyfin marks have no settings of their own; each goes with the
-    /// one it sits like. A recap is the same kind of thing to be past as an intro, and a
-    /// preview comes after the credits.
     fn offers(self, stretch: Stretch) -> bool {
         match stretch {
             Stretch::Intro | Stretch::Recap | Stretch::Commercial => self.intro,
@@ -75,59 +57,39 @@ impl Skip {
         }
     }
 
-    /// Credits and previews are never stepped over unasked. They run to the end of the
-    /// file, so doing it without being asked would cut off anything after them. Nor is an
-    /// advertisement: marking one is a guess, and a wrong guess would skip the programme.
     fn always(self, stretch: Stretch) -> bool {
         matches!(stretch, Stretch::Intro | Stretch::Recap) && self.intro_always
     }
 }
 
-/// What reaching a marker calls for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Say it can be skipped, for this much longer, and leave it to the viewer. Said
-    /// again each time the seconds left tick down, so the notice can count them.
     Offer { stretch: Stretch, left: Duration },
-    /// Take back an offer still standing: playback has left the stretch it was about.
     Withdraw,
-    /// Step over it, to this position in milliseconds.
     Skip { stretch: Stretch, to_ms: i64 },
 }
 
-/// How the position we are being told about came about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moved {
-    /// Playback simply ran on.
     Onward,
-    /// The viewer asked to go forward. While an offer to skip stands that is taken as
-    /// "get past this", which is how the same gesture behaves in other Plex players.
     Forward,
 }
 
-/// Pairs mpv's `seek` event with the position that follows it. The event says a seek
-/// happened but not where to, and only the direction tells a request to get past
-/// something from ordinary playback running on.
-///
-/// Not every seek is the viewer's. mpv seeks by itself as each file opens, to where the
-/// file starts, and the position then runs on from there - which, taken as a seek forward,
-/// stepped over any stretch that begins at the very start of a file without asking. A
-/// recap usually does.
+/// mpv seeks by itself as each file opens, and the position then runs on from there;
+/// taken as the viewer's, that seek would step over a stretch at the very start unasked.
+/// So the seek after `loaded` is mpv's own, and the first position ends that window.
 #[derive(Debug, Default)]
 pub struct Sought {
     from: Option<i64>,
-    /// A file has just opened, so the seek that comes next is mpv's own.
     loading: bool,
 }
 
 impl Sought {
-    /// A file was opened.
     pub fn loaded(&mut self) {
         self.from = None;
         self.loading = true;
     }
 
-    /// A seek was asked for, from this position.
     pub fn from(&mut self, position_ms: i64) {
         if std::mem::take(&mut self.loading) {
             return;
@@ -135,11 +97,7 @@ impl Sought {
         self.from = Some(position_ms);
     }
 
-    /// How playback arrived at this position.
     pub fn moved(&mut self, position_ms: i64) -> Moved {
-        // mpv's own seek comes before the first position of a file, if it comes at all.
-        // By now it has either been and gone or is not coming, and the next seek is the
-        // viewer's.
         self.loading = false;
         match self.from {
             // mpv can repeat the position it was already at before the seek lands, so
@@ -158,23 +116,16 @@ impl Sought {
     }
 }
 
-/// One marker and what has already been done about it.
 struct Reached {
     segment: Segment,
-    /// A marker is stepped over once. Seeking back into one is a deliberate act, and
-    /// dragging the viewer out again would make it impossible to watch.
     spent: bool,
     offer: Offer,
 }
 
-/// Where the offer to skip one marker has got to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Offer {
-    /// Not made since playback last came into the marker.
     Unmade,
-    /// Standing until then, last said with this many whole seconds left.
     Standing { until: Instant, said: u64 },
-    /// Made and run out. Not made again until playback leaves and comes back.
     Lapsed,
 }
 
@@ -184,13 +135,10 @@ impl Offer {
     }
 }
 
-/// Whole seconds left, rounded up, so the count never reads 0 while the offer stands.
 fn seconds(left: Duration) -> u64 {
     left.as_millis().div_ceil(1000) as u64
 }
 
-/// Watches the play position against a video's markers. One per entry, because the
-/// playlist moves on to entries with markers of their own.
 pub struct Skipper {
     parts: Vec<Reached>,
     skip: Skip,
@@ -209,12 +157,10 @@ impl Skipper {
         Self { parts, skip }
     }
 
-    /// The stretches of this video the server found, in the order it listed them.
     pub fn segments_of(item: &Item) -> Vec<Segment> {
         Self::segments(&item.markers)
     }
 
-    /// The same, for markers asked for on their own.
     pub fn segments(markers: &[Marker]) -> Vec<Segment> {
         markers
             .iter()
@@ -236,7 +182,6 @@ impl Skipper {
             .collect()
     }
 
-    /// What this position calls for, if anything.
     pub fn at(&mut self, position_ms: i64, moved: Moved, now: Instant) -> Option<Action> {
         let skip = self.skip;
         for part in &mut self.parts {
@@ -247,8 +192,6 @@ impl Skipper {
             } = part.segment;
 
             if position_ms >= end_ms || position_ms < start_ms {
-                // Leaving it arms the offer again, so coming back in says so afresh, and
-                // takes back one that still stood so it does not outlive its stretch.
                 let stood = std::mem::replace(&mut part.offer, Offer::Unmade).stands(now);
                 if stood {
                     return Some(Action::Withdraw);
@@ -266,8 +209,6 @@ impl Skipper {
                 });
             }
             match part.offer {
-                // Arriving by a seek is still arriving: the viewer cannot have meant to
-                // get past something nobody had yet told them was there.
                 Offer::Unmade => {
                     part.offer = Offer::Standing {
                         until: now + OFFER,
@@ -287,8 +228,6 @@ impl Skipper {
                             to_ms: end_ms,
                         });
                     }
-                    // mpv reports a position every frame; the notice is only said again
-                    // when the count it shows would change.
                     let left = until - now;
                     if seconds(left) != said {
                         part.offer = Offer::Standing {
@@ -299,8 +238,6 @@ impl Skipper {
                     }
                     return None;
                 }
-                // mpv takes the notice down by itself when its time is up, so running out
-                // needs saying to nobody.
                 Offer::Standing { .. } => part.offer = Offer::Lapsed,
                 Offer::Lapsed => {}
             }
@@ -309,8 +246,6 @@ impl Skipper {
         None
     }
 
-    /// Whether an offer still stands. Moving to the next file leaves the notice behind on
-    /// mpv's screen, and it would be about the wrong video.
     pub fn offering(&self, now: Instant) -> bool {
         self.parts.iter().any(|part| part.offer.stands(now))
     }
@@ -325,7 +260,6 @@ mod tests {
         start_ms: 5_000,
         end_ms: 30_000,
     };
-    /// Credits run to the end of the file, which is what the server reports for them.
     const CREDITS: Segment = Segment {
         stretch: Stretch::Credits,
         start_ms: 2_145_000,
@@ -342,8 +276,6 @@ mod tests {
         )
     }
 
-    /// One moment every test's positions arrive at, unless it says otherwise, so the
-    /// offer's clock only moves when a test moves it.
     fn now() -> Instant {
         static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
         *START
@@ -422,9 +354,6 @@ mod tests {
         );
     }
 
-    /// Credits run to the end of the file, so stepping over them unasked would cut off
-    /// whatever follows. Asking for intros to go automatically must not take credits
-    /// with them.
     #[test]
     fn credits_are_never_stepped_over_unasked() {
         let mut skipper = skipper(true);
@@ -465,8 +394,6 @@ mod tests {
         );
     }
 
-    /// Otherwise a marker could never be watched: every attempt to seek back into it
-    /// would be undone by the next position report.
     #[test]
     fn once_stepped_over_it_stays_stepped_over() {
         let mut skipper = skipper(true);
@@ -489,8 +416,6 @@ mod tests {
         );
     }
 
-    /// Resuming lands us mid-intro without anyone having seeked, so the offer still has
-    /// to appear rather than being treated as already made.
     #[test]
     fn resuming_inside_the_intro_still_offers() {
         let mut skipper = skipper(false);
@@ -517,7 +442,6 @@ mod tests {
         );
     }
 
-    /// The offer counts down, and is said again only as the count changes.
     #[test]
     fn the_offer_counts_its_seconds_down() {
         let mut skipper = skipper(false);
@@ -537,8 +461,6 @@ mod tests {
         );
     }
 
-    /// Once the offer has run out a seek is only a seek, however much of the stretch is
-    /// left - and it is not made again until playback leaves and comes back.
     #[test]
     fn a_seek_after_the_offer_has_run_out_is_only_a_seek() {
         let mut skipper = skipper(false);
@@ -550,7 +472,6 @@ mod tests {
         assert_eq!(skipper.at(16_000, Moved::Onward, lapsed), None);
         assert_eq!(skipper.at(20_000, Moved::Forward, lapsed), None);
         assert_eq!(skipper.at(21_000, Moved::Onward, lapsed), None);
-        // Nothing to take back either: mpv took the notice down itself.
         assert_eq!(skipper.at(35_000, Moved::Onward, lapsed), None);
         assert_eq!(
             skipper.at(6_000, Moved::Onward, lapsed),
@@ -558,8 +479,6 @@ mod tests {
         );
     }
 
-    /// Seeking into a stretch from outside it is arriving, not asking to leave: the
-    /// viewer was never told a seek would skip it.
     #[test]
     fn seeking_into_a_stretch_offers_rather_than_skips() {
         let mut skipper = skipper(false);
@@ -583,8 +502,6 @@ mod tests {
         assert!(!skipper.offering(now() + OFFER));
     }
 
-    /// Every file opens with a seek of mpv's own, to where it starts, and the position runs
-    /// on from there. Taken as the viewer's, it stepped over a recap at the very start.
     #[test]
     fn the_seek_a_file_opens_with_is_not_the_viewer_s() {
         let mut sought = Sought::default();
@@ -592,11 +509,9 @@ mod tests {
         sought.from(0);
         assert_eq!(sought.moved(0), Moved::Onward);
         assert_eq!(sought.moved(40), Moved::Onward);
-        // The next one is.
         sought.from(40);
         assert_eq!(sought.moved(10_040), Moved::Forward);
 
-        // A file opened without that seek does not swallow the viewer's first one.
         sought.loaded();
         assert_eq!(sought.moved(0), Moved::Onward);
         sought.from(40);
@@ -615,7 +530,6 @@ mod tests {
         let mut sought = Sought::default();
         sought.from(6_000);
         assert_eq!(sought.moved(11_000), Moved::Forward);
-        // Spent: the positions that follow are ordinary playback again.
         assert_eq!(sought.moved(12_000), Moved::Onward);
     }
 
@@ -627,9 +541,6 @@ mod tests {
         assert_eq!(sought.moved(3_000), Moved::Onward);
     }
 
-    /// The bug this pairing was written for: reading the position before it had been
-    /// updated made every seek look like it had gone nowhere, so nothing was ever
-    /// skipped in prompt mode.
     #[test]
     fn a_repeated_position_is_not_an_answer_and_the_real_one_still_counts() {
         let mut sought = Sought::default();
@@ -663,8 +574,6 @@ mod tests {
         assert_eq!(Skipper::segments_of(&item), vec![CREDITS, INTRO]);
     }
 
-    /// The kinds only Jellyfin marks each go with the setting of the one they sit like, and
-    /// only a recap is ever stepped over unasked.
     #[test]
     fn jellyfin_s_extra_kinds_follow_the_setting_they_sit_like() {
         let skip = Skip {
@@ -696,7 +605,6 @@ mod tests {
         );
     }
 
-    /// A marker with no times at all must not become a stretch from 0 to 0.
     #[test]
     fn a_marker_missing_its_times_is_dropped() {
         let item = Item {

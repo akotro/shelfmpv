@@ -1,14 +1,6 @@
-//! Doing as another device asks.
-//!
-//! A controller's command takes the same route a keypress does rather than reaching into
-//! the player itself, so the task that owns the mpv socket stays its only writer and
-//! there is one path through the state machine rather than two.
-
 use super::*;
 
 impl App {
-    /// Do as another device asks. Commands take the same route a keypress does, so the
-    /// task that owns the mpv socket remains its only writer.
     pub(super) fn on_cast(&mut self, remote: cast::Remote) {
         match remote {
             cast::Remote::Play(chosen) => {
@@ -21,8 +13,6 @@ impl App {
             }
             cast::Remote::Add { ids, next } => match self.player.as_ref() {
                 Some(player) => player.command(playback::Command::Add { ids, next }),
-                // With nothing playing there is nothing to go after, and the list is
-                // simply what to play.
                 None => {
                     let Some(key) = ids.first().cloned() else {
                         return;
@@ -35,8 +25,8 @@ impl App {
             },
             cast::Remote::Stop => self.stop_player(),
             cast::Remote::Player(command) => {
-                // mpv is never asked what its volume is, so the timeline only knows
-                // what we set it to and has to be told here.
+                // mpv is never asked its volume, so the timeline only knows what we set
+                // it to and has to be told here.
                 if let (playback::Command::Volume(percent), Some(cast)) =
                     (&command, self.cast.as_ref())
                 {
@@ -50,7 +40,6 @@ impl App {
         }
     }
 
-    /// Play what a controller chose, the way it chose it.
     pub(super) fn play_chosen(&mut self, page: PageItems, chosen: &cast::Chosen) {
         match chosen_request(&self.server, page, chosen) {
             Ok(request) => self.launch(request),
@@ -66,8 +55,8 @@ impl App {
             cast::Nav::Right => KeyCode::Right,
             cast::Nav::Select => KeyCode::Enter,
             cast::Nav::Back => KeyCode::Esc,
-            // Home is the bottom of the stack, so going there is unwinding rather than
-            // a keypress; `KeyCode::Home` means "top of the list" to the keyboard.
+            // `KeyCode::Home` means "top of the list" to the keyboard; a remote's Home
+            // means the bottom of the stack.
             cast::Nav::Home => {
                 self.stack.truncate(1);
                 return;
@@ -89,8 +78,7 @@ fn chosen_request(
         .ok_or("that item is not on this server")?;
     chosen.apply(&mut item);
     let mut request = playback::Request::starting_at(server, &item, chosen.offset_ms)?;
-    // A list of one is how a controller asks for a single episode, and the episodes
-    // after it follow it just as they would if it were picked here.
+    // A one-item list is a single episode, not a queue; the show follows as a local pick.
     if let Some((ids, at)) = chosen.queue.clone().filter(|(ids, _)| ids.len() > 1) {
         request.follow = Some(crate::media::Follow::Given { ids, at });
     }
@@ -112,7 +100,6 @@ mod tests {
         assert_eq!(app.pending, 1);
     }
 
-    /// Added to nothing, a list is just what to play.
     #[tokio::test]
     async fn a_list_added_with_nothing_playing_is_played() {
         let (mut app, _rx) = test_app();
@@ -164,8 +151,6 @@ mod tests {
         )
     }
 
-    /// A controller's list is what follows, from the slot it chose, and its offset beats
-    /// where the server says the item was left.
     #[tokio::test]
     async fn a_controllers_list_is_what_follows_the_item_it_chose() {
         let (app, _rx) = test_app();
@@ -184,8 +169,6 @@ mod tests {
         );
     }
 
-    /// One item is how a controller asks for a single episode, which is followed by the
-    /// rest of its show here as it would be if it were picked from the list.
     #[tokio::test]
     async fn a_controllers_list_of_one_is_followed_as_if_picked_here() {
         let (app, _rx) = test_app();
@@ -245,7 +228,6 @@ mod tests {
         assert_eq!(app.stack.len(), 1);
     }
 
-    /// Home is the bottom of the stack, so one press unwinds however deep we are.
     #[tokio::test]
     async fn a_remote_can_go_home_from_anywhere() {
         let (mut app, _rx) = test_app();

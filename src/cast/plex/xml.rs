@@ -1,10 +1,3 @@
-//! Just enough XML to answer Plex.
-//!
-//! Plex's player API speaks flat, attribute-only XML, so elements and attributes are
-//! all there is to build. Escaping is the part that cannot be skipped: titles carry
-//! ampersands and quotes, and an unescaped one turns a valid answer into a parse error
-//! on the controller.
-
 use std::fmt::Display;
 
 use crate::playback::Kind;
@@ -31,8 +24,8 @@ impl Element {
         self
     }
 
-    /// Set an attribute only when there is something to say. Plex treats a missing
-    /// attribute and an empty one differently: an empty `duration` disables seeking.
+    // Plex treats a missing attribute and an empty one differently: an empty
+    // `duration` disables seeking.
     pub fn maybe(self, name: &str, value: Option<impl Display>) -> Self {
         match value {
             Some(value) => self.attr(name, value),
@@ -83,17 +76,14 @@ fn escape(value: &str, out: &mut String) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            // Control characters are not representable in XML 1.0 at all, not even as
-            // an entity, so they are dropped rather than smuggled through.
             c if (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r' => {}
             c => out.push(c),
         }
     }
 }
 
-/// The timeline document, as three `Timeline` elements. Controllers expect one per
-/// media type and read the states together, so the idle ones are stated rather
-/// than omitted.
+// Controllers expect one Timeline element per media type and read them together,
+// so the idle ones are stated rather than omitted.
 pub fn timeline(
     target: &Target,
     now: Option<&Snapshot>,
@@ -121,8 +111,8 @@ fn line(target: &Target, kind: &'static str, now: Option<&Snapshot>, volume: i64
         return line.attr("state", "stopped");
     };
 
-    // A duration of zero is not a short item, it is an unknown one, and offering a
-    // scrubber for it would let the controller seek somewhere that does not exist.
+    // A duration of zero is an unknown one; a scrubber would let the controller
+    // seek somewhere that does not exist.
     let seekable = now.duration_ms > 0;
     let mut controllable = vec![
         "playPause",
@@ -143,8 +133,6 @@ fn line(target: &Target, kind: &'static str, now: Option<&Snapshot>, volume: i64
         .attr("time", now.time_ms)
         .attr("ratingKey", &now.id)
         .attr("key", &now.key)
-        // A controller stepping through a queue wants the queue to step through, not the
-        // one item. Without a queue the item is the only container there is.
         .attr(
             "containerKey",
             match &now.queued {
@@ -168,7 +156,6 @@ fn line(target: &Target, kind: &'static str, now: Option<&Snapshot>, volume: i64
         .attr("controllable", controllable.join(","))
 }
 
-/// What shelfmpv is, for `/resources`.
 pub fn resources(player: &Player) -> String {
     Element::new("MediaContainer")
         .attr("size", 1)
@@ -263,7 +250,6 @@ mod document {
         }
     }
 
-    /// The one `Timeline` element for this media type, as raw text.
     fn one(document: &str, kind: &str) -> String {
         document
             .split("<Timeline ")
@@ -297,8 +283,6 @@ mod document {
         assert!(video.contains("seekRange=\"0-2700000\""), "{video}");
     }
 
-    /// A controller stepping through what is playing steps through the server's queue,
-    /// so the timeline has to name the queue rather than the one item in front of it.
     #[test]
     fn a_queued_item_points_the_controller_at_the_queue_and_not_at_itself() {
         let mut snapshot = now(Kind::Video);
@@ -318,8 +302,6 @@ mod document {
         assert!(video.contains("playQueueItemID=\"22277\""), "{video}");
     }
 
-    /// Without a queue the item is the only container there is, and a controller given
-    /// an empty or missing one has nowhere to step.
     #[test]
     fn an_item_played_on_its_own_is_its_own_container() {
         let video = one(
@@ -359,7 +341,6 @@ mod document {
         assert!(!video.contains("duration="), "{video}");
         assert!(!video.contains("seekRange="), "{video}");
         assert!(!video.contains("seekTo"), "{video}");
-        // Everything that does not need a length still works.
         assert!(video.contains("playPause"), "{video}");
     }
 

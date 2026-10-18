@@ -1,6 +1,3 @@
-//! shelfmpv seen from the outside: what another Plex device finds when it looks for a
-//! player and tells it what to do.
-
 use shelfmpv::cast;
 use shelfmpv::event::Msg;
 use shelfmpv::plex::Http;
@@ -16,7 +13,6 @@ impl Castable {
     async fn start() -> Self {
         let (tx, rx) = mpsc::channel(16);
         let setup = cast::plex::Setup {
-            // Port zero so the test never fights whatever is already on the real one.
             player: cast::plex::Player::new("player-1", "workshop", 0),
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             interface: std::net::Ipv4Addr::UNSPECIFIED,
@@ -52,8 +48,6 @@ async fn a_running_player_can_be_asked_what_it_is() {
     castable.cast.shutdown().await;
 }
 
-/// Narrowing the bind address is how a player is kept off the rest of the network, so
-/// it has to be the address actually listened on and not just something announced.
 #[tokio::test]
 async fn the_player_listens_where_it_was_told_to() {
     let castable = Castable::start().await;
@@ -103,8 +97,6 @@ async fn what_the_player_is_doing_can_be_read_from_outside() {
     castable.cast.shutdown().await;
 }
 
-/// Shutting down has to finish rather than hang, because it sits between the user
-/// pressing `q` and the terminal coming back.
 #[tokio::test]
 async fn shutting_down_finishes_and_frees_the_port() {
     let castable = Castable::start().await;
@@ -122,8 +114,6 @@ async fn shutting_down_finishes_and_frees_the_port() {
     );
 }
 
-/// Two shelfmpv instances on one machine is a real case; the second must not refuse to
-/// run just because the first already answers on the port.
 #[tokio::test]
 async fn a_port_already_in_use_is_reported_rather_than_papered_over() {
     let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))

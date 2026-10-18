@@ -1,5 +1,3 @@
-//! Fixtures shared by the playback modules' tests.
-
 use std::time::{Duration, Instant};
 
 use crate::media::{Item, Media, Method, Part, Playable, Session, Stream, Track};
@@ -67,8 +65,6 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
     }
 }
 
-/// An entry mpv was handed a conversion of, and so one there is something to tidy up
-/// after.
 pub(crate) fn conversion(session: &str) -> Playable {
     Playable {
         url: format!("http://server/video/:/transcode/universal/start.m3u8?session={session}"),
@@ -81,7 +77,6 @@ pub(crate) fn conversion(session: &str) -> Playable {
     }
 }
 
-/// The first report is mpv confirming what it was handed, not the viewer choosing.
 pub(crate) fn settled(selection: &mut Selection) {
     assert_eq!(
         selection.on_event(mpv::Event::Aid(mpv::Track::Number(1))),
@@ -175,7 +170,6 @@ pub(crate) fn track(id: &str, index: i64) -> Item {
     }
 }
 
-/// A film with two Media at different resolutions, already part-watched.
 pub(crate) fn playable() -> Item {
     Item {
         id: Some("901".into()),
@@ -207,7 +201,6 @@ pub(crate) fn playable() -> Item {
     }
 }
 
-/// The same film relabelled, so one fixture covers every media type.
 pub(crate) fn of_kind(kind: &str) -> Item {
     Item {
         kind: Some(kind.into()),

@@ -1,11 +1,9 @@
-//! Config tests. `Config::path()` reads a process-wide env var, so these serialise
-//! against one another rather than running in parallel.
-
 use std::sync::{Mutex, MutexGuard};
 
 use shelfmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use shelfmpv::connect;
 
+// std::env::set_var is process-wide: these tests serialise on ENV rather than race.
 static ENV: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
@@ -186,8 +184,6 @@ fn reselecting_the_same_server_keeps_its_address() {
     );
 }
 
-/// A background rediscovery finishes long after it started, so it re-reads before writing
-/// rather than saving the snapshot it set off with.
 #[test]
 fn a_refreshed_address_is_written_down() {
     with_config_dir(|_| {
@@ -211,7 +207,6 @@ fn a_refresh_that_finishes_after_a_server_switch_is_dropped() {
         started_with.choose_plex("old-server");
         started_with.save().expect("saves");
 
-        // The user picks a different server while the rediscovery is still in flight.
         let mut switched = Config::load().expect("loads");
         switched.choose_plex("new-server");
         switched.plex.cache_connection("http://chosen", "CHOSEN");
@@ -273,7 +268,6 @@ fn cast_settings_survive_being_written_and_read_back() {
     });
 }
 
-/// Casting arrived after the config file did, so an older one has to keep working.
 #[test]
 fn a_config_written_before_casting_existed_still_loads() {
     with_config_dir(|path| {
@@ -310,7 +304,6 @@ fn the_rest_of_the_settings_survive_being_written_and_read_back() {
     });
 }
 
-/// A config that has never been signed in to anything names no server.
 #[test]
 fn a_config_that_was_never_signed_in_chooses_nothing() {
     let config: Config = serde_json::from_value(serde_json::json!({ "client_id": "id" }))
@@ -320,8 +313,6 @@ fn a_config_that_was_never_signed_in_chooses_nothing() {
     assert_eq!(config.plex, PlexAccount::default());
 }
 
-/// Jellyfin's servers and the choice of one survive a round trip, and sit beside a Plex
-/// account without disturbing it: switching between them is not signing out of either.
 #[test]
 fn a_jellyfin_server_is_kept_beside_the_plex_account() {
     with_config_dir(|_| {
@@ -344,7 +335,6 @@ fn a_jellyfin_server_is_kept_beside_the_plex_account() {
     });
 }
 
-/// Signing out of Plex while a Jellyfin server is in use leaves it in use.
 #[test]
 fn signing_out_of_plex_leaves_a_jellyfin_choice_alone() {
     let mut config: Config =

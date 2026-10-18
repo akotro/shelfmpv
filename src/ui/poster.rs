@@ -1,6 +1,3 @@
-//! Artwork for the detail pane, drawn with whatever graphics protocol the terminal
-//! admits to supporting.
-
 use image::DynamicImage;
 use ratatui::layout::{Rect, Size};
 use ratatui::Frame;
@@ -10,13 +7,9 @@ use ratatui_image::{Resize, StatefulImage};
 
 use crate::details::Bounded;
 
-/// Pixels asked of the server. Generous enough to stay sharp when the terminal scales it
-/// onto a high-DPI cell grid, small enough to stay one quick request.
 pub const WIDTH: u32 = 400;
 pub const HEIGHT: u32 = 600;
 
-/// Decoded posters kept around. Browsing a long library would otherwise accumulate every
-/// poster ever selected.
 const CAPACITY: usize = 48;
 
 pub struct Posters {
@@ -25,8 +18,8 @@ pub struct Posters {
 }
 
 impl Posters {
-    /// Asks the terminal what it can draw. Must run before the alternate screen is
-    /// entered: the query writes an escape sequence to stdout and reads the reply back.
+    // The query writes an escape sequence to stdout and reads the reply back, so this
+    // must run before the alternate screen is entered.
     #[tracing::instrument(level = "debug", skip_all)]
     pub fn detect(wanted: bool) -> Self {
         let picker = wanted.then(Picker::from_query_stdio).and_then(Result::ok);
@@ -40,8 +33,6 @@ impl Posters {
         }
     }
 
-    /// Draws with unicode half blocks, which any terminal can manage. For tests, which
-    /// have no terminal to ask.
     pub fn halfblocks() -> Self {
         Self {
             picker: Some(Picker::halfblocks()),
@@ -49,7 +40,6 @@ impl Posters {
         }
     }
 
-    /// No terminal to ask, so no artwork. What headless runs get.
     pub fn disabled() -> Self {
         Self {
             picker: None,
@@ -57,8 +47,6 @@ impl Posters {
         }
     }
 
-    /// Rating keys are only unique within one server, so everything cached has to go
-    /// when the server changes or the wrong artwork is served under the right key.
     pub fn clear(&mut self) {
         self.ready.clear();
     }
@@ -67,8 +55,6 @@ impl Posters {
         self.picker.is_some()
     }
 
-    /// Whether this key is worth a fetch. Marks it as asked, so a caller that checks on
-    /// every redraw still only fires one request.
     pub fn claim(&mut self, key: &str) -> bool {
         self.picker.is_some() && self.ready.claim(key)
     }
@@ -79,7 +65,6 @@ impl Posters {
         self.ready.insert(key, picker.new_resize_protocol(image));
     }
 
-    /// Paints the poster centred in `area`, or nothing if it has not arrived.
     pub fn draw(&mut self, frame: &mut Frame, key: &str, area: Rect) {
         let Some(protocol) = self.ready.get_mut(key) else {
             return;

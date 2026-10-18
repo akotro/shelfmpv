@@ -1,9 +1,3 @@
-//! The player control API, as much of it as shelfmpv can honestly answer.
-//!
-//! Everything here is a translation: a query string from a controller becomes a
-//! [`Remote`] posted to the app. Nothing is acted on in this module, so a misbehaving
-//! controller cannot get between the app and mpv.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -57,8 +51,8 @@ pub async fn serve(listener: tokio::net::TcpListener, shared: Arc<Shared>, tx: m
     }
 }
 
-/// Plex sends GETs, the browser script sends POSTs, and both are preceded by a
-/// preflight when they come from a page, so every endpoint answers all three.
+// Plex sends GETs, the browser script POSTs, and pages preflight, so every endpoint
+// answers all three.
 fn endpoint<H, T>(handler: H) -> MethodRouter<Ctx>
 where
     H: Handler<T, Ctx> + Clone,
@@ -87,8 +81,7 @@ async fn preflight(headers: HeaderMap) -> Response {
     response
 }
 
-/// The browser script talks to us from a Plex page, so without these the request never
-/// reaches JavaScript even though it succeeded.
+// Without these a Plex page's request never reaches JavaScript, though it succeeds.
 fn cors(headers: &mut HeaderMap) {
     headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
     headers.insert(
@@ -108,8 +101,7 @@ fn xml(body: String) -> Response {
     response
 }
 
-/// The envelope Plex expects back from a command. A controller reads the code, not the
-/// HTTP status, so a refusal is still a 200.
+// A controller reads the code, not the HTTP status, so a refusal is still a 200.
 fn ack() -> Response {
     xml(Element::new("Response")
         .attr("code", 200)
@@ -124,8 +116,6 @@ fn client(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-/// What a controller calls itself. Plex senders give a device name, a product name, or
-/// in the worst case only the identifier the protocol already needs.
 fn device(headers: &HeaderMap, id: &str) -> String {
     for name in ["x-plex-device-name", "x-plex-product", "x-plex-device"] {
         if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
@@ -143,8 +133,6 @@ fn number(params: &Params, name: &str) -> Option<i64> {
     params.get(name)?.parse().ok()
 }
 
-/// Note the command number this controller is up to, so pushed timelines carry a
-/// number it recognises rather than one from before it restarted.
 fn note(ctx: &Ctx, headers: &HeaderMap, params: &Params) {
     let Some(id) = client(headers) else {
         return;
@@ -154,8 +142,6 @@ fn note(ctx: &Ctx, headers: &HeaderMap, params: &Params) {
 }
 
 async fn ask(ctx: &Ctx, remote: Remote) -> Response {
-    // A full queue means the app is too busy to be driven; dropping the command is
-    // better than holding the controller's connection open behind it.
     if ctx.tx.try_send(Msg::Cast(remote)).is_err() {
         tracing::debug!("dropped a cast command: the app is not keeping up");
     }
@@ -166,9 +152,6 @@ async fn resources(State(ctx): State<Ctx>) -> Response {
     xml(ctx.shared.resources())
 }
 
-/// Answer with the timeline, holding the request open until something changes when
-/// asked to. That is how a controller keeps a scrubber moving without polling in a
-/// tight loop.
 async fn poll(
     State(ctx): State<Ctx>,
     headers: HeaderMap,
@@ -200,8 +183,8 @@ async fn subscribe(
         Some("https") => "https",
         _ => "http",
     };
-    // Pushes go back to where the request came from, never to an address the request
-    // names, so a controller cannot aim our traffic at a third party.
+    // Pushes go back to where the request came from, never to an address it names,
+    // so a controller cannot aim our traffic at a third party.
     let host = peer.ip();
     let name = device(&headers, &id);
     ctx.shared.subscribe(
@@ -231,8 +214,6 @@ async fn play_media(
     };
     ask(
         &ctx,
-        // The play queue it was chosen from is not kept: the item's own siblings are a
-        // better playlist than a snapshot of one.
         Remote::Play(Chosen::new(
             key,
             number(&params, "offset").unwrap_or(0).max(0),
@@ -389,7 +370,6 @@ mod tests {
             self.get(path).await.text().await.unwrap()
         }
 
-        /// The command the app was asked to carry out, or a failure if none arrived.
         fn asked(&mut self) -> Remote {
             match self.rx.try_recv() {
                 Ok(Msg::Cast(remote)) => remote,
@@ -491,7 +471,6 @@ mod tests {
         );
     }
 
-    /// Some controllers use the application path for the same thing.
     #[tokio::test]
     async fn the_other_play_path_does_the_same_thing() {
         let mut harness = Harness::start().await;
@@ -587,8 +566,6 @@ mod tests {
         assert!(body.contains("state=\"playing\""), "{body}");
     }
 
-    /// This is what keeps a phone's scrubber moving: the request is held open until
-    /// there is actually something new to say.
     #[tokio::test]
     async fn a_waiting_poll_is_answered_as_soon_as_playback_changes() {
         let harness = Harness::start().await;
@@ -633,8 +610,6 @@ mod tests {
         assert_eq!(controllers["phone-1"].command_id, 2);
     }
 
-    /// Subscribing is optional. Plex's own web client drives this player without ever
-    /// asking to be pushed to, and was invisible while only subscribers were counted.
     #[tokio::test]
     async fn a_controller_that_never_subscribes_is_still_named() {
         let mut harness = Harness::start().await;
@@ -648,8 +623,6 @@ mod tests {
         assert_eq!(harness.shared.controllers(), ["phone-1"]);
     }
 
-    /// A controller could otherwise name someone else's address and have us push
-    /// traffic at them.
     #[tokio::test]
     async fn a_subscriber_is_pushed_to_where_it_called_from_not_where_it_says() {
         let harness = Harness::start().await;

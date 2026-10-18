@@ -1,5 +1,3 @@
-//! What comes next: the play queue the server built, mirrored into mpv's own.
-
 use crate::event::Playback;
 use std::sync::Arc;
 
@@ -13,21 +11,12 @@ use super::entry::with_markers;
 use super::{gone, Entry, Tracks};
 use crate::server::Server;
 
-/// The files handed to mpv, and which one is playing. Kept in step with mpv's own
-/// playlist so a position from `playlist-pos` names an item we can report progress for.
 pub(super) struct Playlist {
     entries: Vec<Entry>,
     pos: usize,
-    /// What to ask the server to queue behind this, or `None` for something nothing
-    /// follows.
     follow: Option<Follow>,
-    /// Which queue the server built, once it has built one.
     built: Option<Built>,
-    /// How much of each file to ask for. Everything queued behind the chosen item is
-    /// fetched the same way it was, or stepping on would change quality by itself.
     quality: Quality,
-    /// How many slots have been named here rather than by the server, so each new one
-    /// has a name no other slot has.
     named: usize,
 }
 
@@ -43,21 +32,15 @@ impl Playlist {
         }
     }
 
-    /// How the entry now playing announces itself, including where it sits in the
-    /// server's queue once that is known.
     pub(super) fn started(&self) -> Playback {
         self.entries[self.pos].started(self.queued())
     }
 
-    /// The playing entry's place in the queue. `None` until the queue has been built,
-    /// and for anything that was never played out of one.
     pub(super) fn queued(&self) -> Option<Slot> {
         let built = self.built?;
         Some(Slot {
             queue_id: built.id,
             version: built.version,
-            // Plex's own timeline wants this back as the number it sent, so the one
-            // server that numbers its slots is the one place they are read as numbers.
             item_id: self.entries[self.pos]
                 .queue_item_id
                 .as_deref()?
@@ -70,26 +53,20 @@ impl Playlist {
         &self.entries[self.pos]
     }
 
-    /// Learn where the skippable stretches of what is now playing are, for a server that
-    /// does not say so in the listing it was queued from.
     pub(super) async fn find_markers(&mut self, server: &Server) {
         with_markers(server, &mut self.entries[self.pos]).await;
     }
 
-    /// Everything mpv was handed, played or not. Only the tidying up needs all of them.
     pub(super) fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
-    /// Add an entry without going near the server, for tests about what happens to a
-    /// playlist once it has been filled.
     #[cfg(test)]
     pub(super) fn push_for_test(&mut self, entry: Entry) {
         self.entries.push(entry);
     }
 
-    /// Move to `pos`, returning the entry left behind when that is a real change.
-    /// mpv reports -1 once nothing is playing, which is an exit rather than a switch.
+    /// mpv reports -1 once nothing is playing: an exit, not a switch.
     pub(super) fn move_to(&mut self, pos: i64) -> Option<Entry> {
         let pos = usize::try_from(pos)
             .ok()
@@ -102,13 +79,8 @@ impl Playlist {
         Some(previous)
     }
 
-    /// Go on with what is playing on other tracks, from `at_ms`, by asking the server for
-    /// it afresh and swapping that in for the file mpv has. For a conversion, whose tracks
-    /// are the server's to put in it: mpv has only the ones it was sent.
-    ///
     /// The old conversion is ended only once the new one is in mpv's hands, so a server
-    /// that will not make the new one leaves the play going as it was. `false` when
-    /// nothing changed.
+    /// that will not make the new one leaves the play going as it was.
     pub(super) async fn retrack(
         &mut self,
         server: &Server,
@@ -117,8 +89,8 @@ impl Playlist {
         at_ms: i64,
     ) -> bool {
         let mut entry = self.entries[self.pos].clone();
-        // Plex converts whichever sound track the file has been told to remember, so the
-        // choice has to be made there before the conversion is asked for.
+        // Plex converts whichever sound track the file remembers, so the choice is made
+        // here, before the conversion is asked for.
         if let Some(part_id) = entry.part_id.clone() {
             let picked = tracks.asked();
             let change = Change {
@@ -162,10 +134,6 @@ impl Playlist {
         true
     }
 
-    /// Ask the server what follows the chosen item and hand mpv the lot. Working out
-    /// where a season ends and the next one begins is the server's job rather than ours,
-    /// so this is one question instead of a walk up the show. Anything that cannot be
-    /// played is skipped, and a failure here costs the playlist, not the playback.
     pub(super) async fn fill(&mut self, server: &Server, ipc: &mut Ipc) {
         let Some(follow) = self.follow.clone() else {
             return;
@@ -184,8 +152,6 @@ impl Playlist {
             return;
         };
 
-        // Claimed only once the queue is known to describe what is playing, so a queue
-        // built around the wrong item is never reported as this one's.
         self.built = queue.named;
         self.entries[0].queue_item_id = chosen.map(str::to_string).or_else(|| {
             queue
@@ -195,10 +161,8 @@ impl Playlist {
                 .and_then(|item| item.queue_id.clone())
         });
 
-        // Only what mpv was handed is kept, so the two playlists stay the same length and
-        // a position in mpv's still names the entry it is in ours. Each one before the
-        // playing entry goes in at the count handed over so far, which is its place now
-        // that anything skipped is not there to count.
+        // Only what mpv was handed is kept, so a position in mpv's playlist still names
+        // the entry it names in ours.
         let mut loaded = Vec::new();
         let mut open = true;
         for mut entry in before {
@@ -226,12 +190,6 @@ impl Playlist {
         self.place();
     }
 
-    /// Add to the playlist while it plays: straight after what is playing, in the order
-    /// given, or at the end. Only what mpv was handed goes in, as with filling it.
-    ///
-    /// Each addition gets a slot of its own, as does anything playing that was never in a
-    /// queue, so a controller is shown the whole of what is to come, including what is
-    /// on now.
     pub(super) async fn add(
         &mut self,
         server: &Server,
@@ -266,8 +224,8 @@ impl Playlist {
                 Sent::Skipped => continue,
                 Sent::Gone => break,
             }
-            // The server's names for these are for the list it was handed, which is not
-            // this one, so they would clash with the names already here.
+            // The server's names are for the list it was handed, not this one, so they
+            // would clash with the names already here.
             entry.queue_item_id = Some(self.name());
             match index {
                 Some(index) => self.entries.insert(index, entry),
@@ -278,14 +236,11 @@ impl Playlist {
         self.place();
     }
 
-    /// A slot name nothing in the playlist has. The server only ever hands it back.
     fn name(&mut self) -> String {
         self.named += 1;
         format!("added{}", self.named)
     }
 
-    /// Tell every entry the queue it is in, as it now stands: only what reached mpv, so
-    /// a controller is never shown something that will not play.
     fn place(&mut self) {
         let queue: Arc<[Placed]> = self
             .entries
@@ -303,7 +258,6 @@ impl Playlist {
         }
     }
 
-    /// Hand mpv an entry, at `index` or at the end.
     async fn send(
         &self,
         server: &Server,
@@ -315,8 +269,6 @@ impl Playlist {
             Ok(playable) => entry.settle(playable),
             Err(e) => {
                 tracing::warn!("could not work out how to play {}: {e:#}", entry.title);
-                // The rest of the season may still be fine, and one episode that cannot
-                // be settled is not a reason to stop offering the ones after it.
                 return Sent::Skipped;
             }
         }
@@ -328,8 +280,6 @@ impl Playlist {
             return Sent::Loaded;
         };
 
-        // Quitting mpv part way through a season is an ordinary thing to do, and is not
-        // worth a warning per episode that consequently never got queued.
         if gone(&e) {
             tracing::debug!("mpv closed before the playlist was filled");
         } else {
@@ -339,21 +289,12 @@ impl Playlist {
     }
 }
 
-/// What became of an entry offered to mpv.
 enum Sent {
     Loaded,
-    /// Not handed over, and the rest may still be.
     Skipped,
-    /// The player has stopped listening, so there is no point offering it the rest.
     Gone,
 }
 
-/// Split a season into the episodes before and after the one already playing.
-/// `None` when that episode is not in this season, in which case the single entry that
-/// is definitely playing beats a playlist built around the wrong show.
-///
-/// Where the queue says which slot was chosen, that slot and no other is the one
-/// playing, and any other slot holding the same item stays in the queue where it was.
 fn arrange(
     server: &Server,
     siblings: &[Item],
@@ -399,7 +340,6 @@ mod tests {
 
     use crate::plex::timeline::Slot;
     use crate::plex::Http;
-    use std::time::Duration;
 
     #[test]
     fn an_album_is_split_around_the_track_already_playing_just_as_a_season_is() {
@@ -430,8 +370,6 @@ mod tests {
         assert_eq!(keys(&after), ["104"]);
     }
 
-    /// A list holding the chosen item twice starts at the copy that was chosen, and keeps
-    /// the other where it was.
     #[test]
     fn a_list_with_repeats_is_split_at_the_slot_chosen_not_the_first_copy() {
         let slotted = |id: &str, n: usize| Item {
@@ -445,14 +383,12 @@ mod tests {
 
         assert_eq!(keys(&before), ["c", "a"]);
         assert!(after.is_empty());
-        // A slot that is some other item is a queue about something else.
         assert_eq!(
             arrange(&test_server(), &list, "c", Some("playlistItem1")),
             None
         );
     }
 
-    /// Every entry says the same queue, and its own slot in it.
     #[test]
     fn every_entry_is_told_the_queue_it_is_in() {
         let slotted = |id: &str, slot: Option<&str>| Entry {
@@ -465,7 +401,6 @@ mod tests {
             crate::quality::Quality::Original,
         );
         playlist.push_for_test(slotted("b", Some("playlistItem1")));
-        // Never in the queue, so never shown as in it.
         playlist.push_for_test(slotted("x", None));
         playlist.place();
 
@@ -530,14 +465,11 @@ mod tests {
     fn the_end_of_the_playlist_is_an_exit_rather_than_an_episode_change() {
         let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
 
-        // mpv reports -1 once nothing is playing, and never an index past the end.
         assert_eq!(playlist.move_to(-1), None);
         assert_eq!(playlist.move_to(7), None);
         assert_eq!(playlist.current().item.id, "101");
     }
 
-    /// A queue arrives already carrying the parts and streams a listing leaves out, so
-    /// this is the shape the rest of the playlist is built from.
     fn queued_json(key: &str, index: i64) -> serde_json::Value {
         json!({
             "ratingKey": key,
@@ -559,10 +491,6 @@ mod tests {
         .into()
     }
 
-    /// The item the viewer picked became an entry before there was a queue to be part
-    /// of, so its own slot has to be filled in afterwards. Without it the player reports
-    /// a queue while claiming no position in it, and a controller has nothing to step
-    /// through.
     #[tokio::test]
     async fn filling_seats_the_playing_entry_in_the_queue_it_built() {
         let plex = MockServer::start().await;
@@ -579,16 +507,8 @@ mod tests {
             .mount(&plex)
             .await;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("mpv.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
-        let mpv = tokio::spawn(async move {
-            let held = listener.accept().await.expect("accept");
-            // mpv only has to stay on the far end; nothing it says is read here.
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            drop(held);
-        });
-        let mut ipc = Ipc::connect(&socket).await.expect("connect");
+        let (ours, _mpv) = tokio::io::duplex(1 << 20);
+        let mut ipc = Ipc::new(ours);
 
         let mut playlist = Playlist::new(
             entry("102"),
@@ -614,12 +534,8 @@ mod tests {
             "102",
             "the entry that was already playing stays the one playing"
         );
-        mpv.abort();
     }
 
-    /// An episode the server cannot say how to play never reaches mpv, so it is not in
-    /// the playlist either: kept, it would put every position after it one out, and the
-    /// ones before the playing episode would go in behind it.
     #[tokio::test]
     async fn an_episode_that_could_not_be_handed_to_mpv_is_not_kept() {
         use wiremock::matchers::path_regex;
@@ -647,7 +563,7 @@ mod tests {
             .await;
         let server = jellyfin_at(&jellyfin);
 
-        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
         let mut playlist = Playlist::new(
             Entry::from_metadata(&server, &episode("c", 3)).expect("playable"),
@@ -669,8 +585,7 @@ mod tests {
         assert!(loaded[1].0.contains("/Videos/d/"), "{loaded:?}");
     }
 
-    /// Every file mpv was handed, as the url and where it was to go.
-    async fn loaded(mpv: tokio::net::UnixStream) -> Vec<(String, serde_json::Value)> {
+    async fn loaded(mpv: tokio::io::DuplexStream) -> Vec<(String, serde_json::Value)> {
         let mut sent = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(mpv), &mut sent)
             .await
@@ -701,8 +616,6 @@ mod tests {
             .collect()
     }
 
-    /// Played next goes straight after what is playing, in the order given; played last
-    /// goes at the end. mpv's playlist is changed in step with ours.
     #[tokio::test]
     async fn what_a_controller_adds_goes_next_or_last_in_both_playlists() {
         let jellyfin = MockServer::start().await;
@@ -715,7 +628,7 @@ mod tests {
         let mut playlist = Playlist::new(slotted("x", 0), None, Quality::Original);
         playlist.push_for_test(slotted("y", 1));
 
-        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
         playlist
             .add(&server, &mut ipc, vec!["p".into(), "q".into()], true)
@@ -733,7 +646,6 @@ mod tests {
             .map(|(_, place)| place)
             .collect();
         assert_eq!(places, [json!(1), json!(2), json!(-1), json!(-1)]);
-        // Each a slot of its own, however many times the item is in the list.
         assert_eq!(
             slots(&playlist),
             [
@@ -748,8 +660,7 @@ mod tests {
         assert_eq!(playlist.current().item.queue.len(), 6, "the queue is told");
     }
 
-    /// Every command mpv was sent, in order.
-    async fn commands(mpv: tokio::net::UnixStream) -> Vec<serde_json::Value> {
+    async fn commands(mpv: tokio::io::DuplexStream) -> Vec<serde_json::Value> {
         let mut sent = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(mpv), &mut sent)
             .await
@@ -759,8 +670,6 @@ mod tests {
             .collect()
     }
 
-    /// The second of two entries, playing as a Jellyfin conversion under `ps1` on the
-    /// first of its two sound tracks.
     fn converting(server: &Server) -> Playlist {
         let converted = |id: &str, n: i64| {
             let mut entry = Entry::from_metadata(server, &episode(id, n)).expect("playable");
@@ -782,9 +691,6 @@ mod tests {
         playlist
     }
 
-    /// Other tracks in a conversion are another conversion: asked for from where the
-    /// viewer is, put in place of the file mpv has, and the old one ended - after, so
-    /// that the play does not stop while the new one is set up.
     #[tokio::test]
     async fn other_tracks_in_a_conversion_are_a_new_conversion_in_its_place() {
         use wiremock::matchers::{body_partial_json, query_param};
@@ -829,7 +735,7 @@ mod tests {
         let wanted = playlist.current().tracks.as_ref().unwrap();
         let wanted = wanted.picking(Some("2"), Some(&Pick::Stream("3".into())));
 
-        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
         let changed = playlist.retrack(&server, &mut ipc, wanted, 90_000).await;
         drop(ipc);
@@ -867,9 +773,6 @@ mod tests {
         assert_eq!(keys(&playlist.entries), ["w", "x"]);
     }
 
-    /// Plex converts whichever sound track the file remembers, so the choice is made on
-    /// the file before the new conversion is asked for, and the old one is stopped by the
-    /// name it was started under.
     #[tokio::test]
     async fn plex_is_told_the_tracks_before_it_is_asked_to_convert_again() {
         use wiremock::matchers::query_param;
@@ -897,7 +800,7 @@ mod tests {
         let wanted = playlist.current().tracks.as_ref().unwrap();
         let wanted = wanted.picking(Some("102"), None);
 
-        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
         assert!(playlist.retrack(&server, &mut ipc, wanted, 5_000).await);
         drop(ipc);
@@ -912,8 +815,6 @@ mod tests {
         assert_eq!(sent[1], json!(["playlist-remove", 0]));
     }
 
-    /// A server that will not make the new conversion leaves the old one playing, on
-    /// the tracks it was on.
     #[tokio::test]
     async fn a_conversion_the_server_will_not_make_leaves_the_old_one_going() {
         let jellyfin = MockServer::start().await;
@@ -937,7 +838,7 @@ mod tests {
             .unwrap()
             .picking(Some("2"), None);
 
-        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
         let changed = playlist.retrack(&server, &mut ipc, wanted, 90_000).await;
         drop(ipc);
@@ -949,8 +850,6 @@ mod tests {
         assert_eq!(current.item.settled.play_session.as_deref(), Some("ps1"));
     }
 
-    /// Something that was never in a queue is given a place in the one it now heads, or
-    /// a controller would list what comes after it but not what is on.
     #[tokio::test]
     async fn adding_to_a_lone_item_puts_it_in_the_queue_too() {
         let jellyfin = MockServer::start().await;
@@ -959,7 +858,7 @@ mod tests {
         let lone = Entry::from_metadata(&server, &episode("x", 1)).expect("playable");
         let mut playlist = Playlist::new(lone, None, Quality::Original);
 
-        let (ours, _theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (ours, _theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
         playlist
             .add(&server, &mut ipc, vec!["p".into()], false)

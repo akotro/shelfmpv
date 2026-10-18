@@ -1,46 +1,23 @@
-//! Building the home screen out of the three things the server is asked for.
-//!
-//! Home is not one request but three - what is part-watched, what the server puts on its
-//! own shelves, and the libraries themselves - and they land in whatever order they
-//! arrive. So the rows are held apart as they come in and the screen is rebuilt from all
-//! of them each time, rather than appended to.
-
 use super::*;
 
-/// What the server calls the Continue Watching shelf, which is the one shelf whose
-/// contents do not come with it.
-/// How many items to ask for on each of home's shelves. The server decides what the
-/// shelves are; this only says how much of each one is worth putting on screen.
 const SHELF_LIMIT: i64 = 12;
 const CONTINUE_WATCHING: &str = "home.continue";
 
-/// Home's rows, kept apart so that whichever fetch lands first can be shown without
-/// the others, and so a later arrival does not discard what is already on screen.
 #[derive(Default)]
 pub(super) struct HomeRows {
-    /// Continue Watching arrives on a call of its own. The server names the shelf in its
-    /// promoted list but sends it empty, and there is nothing behind its key either, so
-    /// the contents come from `/hubs/continueWatching` instead.
+    // The server names this shelf in its promoted list but sends it empty, with nothing
+    // behind its key either, so its rows are fetched separately.
     pub(super) continue_watching: Vec<Row>,
-    /// The server's shelves, in the server's order.
     pub(super) shelves: Vec<Shelf>,
     pub(super) libraries: Vec<Row>,
 }
 
-/// One shelf of home, as the server ordered it.
 pub(super) enum Shelf {
-    /// Where Continue Watching goes. Held as a gap rather than as rows so the shelf keeps
-    /// the server's place in the order while its contents are still on their way.
     ContinueWatching,
     Rows(Vec<Row>),
 }
 
 impl App {
-    /// Turn the server's promoted list into home's shelves, keeping the order it gave.
-    ///
-    /// A shelf the viewer has hidden is dropped, and so is one that arrived with nothing
-    /// on it, which would otherwise be a heading with a gap underneath. Continue Watching
-    /// survives being empty because empty is how the server always sends it.
     pub(super) fn shelves_of(&self, shelves: Vec<crate::media::Shelf>) -> Vec<Shelf> {
         shelves
             .into_iter()
@@ -50,29 +27,18 @@ impl App {
                     return Some(Shelf::ContinueWatching);
                 }
                 let title = shelf.title?;
-                // `key` is the query the shelf's items were taken from, so a heading opens
-                // the whole of what it is a window onto without us knowing how.
                 let rows = group(&title, shelf.key, shelf.items);
                 (!rows.is_empty()).then_some(Shelf::Rows(rows))
             })
             .collect()
     }
 
-    /// Compose whichever parts of home have arrived. Home is the bottom of the
-    /// stack and this also runs as a refresh, so replace only that: rebuilding the whole
-    /// stack would throw the viewer out of the season they were browsing.
     pub(super) fn rebuild_home(&mut self) {
-        // First, and always, whether or not anything is playing. A row that came and went
-        // with the server's sessions would shift the whole of home downwards the moment
-        // anybody anywhere pressed play; a fixed one never moves, which is also what makes
-        // it safe to rebuild the list behind it as often as the server reports it.
         let mut rows: Vec<Row> = vec![Row::Header {
             title: "Now Playing".into(),
             key: Some(self.server.sessions_listing()),
         }];
         if self.home.shelves.is_empty() {
-            // No shelf list yet, or a server that would not give one. Whatever else has
-            // arrived is still worth showing rather than leaving home blank.
             rows.extend(self.home.continue_watching.iter().cloned());
         } else {
             for shelf in &self.home.shelves {
@@ -85,8 +51,6 @@ impl App {
             }
         }
         rows.extend(self.home.libraries.iter().cloned());
-        // The server's own Recent Playlists shelf is a window onto six of them, and can be
-        // hidden or missing entirely. This is the way in that does not depend on it.
         rows.push(Row::Header {
             title: "Playlists".into(),
             key: Some(self.server.playlists_listing()),
@@ -206,13 +170,9 @@ mod tests {
         assert!(shown.contains(&"[Movies]".to_string()), "libraries arrived");
     }
 
-    /// What belongs on home is the server's to say, with one exception: a shelf the viewer
-    /// has asked not to see stays off it however the server feels.
     #[tokio::test]
     async fn a_shelf_the_viewer_hid_is_left_off_home() {
         let (mut app, _rx) = test_app();
-        // Named by its context rather than its identifier, which is the form that has no
-        // library number in it.
         app.hidden_shelves = vec!["home.ondeck".into()];
         app.handle(Msg::Loaded(Box::new(promoted_load())));
 
@@ -227,8 +187,6 @@ mod tests {
         );
     }
 
-    /// Each shelf arrives with the query its items were taken from, so a heading opens the
-    /// whole of it by following the server's own link rather than a path we assembled.
     #[tokio::test]
     async fn a_shelf_heading_carries_the_query_the_server_took_its_items_from() {
         let (mut app, _rx) = test_app();
@@ -251,8 +209,6 @@ mod tests {
         );
     }
 
-    /// Continue Watching is the one shelf the server names without filling, so it has to
-    /// keep its place in the order while its contents are still on their way.
     #[tokio::test]
     async fn continue_watching_lands_in_the_slot_the_server_left_for_it() {
         let (mut app, _rx) = test_app();
@@ -282,9 +238,6 @@ mod tests {
         );
     }
 
-    /// The way in to what is playing is the first thing on home and is always there,
-    /// whether or not anything is playing. A row that came and went with the server's
-    /// sessions would shift the whole of home downwards the moment anybody pressed play.
     #[tokio::test]
     async fn the_way_in_to_what_is_playing_is_always_the_first_row_on_home() {
         let (mut app, _rx) = test_app();
@@ -292,7 +245,6 @@ mod tests {
 
         assert_eq!(labels(&app)[0], "# Now Playing");
 
-        // And on a home screen with nothing else on it at all, in the same place.
         let (mut bare, _rx) = test_app();
         bare.handle(Msg::Loaded(Box::new(Load::Promoted(shelves(
             r#"{"MediaContainer":{}}"#,

@@ -39,7 +39,6 @@ pub fn auth_url(client_id: &str, code: &str) -> String {
     format!("https://app.plex.tv/auth#?{query}")
 }
 
-/// Poll until the user claims the PIN, or it expires.
 pub async fn poll_pin(http: &Http, pin: &Pin) -> Result<String> {
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(if pin.expires_in > 0 {
@@ -71,8 +70,6 @@ pub async fn poll_pin(http: &Http, pin: &Pin) -> Result<String> {
     }
 }
 
-/// `Ok(false)` means the token is genuinely rejected. Network failures are errors, not
-/// invalidations - never discard a token just because plex.tv was unreachable.
 pub async fn validate(http: &Http, token: &str) -> Result<bool> {
     let response = http
         .get(&format!("{}/api/v2/user", http.plex_tv()))

@@ -8,13 +8,8 @@
 let
   cfg = config.services.shelfmpv;
 
-  # Fixed in the protocol rather than by us: this is where a player is searched for,
-  # so it cannot be moved without becoming undiscoverable.
   discoveryPort = 32412;
 
-  # An option left unset is a null, and dropping those is the whole reason to describe
-  # the command line as an attribute set: a list becomes the flag repeated, which is
-  # what --mpv-arg wants, and everything is quoted for us.
   flags = lib.cli.toCommandLineShellGNU { } {
     cast-name = cfg.cast.name;
     cast-bind = cfg.cast.bind;
@@ -173,8 +168,6 @@ in
       serviceConfig = {
         ExecStart = command;
         Restart = "on-failure";
-        # Long enough that an unsigned-in config does not spin, short enough that a
-        # server coming up after us is picked up without waiting around.
         RestartSec = 10;
       };
     };

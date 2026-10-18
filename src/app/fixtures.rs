@@ -1,9 +1,3 @@
-//! Shared test helpers for the `app` modules.
-//!
-//! `app` is split across several files, each with its own `#[cfg(test)] mod tests`, and a
-//! test module is private to the module it sits in. Anything more than one of them needs
-//! lives here rather than being written twice - the same arrangement `playback` uses.
-
 use wiremock::MockServer;
 
 use super::*;
@@ -49,8 +43,6 @@ pub(crate) fn fill_home(app: &mut App) {
     }
 }
 
-/// Home's parts arrive separately now, so a test that wants a full home screen has to
-/// hand over all of them. Nothing is playing, which is home's ordinary state.
 pub(crate) fn home_loads() -> [Load; 3] {
     [
         Load::ContinueWatching(page(
@@ -69,9 +61,6 @@ pub(crate) fn home_loads() -> [Load; 3] {
     ]
 }
 
-/// The sessions screen holding one session, shaped the way `/status/sessions` really
-/// reports one - streams and all. A session is described as fully as a library row is,
-/// which is why nothing about its shape is what keeps it from being looked up again.
 pub(crate) fn sessions_load() -> Load {
     Load::Screen {
         title: "Now Playing".into(),
@@ -126,7 +115,6 @@ pub(crate) fn castable() -> std::sync::Arc<cast::plex::Shared> {
     )
 }
 
-/// The `Timeline` element for this media type, as raw text.
 pub(crate) fn line(document: &str, kind: &str) -> String {
     document
         .split("<Timeline ")
@@ -135,8 +123,6 @@ pub(crate) fn line(document: &str, kind: &str) -> String {
         .to_string()
 }
 
-/// A promoted list shaped like the real one: Continue Watching named but sent empty,
-/// and two shelves that carry both their items and the query they came from.
 pub(crate) fn promoted_load() -> Load {
     Load::Promoted(shelves(
         r#"{"MediaContainer":{"Hub":[
@@ -222,7 +208,6 @@ pub(crate) fn resource(name: &str, id: &str, provides: &str) -> crate::plex::cli
     }
 }
 
-/// What plex.tv says the account can reach: two servers, and a phone that is not one.
 pub(crate) fn plex_resources() -> Vec<crate::plex::client::Resource> {
     vec![
         resource("poemu", "server-1", "server"),
@@ -231,8 +216,6 @@ pub(crate) fn plex_resources() -> Vec<crate::plex::client::Resource> {
     ]
 }
 
-/// Signed in to a Plex account whose server is `server-1`, and to one Jellyfin server,
-/// `pharos`. `in_use` says which of the two kinds is chosen, as the config file does.
 pub(crate) fn signed_in(in_use: serde_json::Value) -> Config {
     serde_json::from_value(serde_json::json!({
         "client_id": "test-client",
@@ -281,8 +264,6 @@ pub(crate) fn switched_to_jellyfin(name: &str, id: &str, base: &str) -> Msg {
     }))
 }
 
-/// A listing as most of them arrive: `Media` and `Part`, but no `Stream` records
-/// under them, so nothing that lives on a stream can be shown from it alone.
 pub(crate) fn partial_load() -> Msg {
     Msg::Loaded(Box::new(Load::Screen {
         title: "Recently Added".into(),
@@ -308,9 +289,6 @@ pub(crate) fn app_against(mock: &MockServer) -> (App, mpsc::Receiver<Msg>) {
     (App::new(server, tx), rx)
 }
 
-/// Drive the app until `done` holds, handling whatever arrives on the way. Which
-/// messages a screen change produces, and in what order, is not the point of a test
-/// about where it ended up.
 pub(crate) async fn settle(
     app: &mut App,
     rx: &mut mpsc::Receiver<Msg>,

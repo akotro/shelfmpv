@@ -1,5 +1,3 @@
-//! Integration tests for the Jellyfin HTTP layer, against a stub server.
-
 use serde_json::json;
 use shelfmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use shelfmpv::connect::{reach, Reached};
@@ -49,8 +47,6 @@ async fn only_request(stub: &MockServer) -> Request {
     requests.remove(0)
 }
 
-/// Everything about the client rides on one header, token included. `DeviceId` is the
-/// installation's id, which is what the server attributes sessions and watch state to.
 #[tokio::test]
 async fn every_request_says_who_is_asking_in_one_header() {
     let stub = MockServer::start().await;
@@ -67,8 +63,6 @@ async fn every_request_says_who_is_asking_in_one_header() {
     assert_eq!(query(&request, "userId").as_deref(), Some("user-1"));
 }
 
-/// The address the server reports for itself is where it bound, which behind a proxy is
-/// loopback. The address that just answered is the one kept.
 #[tokio::test]
 async fn the_public_info_names_the_server_and_its_own_address_is_ignored() {
     let stub = MockServer::start().await;
@@ -129,8 +123,6 @@ async fn something_that_is_not_jellyfin_says_so() {
     );
 }
 
-/// Only libraries there is something to browse in are listed, and each carries what it
-/// holds so a page of it never has to ask again.
 #[tokio::test]
 async fn libraries_carry_what_they_hold_and_the_unbrowsable_are_left_out() {
     let stub = MockServer::start().await;
@@ -164,8 +156,6 @@ async fn libraries_carry_what_they_hold_and_the_unbrowsable_are_left_out() {
     );
 }
 
-/// An untyped library query costs the server seconds, and a recursive one with no type
-/// answers with every episode. So a library page always names its type.
 #[tokio::test]
 async fn a_library_page_names_its_type_and_pages_in_the_query() {
     let stub = MockServer::start().await;
@@ -202,8 +192,6 @@ async fn a_library_page_names_its_type_and_pages_in_the_query() {
     assert_eq!(query(&request, "recursive").as_deref(), Some("true"));
     assert_eq!(query(&request, "startIndex").as_deref(), Some("50"));
     assert_eq!(query(&request, "limit").as_deref(), Some("25"));
-    // The tags have to cover the whole fallback chain, or a missing poster cannot fall
-    // back to a backdrop that the server simply did not mention.
     assert_eq!(
         query(&request, "enableImageTypes").as_deref(),
         Some("Primary,Backdrop,Thumb")
@@ -216,8 +204,6 @@ async fn a_library_page_names_its_type_and_pages_in_the_query() {
     );
 }
 
-/// Artists sit outside any library folder, so a music library lists through the artists
-/// route rather than by parent.
 #[tokio::test]
 async fn a_music_library_lists_its_artists() {
     let stub = MockServer::start().await;
@@ -241,8 +227,6 @@ async fn a_music_library_lists_its_artists() {
     );
 }
 
-/// Television goes through `/Shows`, which knows aired order. A season needs its series'
-/// id for that, which the season itself is asked for.
 #[tokio::test]
 async fn a_season_opens_through_its_series() {
     let stub = MockServer::start().await;
@@ -293,8 +277,6 @@ async fn a_series_opens_onto_its_seasons() {
     assert_eq!(page.items[0].kind.as_deref(), Some("season"));
 }
 
-/// Only an album's own children are ever asked to describe their files - a bounded list,
-/// which is the one place that is affordable.
 #[tokio::test]
 async fn an_album_described_asks_for_its_tracks_files() {
     let stub = MockServer::start().await;
@@ -352,9 +334,6 @@ async fn several_items_are_one_request() {
         .contains("MediaStreams"));
 }
 
-/// Home is ours to compose: Continue Watching's place, Next Up, then what is new in each
-/// library - except the ones the viewer asked the server to keep off home, which the
-/// per-library query does not apply by itself.
 #[tokio::test]
 async fn home_is_composed_and_honours_the_viewers_exclusions() {
     let stub = MockServer::start().await;
@@ -382,7 +361,6 @@ async fn home_is_composed_and_honours_the_viewers_exclusions() {
         json!({ "Items": [{ "Id": "e2", "Type": "Episode", "Name": "Next" }], "TotalRecordCount": 1 }),
     )
     .await;
-    // A bare array, not a query result.
     Mock::given(method("GET"))
         .and(path("/Items/Latest"))
         .and(query_param("parentId", "m"))
@@ -421,7 +399,6 @@ async fn home_is_composed_and_honours_the_viewers_exclusions() {
     );
 }
 
-/// A kind that matched nothing is not a heading over nothing.
 #[tokio::test]
 async fn search_asks_per_kind_and_drops_empty_ones() {
     let stub = MockServer::start().await;
@@ -490,7 +467,6 @@ async fn marking_is_a_post_and_unmarking_a_delete() {
     server(&stub).mark("m1", false).await.expect("unmarks");
 }
 
-/// The server keeps a copy of every exact size asked for, so sizes are rounded to a few.
 #[tokio::test]
 async fn artwork_is_asked_for_at_a_rounded_width() {
     let stub = MockServer::start().await;
@@ -510,7 +486,6 @@ async fn artwork_is_asked_for_at_a_rounded_width() {
     assert_eq!(bytes, b"jpeg");
 }
 
-/// QuickConnect is polled until approved, then traded for a token.
 #[tokio::test]
 async fn quick_connect_waits_for_approval_then_signs_in() {
     let stub = MockServer::start().await;
@@ -571,7 +546,6 @@ async fn a_wrong_password_is_named_as_one() {
     );
 }
 
-/// An API key belongs to nobody, so the user it browses as is found by name.
 #[tokio::test]
 async fn an_api_key_browses_as_the_named_user() {
     let stub = MockServer::start().await;
@@ -592,8 +566,6 @@ async fn an_api_key_browses_as_the_named_user() {
     );
 }
 
-/// Only the server saying no throws a token away. A server in trouble says nothing about
-/// the token.
 #[tokio::test]
 async fn a_token_is_only_rejected_by_the_server_saying_so() {
     let stub = MockServer::start().await;
@@ -632,8 +604,6 @@ fn signed_in_to(stub: &MockServer, id: &str) -> Config {
     }
 }
 
-/// A Jellyfin server is reached at the address it was signed in to, once it has said it
-/// is the same server - and plex.tv is never asked.
 #[tokio::test]
 async fn a_chosen_jellyfin_server_is_reached_at_its_address() {
     let stub = MockServer::start().await;
@@ -677,8 +647,6 @@ async fn a_different_server_at_the_same_address_is_not_trusted_with_the_token() 
     assert!(error.contains("different Jellyfin server"), "{error}");
 }
 
-// Playing.
-
 fn wanted(id: &str) -> Wanted<'_> {
     Wanted {
         kind: Kind::Video,
@@ -700,8 +668,6 @@ fn body(request: &Request) -> serde_json::Value {
     serde_json::from_slice(&request.body).expect("a json body")
 }
 
-/// The question carries the profile and where to start, and a chosen track travels with
-/// the version it is a track of - alone, the server ignores it and plays its default.
 #[tokio::test]
 async fn playing_asks_with_the_profile_and_pins_a_track_with_its_version() {
     let stub = MockServer::start().await;
@@ -748,8 +714,6 @@ async fn playing_asks_with_the_profile_and_pins_a_track_with_its_version() {
     );
 }
 
-/// A conversion's url is the server's, used as it came. Why, and what it does to each
-/// stream, is read off that url, which is the only place the server says.
 #[tokio::test]
 async fn a_conversion_is_played_from_the_url_the_server_handed_back() {
     let stub = MockServer::start().await;
@@ -791,7 +755,6 @@ async fn a_conversion_is_played_from_the_url_the_server_handed_back() {
     assert_eq!(playable.reasons, ["ContainerBitrateExceedsLimit"]);
 }
 
-/// A refusal comes back as 200 with an empty list. Said as the refusal it is.
 #[tokio::test]
 async fn a_refusal_to_play_is_an_error_that_says_why() {
     let stub = MockServer::start().await;
@@ -810,7 +773,6 @@ async fn a_refusal_to_play_is_an_error_that_says_why() {
     assert!(format!("{error:#}").contains("NotAllowed"), "{error:#}");
 }
 
-/// Something queued behind the first file plays as it stands without asking at all.
 #[tokio::test]
 async fn a_queued_file_played_as_it_stands_costs_no_request() {
     let stub = MockServer::start().await;
@@ -832,7 +794,6 @@ async fn a_queued_file_played_as_it_stands_costs_no_request() {
     assert!(playable.session.is_none());
 }
 
-/// Three kinds of news, three routes, each a body - and the play session is the server's.
 #[tokio::test]
 async fn reports_go_to_one_route_per_kind_of_news() {
     let stub = MockServer::start().await;
@@ -875,11 +836,9 @@ async fn reports_go_to_one_route_per_kind_of_news() {
     assert_eq!(paused["MediaSourceId"], "src");
     assert_eq!(paused["PlayMethod"], "DirectPlay");
     assert!(requests[1].url.query().is_none(), "a body, not a query");
-    // Nothing queued, nothing said about a queue.
     assert!(paused.get("NowPlayingQueue").is_none(), "{paused}");
 }
 
-/// A controller shows what is up next from what every report says about the queue.
 #[tokio::test]
 async fn reports_carry_the_queue_and_the_slot_playing() {
     let stub = MockServer::start().await;
@@ -917,8 +876,6 @@ async fn reports_carry_the_queue_and_the_slot_playing() {
     );
 }
 
-/// The tracks on travel with every report, which is how the server learns what to start
-/// the viewer on next time. Off is -1, and a track not known is left unsaid.
 #[tokio::test]
 async fn reports_name_the_tracks_playing() {
     let stub = MockServer::start().await;
@@ -970,8 +927,6 @@ async fn reports_name_the_tracks_playing() {
     );
 }
 
-/// Jellyfin keeps no queue: the order is asked for bare, and only a window around the
-/// chosen item in full. `ids=` answers in its own order, so the order is put back.
 #[tokio::test]
 async fn a_queue_is_ours_in_the_server_s_order_around_the_chosen_item() {
     let stub = MockServer::start().await;
@@ -1008,7 +963,6 @@ async fn a_queue_is_ours_in_the_server_s_order_around_the_chosen_item() {
         .iter()
         .filter_map(|item| item.id.as_deref())
         .collect();
-    // A hundred before the chosen one, and everything after.
     assert_eq!(ids.first(), Some(&"e020"));
     assert_eq!(ids.last(), Some(&"e149"));
     assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "in order");
@@ -1025,7 +979,6 @@ async fn a_queue_is_ours_in_the_server_s_order_around_the_chosen_item() {
     assert_eq!(requests.len(), 1 + 2);
 }
 
-/// A playlist holding the same thing twice plays it twice, in the playlist's order.
 #[tokio::test]
 async fn a_playlist_is_never_resorted_and_keeps_its_repeats() {
     let stub = MockServer::start().await;
@@ -1064,7 +1017,6 @@ async fn a_playlist_is_never_resorted_and_keeps_its_repeats() {
     assert_eq!(places, ["playlistItem0", "playlistItem1", "playlistItem2"]);
 }
 
-/// Marked stretches live apart from the item, in ticks, under names of their own.
 #[tokio::test]
 async fn marked_stretches_are_asked_for_on_their_own() {
     let stub = MockServer::start().await;
@@ -1095,8 +1047,6 @@ async fn marked_stretches_are_asked_for_on_their_own() {
     );
 }
 
-// The menus over a library.
-
 const MOVIES: &str = "movies:lib";
 const SHOWS: &str = "tvshows:lib";
 
@@ -1105,8 +1055,6 @@ async fn empty_filters(stub: &MockServer) {
     answer(stub, "GET", "/Items/Filters2", json!({})).await;
 }
 
-/// A show grows after it arrives, so when it came and when it last grew are both on the
-/// menu, and told apart.
 #[tokio::test]
 async fn a_show_library_orders_by_arrival_and_by_its_latest_episode_separately() {
     let stub = MockServer::start().await;
@@ -1126,8 +1074,6 @@ async fn a_show_library_orders_by_arrival_and_by_its_latest_episode_separately()
     assert!(stub.received_requests().await.unwrap().is_empty());
 }
 
-/// Both routes are asked, each for what only it has, and a facet with no values is not
-/// offered. The flags are only the positive halves: a show has no resolution.
 #[tokio::test]
 async fn facets_come_from_both_filter_routes_and_empty_ones_are_left_off() {
     let stub = MockServer::start().await;
@@ -1176,7 +1122,6 @@ async fn facets_come_from_both_filter_routes_and_empty_ones_are_left_off() {
     }
 }
 
-/// A facet's values are fetched when it is opened, genres by id and years newest first.
 #[tokio::test]
 async fn a_facet_s_values_are_what_the_server_is_told_and_what_is_shown() {
     let stub = MockServer::start().await;
@@ -1220,8 +1165,6 @@ async fn a_facet_s_values_are_what_the_server_is_told_and_what_is_shown() {
     );
 }
 
-/// The whole refinement in one query: the ordering with the title breaking ties, the
-/// narrowing spelled as the server's own parameter, and the letter.
 #[tokio::test]
 async fn a_refinement_is_one_query_with_the_title_breaking_ties() {
     let stub = MockServer::start().await;
@@ -1255,7 +1198,6 @@ async fn a_refinement_is_one_query_with_the_title_breaking_ties() {
         Some("Descending,Ascending")
     );
     assert_eq!(query(&request, "isPlayed").as_deref(), Some("false"));
-    // `#` is everything before `A`: numerals and punctuation.
     assert_eq!(query(&request, "nameLessThan").as_deref(), Some("A"));
     assert_eq!(
         query(&request, "includeItemTypes").as_deref(),
@@ -1263,7 +1205,6 @@ async fn a_refinement_is_one_query_with_the_title_breaking_ties() {
     );
 }
 
-/// A facet with values sets the server's own parameter to the value picked.
 #[tokio::test]
 async fn a_picked_value_is_sent_as_it_was_listed() {
     let stub = MockServer::start().await;
@@ -1293,8 +1234,6 @@ async fn a_picked_value_is_sent_as_it_was_listed() {
     assert_eq!(query(&request, "sortBy").as_deref(), Some("SortName"));
 }
 
-/// Each library is offered what makes sense of what it lists: an artist is never played,
-/// whatever of theirs was heard, and neither shows nor artists have a resolution.
 #[tokio::test]
 async fn each_kind_of_library_is_offered_what_makes_sense_of_it() {
     let stub = MockServer::start().await;
@@ -1322,8 +1261,6 @@ async fn each_kind_of_library_is_offered_what_makes_sense_of_it() {
     assert!(asked.contains(&"MusicArtist".to_string()), "{asked:?}");
 }
 
-/// A resolution is a range of widths, and the flags that claim to say it are not trusted:
-/// on 12.1 their `false` forms answer with nothing.
 #[tokio::test]
 async fn a_resolution_is_asked_as_the_widths_that_bound_it() {
     let stub = MockServer::start().await;
@@ -1358,8 +1295,6 @@ async fn a_resolution_is_asked_as_the_widths_that_bound_it() {
     }
 }
 
-/// Playing a track leaves its artist's own record of plays untouched, so an order by plays
-/// would only be an order by name.
 #[tokio::test]
 async fn artists_are_not_ordered_by_plays_they_never_have() {
     let stub = MockServer::start().await;
@@ -1373,13 +1308,7 @@ async fn artists_are_not_ordered_by_plays_they_never_have() {
     assert_eq!(keys, ["SortName", "DateCreated", "Random"]);
 }
 
-// Live updates.
-
-/// The socket is opened with the same header as every request, subscribes to the session
-/// list, keeps itself alive at the pace the server asks for, and turns the server's news
-/// into the two kinds the screens act on.
 #[tokio::test]
-// The upgrade callback's error type is tungstenite's, and large; it is never returned here.
 #[allow(clippy::result_large_err)]
 async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
     use futures_util::{SinkExt, StreamExt};
@@ -1473,10 +1402,6 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
     listening.abort();
 }
 
-// Being cast to.
-
-/// One plain HTTP request off a raw connection, answered with nothing: enough to stand in
-/// for the server on the same port as its socket.
 async fn one_request(listener: &tokio::net::TcpListener) -> (String, serde_json::Value) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut stream, _) =
@@ -1527,8 +1452,6 @@ fn said(kind: &str, data: serde_json::Value) -> tokio_tungstenite::tungstenite::
     )
 }
 
-/// Offered to controllers, the player says what it does once its socket is open, under
-/// the name it was given, and does what a controller asks through the server.
 #[tokio::test]
 async fn a_castable_player_offers_itself_and_takes_commands_off_its_socket() {
     use futures_util::{SinkExt, StreamExt};
@@ -1593,8 +1516,6 @@ async fn a_castable_player_offers_itself_and_takes_commands_off_its_socket() {
     listening.abort();
 }
 
-/// A player nobody offered is in nobody's cast menu, and a command that reaches it
-/// anyway is not obeyed.
 #[tokio::test]
 async fn a_player_not_offered_says_nothing_of_itself_and_obeys_no_one() {
     use futures_util::{SinkExt, StreamExt};
@@ -1629,8 +1550,6 @@ async fn a_player_not_offered_says_nothing_of_itself_and_obeys_no_one() {
     listening.abort();
 }
 
-/// A controller's list is the queue as it stands, and the slot it pointed at is the one
-/// named as chosen even where the same item is in the list twice.
 #[tokio::test]
 async fn a_controllers_list_is_the_queue_and_names_the_slot_chosen() {
     let stub = MockServer::start().await;
@@ -1655,7 +1574,6 @@ async fn a_controllers_list_is_the_queue_and_names_the_slot_chosen() {
         .collect();
     assert_eq!(ids, ["c", "a", "c"]);
     assert_eq!(queued.chosen.as_deref(), Some("playlistItem2"));
-    // The order was the controller's to give, so the only question is what the items are.
     let requests = stub.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
 }

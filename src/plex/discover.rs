@@ -1,15 +1,9 @@
-//! Finding the chosen Plex server: at the address it last answered on, or by asking
-//! plex.tv where it is now. Only Plex has a directory to ask, so this half of connecting
-//! is Plex's alone.
-
 use anyhow::{bail, Context, Result};
 
 use super::client::Resource;
 use super::{Http, Server};
 use crate::config::PlexAccount;
 
-/// The server at the remembered address, if it is still there and still the same server.
-/// Nothing if no address was remembered, or if it no longer answers.
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn remembered(http: &Http, account: &PlexAccount) -> Option<Server> {
     let (base, token) = account.connection()?;
@@ -27,8 +21,6 @@ pub async fn remembered(http: &Http, account: &PlexAccount) -> Option<Server> {
     }
 }
 
-/// Ask plex.tv where the server is, ignoring anything already remembered. Hands back the
-/// server's own token beside it, since that is what has to be remembered with the address.
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn discover(http: &Http, account: &PlexAccount) -> Result<(Server, String)> {
     let resources = http.resources(account.token()?).await?;

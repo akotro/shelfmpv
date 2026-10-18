@@ -1,9 +1,3 @@
-//! Playing from Jellyfin: asking how, and saying how it went.
-//!
-//! Where Plex is asked whether a url we built is acceptable, Jellyfin is asked what to play
-//! and hands the url back. The one question is `PlaybackInfo`; everything after it is
-//! reporting against the play session it answered with.
-
 use std::collections::HashMap;
 
 use anyhow::{bail, Context, Result};
@@ -19,17 +13,11 @@ use crate::media::{
     Follow, Item, Kind, Marker, Method, Pick, Playable, Queue, Queued, Session, Wanted,
 };
 
-/// How far either side of the chosen item a queue reaches. Enough for any season or album,
-/// and a bound on what a playlist of thousands costs to open.
 const QUEUE_BEFORE: usize = 100;
 const QUEUE_LENGTH: usize = 300;
-/// How many ids one request names. A few hundred ids overflow the url.
+// A few hundred ids overflow the url.
 const IDS_PER_REQUEST: usize = 100;
 
-/// Reasons that say the picture itself is being re-encoded even when the codec it comes
-/// out as is the one it went in as: a size, a level, a bitrate. Reasons about the codec are
-/// left out on purpose. They say why the file could not be played as it stands, not what
-/// the converter does with each stream, and the codec it names is the better witness.
 const VIDEO_REASONS: [&str; 11] = [
     "ContainerBitrateExceedsLimit",
     "VideoBitrateNotSupported",
@@ -43,7 +31,6 @@ const VIDEO_REASONS: [&str; 11] = [
     "InterlacedVideoNotSupported",
     "RefFramesNotSupported",
 ];
-/// The same, for the sound.
 const AUDIO_REASONS: [&str; 6] = [
     "AudioBitrateNotSupported",
     "AudioChannelsNotSupported",
@@ -54,7 +41,6 @@ const AUDIO_REASONS: [&str; 6] = [
 ];
 
 impl Server {
-    /// Ask how to play something, and be told - or refused.
     pub async fn resolve(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         let path = format!("/Items/{}/PlaybackInfo", wanted.id);
         let answer: PlaybackInfo = self
@@ -67,23 +53,17 @@ impl Server {
             .json()
             .await
             .with_context(|| format!("parsing the answer from {path}"))?;
-        // A refusal still answers 200, with an empty list and this beside it.
+        // A refusal still answers 200, with this beside it.
         if let Some(code) = answer.error_code {
             bail!("the server will not play this: {code}");
         }
         let source = chosen(answer.media_sources)
             .with_context(|| format!("the server offered no way to play {}", wanted.id))?;
         let mut playable = self.settle(wanted, source);
-        // Nothing is read off the session but its id: ending it is the stopped report's job.
         playable.session = answer.play_session_id.map(|id| Session::new(id, ""));
         Ok(playable)
     }
 
-    /// How to play something queued behind what was chosen.
-    ///
-    /// The file as it stands needs no asking: its url is known from its id, and asking a
-    /// season's worth of times would hold the playlist up for nothing. A conversion is the
-    /// server's to set up, so that is asked for as it would be for the first.
     pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         if wanted.quality.converts() {
             return self.resolve(wanted).await;
@@ -95,7 +75,6 @@ impl Server {
         ))
     }
 
-    /// What a chosen source is played as.
     fn settle(&self, wanted: &Wanted<'_>, source: MediaSource) -> Playable {
         let direct = source.supports_direct_play == Some(true)
             || source.supports_direct_stream == Some(true);
@@ -123,8 +102,6 @@ impl Server {
         }
     }
 
-    /// The file as it stands. Named by version when one is known; otherwise the server
-    /// serves its first.
     fn static_url(&self, wanted: &Wanted<'_>, source: Option<&str>) -> String {
         let route = match wanted.kind {
             Kind::Music => "Audio",
@@ -137,13 +114,8 @@ impl Server {
         url
     }
 
-    /// A url and how mpv is let in at it.
-    ///
-    /// The token rides in a header mpv sends with everything it opens for this file -
-    /// including a subtitle, which on Jellyfin can live on somebody else's server. Rather
-    /// than hand that server our token, a file with a subtitle from elsewhere is fetched
-    /// with no header at all and the key in our own url instead, where it is only ever sent
-    /// back to us.
+    /// A subtitle can live on another server, which must not be handed our token: such
+    /// files are fetched with no header, the key in our own url instead.
     fn fetched(&self, wanted: &Wanted<'_>, url: String, source: Option<&str>) -> Playable {
         let sidecar = wanted.sidecar.map(str::to_string);
         let (url, headers) = match sidecar.as_deref().is_some_and(|s| !self.ours(s)) {
@@ -164,8 +136,6 @@ impl Server {
         }
     }
 
-    /// Whether a url is this server's own, by origin - scheme, host and port, a port left
-    /// out reading as the scheme's usual one.
     fn ours(&self, url: &str) -> bool {
         match (Url::parse(url), Url::parse(&self.base)) {
             (Ok(url), Ok(base)) => url.origin() == base.origin(),
@@ -173,8 +143,6 @@ impl Server {
         }
     }
 
-    /// One of our own urls carrying the key, for a file mpv fetches with no header. A
-    /// conversion's url may already have it; it is not added twice.
     fn keyed(&self, url: String) -> String {
         let Ok(mut parsed) = Url::parse(&url) else {
             return url;
@@ -189,13 +157,11 @@ impl Server {
         parsed.into()
     }
 
-    /// Nothing to end: the stopped report is what makes the server stop converting.
+    /// The stopped report is what makes the server stop converting; nothing to end here.
     pub async fn stop(&self, _session: &Session) -> Result<()> {
         Ok(())
     }
 
-    /// End a conversion no stopped report will be sent for. The server files conversions
-    /// by the device and the play session they were asked for under.
     pub async fn abandon(&self, session: &Session) -> Result<()> {
         let path = "/Videos/ActiveEncodings";
         self.request(Verb::DELETE, path)
@@ -210,11 +176,6 @@ impl Server {
         Ok(())
     }
 
-    /// Tell the server how a play is going. One route per kind of news, each with a body.
-    ///
-    /// A pause is not an event of its own but a report that says so; nor does a report
-    /// move the resume point anywhere but on the server, which does not tell anyone else
-    /// until the play stops.
     pub async fn report(&self, item: &Playing, report: Report) -> Result<()> {
         let route = match report.state {
             State::Started => "/Sessions/Playing",
@@ -230,8 +191,6 @@ impl Server {
         Ok(())
     }
 
-    /// The stretches of a file somebody marked. Kept apart from the item on Jellyfin, so
-    /// asked for on their own.
     pub async fn markers(&self, id: &str) -> Result<Vec<Marker>> {
         let path = format!("/MediaSegments/{id}");
         let answer: wire::Segments = Self::read(self.get(&path), &path).await?;
@@ -242,16 +201,8 @@ impl Server {
             .collect())
     }
 
-    /// What to play after the chosen item, the item itself among it and in place.
-    ///
-    /// Jellyfin keeps no queue, so this is ours: the order is asked for as bare ids, which
-    /// costs the server nothing, and only a window around the chosen item is then asked for
-    /// in full. A playlist is taken in its own order, never sorted, and so is a list a
-    /// controller sent.
     pub async fn queue(&self, follow: &Follow, id: &str) -> Result<Queued> {
         let order = self.order(follow).await?;
-        // A controller's list says where in it the item is, which matters once the list
-        // holds the item twice.
         let given = match follow {
             Follow::Given { at, .. } => {
                 Some(*at).filter(|&at| order.get(at).is_some_and(|each| each == id))
@@ -281,10 +232,9 @@ impl Server {
             }
         }
 
-        // `ids=` answers in an order of its own, so the order is put back from the list;
-        // a playlist can hold the same thing twice, so each place gets a copy. A slot is
-        // named by its place in the window, which is what a gap left by something the
-        // server no longer has must not shift.
+        // `ids=` answers in an order of its own, so the order is put back from the list.
+        // A slot is named by its place in the window, so duplicates and gaps keep their
+        // positions.
         let slot = |n: usize| format!("playlistItem{n}");
         let items = window
             .iter()
@@ -302,7 +252,6 @@ impl Server {
         })
     }
 
-    /// The ids of what is queued, in order, and nothing else about them.
     async fn order(&self, follow: &Follow) -> Result<Vec<String>> {
         let request = match follow {
             Follow::Siblings {
@@ -321,7 +270,6 @@ impl Server {
                 ("sortBy", "ParentIndexNumber,IndexNumber,SortName"),
             ]),
             Follow::Playlist { id, .. } => self.get(&format!("/Playlists/{id}/Items")),
-            // Already the order, and nothing to ask.
             Follow::Given { ids, .. } => return Ok(ids.clone()),
         };
         let request = request.query(&[
@@ -338,7 +286,6 @@ impl Server {
             .collect())
     }
 
-    /// Items by id, described well enough to play, in whatever order the server likes.
     async fn described(&self, ids: &str) -> Result<Vec<Item>> {
         let request = self
             .listing_request("/Items", DESCRIBED_FIELDS, None)
@@ -348,12 +295,8 @@ impl Server {
     }
 }
 
-/// The body of `PlaybackInfo`.
-///
-/// A track is pinned only together with the version it is a track of: an index without
-/// the version is ignored without a word, and the server plays its default instead. And a
-/// version is pinned only when a track is, since naming one otherwise throws away the
-/// server's choice between them for nothing.
+/// An index without its version is silently ignored; a version is pinned only with an
+/// index, since naming one otherwise throws away the server's choice for nothing.
 fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
     let mut body = Map::new();
     body.insert("UserId".into(), json!(user));
@@ -374,26 +317,20 @@ fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
             body.insert("AudioStreamIndex".into(), json!(audio));
         }
         // The converted stream carries no subtitle tracks for mpv to show, so the server
-        // keeps one through a conversion its own way, and says which in its answer: text
-        // lifted out as a file of its own, a picture burned in. It will burn text in too
-        // if asked to always burn, but only where it re-encodes the picture, which is
-        // not known until the conversion starts - so the answer would still say "a file",
-        // and mpv would show both.
+        // keeps one through a conversion its own way. Always-burn is deliberately not
+        // asked for: the server burns text in only where it re-encodes the picture, which
+        // is not known until the conversion starts, so mpv would show both.
         if let Some(subtitle) = subtitle {
             body.insert("SubtitleStreamIndex".into(), json!(subtitle));
         }
     } else if wanted.tracks_known && wanted.subtitle.is_none() && wanted.quality.converts() {
-        // "No subtitle" is true of every version, so it pins none.
         body.insert("SubtitleStreamIndex".into(), json!(-1));
     }
     Value::Object(body)
 }
 
-/// The subtitle a conversion was asked to keep, where the server lifted it out of the file
-/// rather than burning it in: the path to fetch it at.
-///
-/// Only a subtitle inside the file gets here, so the path is always one of the server's
-/// own - one given whole is some other server's, and is not fetched with our token.
+/// Only an in-file subtitle gets here, so the path is the server's own; a whole url is
+/// another server's, and must not be fetched with our token.
 fn handed_over(source: &MediaSource, subtitle: Option<&str>) -> Option<String> {
     let index = subtitle?.parse::<i64>().ok()?;
     source
@@ -405,9 +342,6 @@ fn handed_over(source: &MediaSource, subtitle: Option<&str>) -> Option<String> {
         .filter(|url| url.starts_with('/'))
 }
 
-/// Which version to play: the best one the server will send as it stands, and failing that
-/// the best one at all. By weight, starting from nothing, so that a source that says neither
-/// how it plays nor how big it is - live television - still wins when it is the only one.
 fn chosen(sources: Vec<MediaSource>) -> Option<MediaSource> {
     let playable = |source: &MediaSource| {
         source.supports_direct_play == Some(true)
@@ -430,8 +364,6 @@ fn chosen(sources: Vec<MediaSource>) -> Option<MediaSource> {
     best
 }
 
-/// The codecs a conversion comes out as, and why it is one, from its url - which is the
-/// only place the server says either.
 fn targets(path: &str) -> (String, String, Vec<String>) {
     let query = path.split_once('?').map_or("", |(_, query)| query);
     let mut video = String::new();
@@ -455,11 +387,8 @@ fn targets(path: &str) -> (String, String, Vec<String>) {
     (video, audio, reasons)
 }
 
-/// What a conversion does to each stream, which is what the server would call it.
-///
-/// The server decided and says only what it will send, so this compares that against what
-/// the file has. A reason about a stream outranks the codec comparison: a same-codec
-/// re-encode names the codec it started with and would otherwise read as a copy.
+/// A reason about a stream outranks the codec comparison: a same-codec re-encode names
+/// the codec it started with and would otherwise read as a copy.
 fn method(
     source: &MediaSource,
     video: &str,
@@ -479,7 +408,6 @@ fn method(
         .or_else(|| of("Audio"));
 
     let kept = |stream: Option<&wire::MediaStream>, target: &str, touching: &[&str]| {
-        // No stream of a kind is not a stream being re-encoded.
         let Some(stream) = stream else {
             return true;
         };
@@ -504,8 +432,6 @@ fn method(
     }
 }
 
-/// `PlaybackProgressInfo`, which also serves as the start and stop bodies: each of those
-/// reads the fields it knows and ignores the rest.
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct Progress<'a> {
@@ -520,17 +446,12 @@ struct Progress<'a> {
     play_method: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     playlist_item_id: Option<&'a str>,
-    /// The tracks on, which is also how the server learns what to start the viewer on
-    /// next time: it keeps the last of these it heard, where the viewer has it remember
-    /// their choices, and offers it back as the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_stream_index: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     subtitle_stream_index: Option<i64>,
-    /// What is up next, and where this play sits in it. Jellyfin 12 only takes this from
-    /// the report that ends a play, so no controller sees it while the play is going;
-    /// sent with every report regardless, since it is the one place a queue can be told
-    /// and a play can end without a report of its own.
+    /// Jellyfin 12 only takes this from the report that ends a play, but a play can end
+    /// without a report of its own, so it rides every report.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     now_playing_queue: Vec<InQueue<'a>>,
 }
@@ -552,8 +473,6 @@ impl<'a> Progress<'a> {
             position_ticks: ticks(report.time_ms),
             is_paused: report.state == State::Paused,
             can_seek: true,
-            // Jellyfin's three words, which are coarser than what the screen is told: any
-            // conversion at all is a transcode to the dashboard.
             play_method: match settled.method {
                 None | Some(Method::Direct) => "DirectPlay",
                 Some(_) => "Transcode",
@@ -577,7 +496,6 @@ impl<'a> Progress<'a> {
     }
 }
 
-/// A stream's index, which is its id here.
 fn index(id: &str) -> Option<i64> {
     id.parse().ok()
 }
@@ -612,8 +530,6 @@ mod tests {
         serde_json::from_value(json).expect("parses")
     }
 
-    /// An index means nothing without the version it indexes into, and the server says so
-    /// by ignoring it.
     #[test]
     fn a_track_is_only_ever_pinned_with_its_version() {
         let body = asking("u", &wanted());
@@ -631,7 +547,6 @@ mod tests {
         assert_eq!(body["MediaSourceId"], "src");
         assert_eq!(body["AudioStreamIndex"], 2);
 
-        // Without a version to pin, the track is not sent at all rather than sent alone.
         let body = asking(
             "u",
             &Wanted {
@@ -643,7 +558,6 @@ mod tests {
         assert!(body.get("AudioStreamIndex").is_none(), "{body}");
     }
 
-    /// Turning subtitles off is the same for every version, so it pins none.
     #[test]
     fn no_subtitle_through_a_conversion_pins_no_version() {
         let body = asking(
@@ -692,16 +606,13 @@ mod tests {
             ])),
             Some("b".into())
         );
-        // Live television says nothing about itself and still has to play.
         assert_eq!(
             pick(json!([{ "Id": "tv", "SupportsDirectStream": true }])),
             Some("tv".into())
         );
-        // Offered but not playable any way at all.
         assert_eq!(pick(json!([{ "Id": "x" }])), None);
     }
 
-    /// What each stream of a conversion becomes, measured against a live server.
     #[test]
     fn a_conversion_is_named_by_what_it_does_to_each_stream() {
         let file = source(json!({
@@ -725,7 +636,6 @@ mod tests {
             named("/v/main.m3u8?VideoCodec=h264&AudioCodec=aac", None),
             Method::DirectStream
         );
-        // The chosen track is the one compared, not the first.
         assert_eq!(
             named("/v/main.m3u8?VideoCodec=h264&AudioCodec=aac", Some("2")),
             Method::Remux
@@ -734,7 +644,6 @@ mod tests {
             named("/v/main.m3u8?VideoCodec=hevc&AudioCodec=aac", None),
             Method::Transcode
         );
-        // Same codec out, but re-encoded to fit: the reason says so.
         assert_eq!(
             named(
                 "/v/main.m3u8?VideoCodec=h264&AudioCodec=truehd&TranscodeReasons=ContainerBitrateExceedsLimit",
@@ -760,9 +669,6 @@ mod tests {
         )
     }
 
-    /// A text subtitle kept through a conversion comes back as a file of its own - which
-    /// mpv then has to be given, or the conversion plays with none. One the server burns
-    /// in says so. Measured against a live 12.1 server.
     #[test]
     fn a_subtitle_lifted_out_for_a_conversion_is_handed_to_mpv() {
         let converted = |method: &str| {
@@ -807,20 +713,17 @@ mod tests {
         assert_eq!(none.sidecar, None, "none was asked for");
     }
 
-    /// When the token can travel in a header, and where it goes when it cannot.
     #[test]
     fn a_subtitle_from_elsewhere_keeps_our_token_out_of_the_header() {
         let server = somewhere();
         let url = "https://jf.example/Videos/m1/stream?static=true".to_string();
         let cases = [
-            // (sidecar, header sent, key in url)
             (None, true, false),
             (
                 Some("https://jf.example/Videos/m1/src/Subtitles/3/0/Stream.srt"),
                 true,
                 false,
             ),
-            // The usual port written out is still us.
             (
                 Some("https://jf.example:443/Videos/m1/Subtitles/3/0/Stream.srt"),
                 true,
@@ -841,7 +744,6 @@ mod tests {
             );
             assert_eq!(!playable.headers.is_empty(), header, "{sidecar:?}");
             assert_eq!(playable.url.contains("ApiKey=TOKEN"), keyed, "{sidecar:?}");
-            // Refused means cleared, not left to whatever the last file set.
             if !header {
                 assert!(playable.headers.is_empty());
             }

@@ -1,71 +1,35 @@
-//! Everything settable that is not about casting, and the reading and layering that
-//! every setting shares.
-//!
-//! A setting can be given in three places and the later one wins: the config file, then
-//! the environment, then the command line. Layering happens field by field, so naming a
-//! player in the config file and picking a port on the command line combine rather than
-//! one replacing the other.
-
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::quality::Quality;
 
-/// Shelves left off home unless the shelves are named explicitly.
-///
-/// On Deck is the next unwatched episode of a show being watched; Continue Watching is
-/// anything started and not finished. For anyone who watches a show an episode at a time
-/// the two shelves say much the same thing, so only one of them is on to begin with.
 const HIDDEN_BY_DEFAULT: [&str; 1] = ["home.ondeck"];
 
-/// What can be asked for, at each of the places it can be asked. Nothing is decided
-/// here, so a layer with no opinion leaves the layer beneath it alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
-    /// Player to run instead of whatever `mpv` the path turns up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mpv: Option<String>,
-    /// Handed to mpv after shelfmpv's own arguments, so where the two disagree these
-    /// win. The way to pass `--vo` or a `--profile` without wrapping the binary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mpv_args: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub posters: Option<bool>,
-    /// Say on mpv's OSD when an intro can be skipped, so seeking forward steps over it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_intro: Option<bool>,
-    /// Step over intros without being asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_intro_always: Option<bool>,
-    /// Say on mpv's OSD that seeking forward will step over the credits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_credits: Option<bool>,
-    /// Shelves to leave off the home screen, named as the server names them. The home
-    /// screen is the server's to arrange; this is the one say we keep over it.
-    ///
-    /// Absent is not the same as empty: absent takes `HIDDEN_BY_DEFAULT`, while an empty
-    /// list is someone asking for every shelf the server offers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide_shelves: Option<Vec<String>>,
-    /// How much of a file to ask the server for: `original`, or a ceiling such as
-    /// `4 Mbps`. Anything but `original` has the server convert on the way out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<Quality>,
-    /// Report the mouse. Off hands scrolling and selection back to the terminal, which
-    /// is what someone who selects text with the mouse wants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse: Option<bool>,
-    /// Show the name, large, while the server is being reached. Off leaves the empty
-    /// frame with only the spinner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splash: Option<bool>,
-    /// Tracing filter, e.g. `shelfmpv=debug`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
-    /// Where the browsing session writes its logs: a path, `-` for stderr, or `off` to
-    /// keep them in memory for the log pane only. The other commands always use stderr,
-    /// since they are printing to the terminal anyway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_file: Option<String>,
 }
@@ -74,16 +38,12 @@ impl Options {
     pub fn from_env() -> Result<Self> {
         Ok(Self {
             mpv: text("PLEXMPV_MPV"),
-            // Split on whitespace, which leaves no way to pass an argument containing a
-            // space. `--mpv-arg` takes one argument at a time and has no such problem.
             mpv_args: text("PLEXMPV_MPV_ARGS")
                 .map(|args| args.split_whitespace().map(str::to_string).collect()),
             posters: flag("PLEXMPV_POSTERS")?,
             skip_intro: flag("PLEXMPV_SKIP_INTRO")?,
             skip_intro_always: flag("PLEXMPV_SKIP_INTRO_ALWAYS")?,
             skip_credits: flag("PLEXMPV_SKIP_CREDITS")?,
-            // Comma separated rather than whitespace separated: a shelf is named by one
-            // unbroken word, so commas read as the list they are.
             hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
             quality: parsed("PLEXMPV_QUALITY")?,
             mouse: flag("PLEXMPV_MOUSE")?,
@@ -93,7 +53,6 @@ impl Options {
         })
     }
 
-    /// Anything `top` has an opinion about wins; the rest is left as it was.
     #[must_use]
     pub fn overridden_by(self, top: Self) -> Self {
         Self {
@@ -112,11 +71,6 @@ impl Options {
         }
     }
 
-    /// Every setting at its default, as a layer like any other.
-    ///
-    /// Kept as a layer rather than as `unwrap_or` scattered through `settle` so that there
-    /// is one place a default is written down, and so that "what would this be if nobody
-    /// said anything" is a value that can be compared against and reported.
     pub fn defaults() -> Self {
         Self {
             mpv: Some("mpv".into()),
@@ -125,26 +79,16 @@ impl Options {
             skip_intro: Some(true),
             skip_intro_always: Some(false),
             skip_credits: Some(true),
-            // Naming any shelf at all replaces this rather than adding to it, so an
-            // explicit list is also how On Deck is asked back and `[]` shows everything.
             hide_shelves: Some(HIDDEN_BY_DEFAULT.iter().map(|s| (*s).to_string()).collect()),
-            // The file as it is, which is what this has always played and the only
-            // setting that asks nothing of the server's processor.
             quality: Some(Quality::Original),
             mouse: Some(true),
             splash: Some(true),
             log: Some("warn".into()),
-            // Worked out rather than written down, since it is a different place on
-            // every machine. Reported as it stands by `shelfmpv config`, which is how
-            // anyone finds out where the file is.
             log_file: Some(crate::logging::default_file().display().to_string()),
         }
     }
 
     pub fn settle(self) -> Settings {
-        // Every field is filled by the layer underneath, so nothing here can be absent.
-        // `defaults` missing a field would panic on the first settle rather than quietly
-        // inventing a second default here.
         let all = Self::defaults().overridden_by(self);
 
         Settings {
@@ -168,27 +112,14 @@ impl Options {
     }
 }
 
-/// One setting as it actually stands, and what put it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
-    /// The name it goes by in the config file.
     pub name: String,
     pub value: String,
-    /// Which layer supplied it: `default`, `config file`, `environment`, `command line`.
     pub source: &'static str,
 }
 
-/// Every setting in a group as it actually stands, and which layer decided it.
-///
-/// Worked out from the layers themselves rather than tracked as they merge, so a setting
-/// added later is reported without anything here being touched. A layer is asked whether
-/// it mentioned a setting at all, which is exactly what the absent-versus-set distinction
-/// already means everywhere else. That question is the same shape for any group, so this
-/// takes the layers already merged rather than knowing how to merge them: the caller has
-/// the one `overridden_by` that belongs to its own group.
 pub fn effective<T: Serialize>(layers: &[(&'static str, T)], merged: &T) -> Vec<Setting> {
-    // Serialising is what makes this survive a new setting: the keys come from the struct
-    // rather than from a list here that would have to be remembered.
     let spoken: Vec<(&'static str, serde_json::Value)> = layers
         .iter()
         .map(|(name, layer)| (*name, serde_json::to_value(layer).unwrap_or_default()))
@@ -211,7 +142,6 @@ pub fn effective<T: Serialize>(layers: &[(&'static str, T)], merged: &T) -> Vec<
         .collect()
 }
 
-/// A value as someone would want to read it rather than as JSON writes it.
 fn shown(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Bool(true) => "on".into(),
@@ -223,7 +153,6 @@ fn shown(value: &serde_json::Value) -> String {
     }
 }
 
-/// Settings as settled, with every layer consulted and the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub mpv: crate::mpv::Settings,
@@ -240,7 +169,6 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// How a playback is to behave, as these settings ask.
     pub fn how(&self) -> crate::playback::How {
         crate::playback::How {
             mpv: self.mpv.clone(),
@@ -260,8 +188,6 @@ impl Default for Settings {
     }
 }
 
-/// A comma separated list, with the blanks that trailing commas and stray spaces leave
-/// thrown away rather than kept as shelves named "".
 pub(crate) fn split(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -271,13 +197,10 @@ pub(crate) fn split(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// An empty value is a shell saying nothing, not a shell saying "".
 pub(crate) fn text(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// A value nobody can act on is worth complaining about, because ignoring it quietly
-/// means ending up somewhere other than where we were asked to be with nobody knowing.
 pub(crate) fn parsed<T: std::str::FromStr>(name: &str) -> Result<Option<T>>
 where
     T::Err: std::fmt::Display,
@@ -417,16 +340,10 @@ mod tests {
         );
     }
 
-    /// `settle` unwraps rather than defaulting a second time, which is only sound while
-    /// `defaults` fills every field. Left untested, a field added to `Options` and
-    /// forgotten here would panic the first time anyone started shelfmpv.
     #[test]
     fn every_setting_has_a_default_to_fall_back_on() {
         let all = serde_json::to_value(Options::defaults()).expect("defaults serialise");
         let named = serde_json::to_value(Options {
-            // Absent is how a layer says nothing, so a field missing from `defaults` is
-            // invisible in its own serialisation. Compared against a layer that does set
-            // everything, it is not.
             mpv: Some("x".into()),
             mpv_args: Some(vec!["x".into()]),
             posters: Some(true),
@@ -458,12 +375,9 @@ mod tests {
             "a setting with no default would panic on the first settle"
         );
 
-        // And the settle itself, which is where the panic would land.
         Options::default().settle();
     }
 
-    /// An override that is not taking looks exactly like one that was never written, so
-    /// the layer that had the last word is as much the answer as the value is.
     #[test]
     fn each_setting_reports_the_layer_that_had_the_last_word() {
         let configured = Options {
@@ -533,9 +447,6 @@ mod tests {
         );
     }
 
-    /// On Deck and Continue Watching show much the same things, so home starts with only
-    /// one of them. Naming shelves replaces that rather than adding to it, which is both
-    /// how another shelf is hidden and how On Deck is asked back.
     #[test]
     fn on_deck_is_left_off_home_until_the_shelves_are_named() {
         assert_eq!(Options::default().settle().hide_shelves, ["home.ondeck"]);
@@ -560,16 +471,12 @@ mod tests {
         );
     }
 
-    /// One test for all of the environment, because the environment is shared by every
-    /// test in this process and cannot be set in two places at once.
     #[test]
     fn settings_are_configured_in_the_environment() {
         for (name, value) in [
             ("PLEXMPV_MPV", "/opt/mpv"),
             ("PLEXMPV_MPV_ARGS", "  --vo=gpu   --profile=fast "),
             ("PLEXMPV_POSTERS", "off"),
-            // Spaces around the commas, and a trailing one, because a list typed by hand
-            // has both and neither should become a shelf named "".
             ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
             ("PLEXMPV_QUALITY", "4 Mbps"),
             ("PLEXMPV_MOUSE", "no"),

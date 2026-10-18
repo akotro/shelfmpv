@@ -1,9 +1,3 @@
-//! What a keypress does, and the one-line prompts that swallow keys while they are open.
-//!
-//! Two prompts share the bar and not the behaviour: the filter narrows the rows already on
-//! screen as it is typed, while search asks the server once it is submitted. Either one
-//! takes every key while it is open, so the list underneath cannot be steered by accident.
-
 use super::*;
 
 impl App {
@@ -13,14 +7,11 @@ impl App {
             return;
         }
 
-        // Any key dismisses help, so it never traps someone who opened it by accident.
         if self.help {
             self.help = false;
             return;
         }
 
-        // The log pane is read rather than glanced at, so unlike help it is scrolled
-        // and closed deliberately instead of dismissed by the next keystroke.
         if self.logs_open {
             self.on_log_key(key);
             return;
@@ -66,20 +57,15 @@ impl App {
 
     fn open_logs(&mut self) {
         self.logs_open = true;
-        // Opened on the newest, which is what a warning in the corner is about.
         self.logs_scroll = 0;
         self.logs_seen = self.logs.alarming();
     }
 
-    /// Put the pane down, and take what it was showing as read.
     pub(super) fn close_logs(&mut self) {
         self.logs_open = false;
         self.logs_seen = self.logs.alarming();
     }
 
-    /// Back through the logs by `rows`, or forward again on a negative one. Clamped at
-    /// the newest here and at the oldest when the pane is drawn, which is the only place
-    /// that knows how many rows there were to scroll through.
     pub(super) fn scroll_logs(&mut self, rows: isize) {
         self.logs_scroll = match rows < 0 {
             true => self.logs_scroll.saturating_sub(rows.unsigned_abs()),
@@ -88,8 +74,6 @@ impl App {
     }
 
     fn on_log_key(&mut self, key: KeyEvent) {
-        // How far a page is cannot be known here, since the pane is sized when it is
-        // drawn. Ten rows is what the list uses for the same keys.
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => self.scroll_logs(-1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll_logs(1),
@@ -144,8 +128,6 @@ impl App {
             KeyCode::Enter => {
                 let text = prompt.text.trim().to_string();
                 self.prompt = None;
-                // A filter is applied as it is typed, so Enter only closes the prompt
-                // and hands the keyboard back to the list.
                 if kind == PromptKind::Search && !text.is_empty() {
                     self.open(format!("Search: {text}"), Source::Search(text));
                 }
@@ -158,7 +140,6 @@ impl App {
         if let Some(screen) = self.stack.last_mut() {
             screen.set_filter(filter);
         }
-        // Typing a filter is also the signal to go and fetch what it cannot yet see.
         self.maybe_load_more();
     }
 
@@ -170,8 +151,6 @@ impl App {
     }
 
     pub(super) fn back(&mut self) {
-        // A filter is a view of this screen, not a screen of its own, so the first
-        // escape lifts it and only the second leaves.
         if let Some(screen) = self.stack.last_mut() {
             if screen.filter.is_some() {
                 screen.set_filter(None);
@@ -194,9 +173,6 @@ impl App {
                 key: Some(key),
             }) => {
                 let (title, key) = (title.clone(), key.clone());
-                // Every other heading's key is a hub to be paged through. This one names a
-                // list the server hands over whole and reports changes to, so it is worth
-                // telling apart here rather than everywhere downstream.
                 let source = if key == self.server.sessions_listing() {
                     Source::Sessions
                 } else {
@@ -277,8 +253,6 @@ mod tests {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
-        // Row 0 is the way in to what is playing, which can be landed on, so moving up
-        // from the first item stops there - and then stops again rather than wrapping.
         press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.screen().unwrap().state.selected(), Some(0));
         press(&mut app, KeyCode::Char('k'));
@@ -405,8 +379,6 @@ mod tests {
         press(&mut app, KeyCode::Char('/'));
         type_in(&mut app, "ali");
 
-        // Nothing has been handled between those keystrokes and this assertion, so the
-        // narrowing can only have come from matching locally against the rows we hold.
         assert_eq!(
             labels(&app),
             ["# Recently Added", "Alien (1979)", "Aliens (1986)"],
@@ -422,7 +394,6 @@ mod tests {
         press(&mut app, KeyCode::Char('/'));
         type_in(&mut app, "rublev");
 
-        // Only one item survives, under its header, so the cursor has to move to it.
         assert_eq!(labels(&app), ["# All Movies", "Andrei Rublev (1966)"]);
         let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
             panic!("the surviving item should be selected");
@@ -472,14 +443,11 @@ mod tests {
         press(&mut app, KeyCode::Char('?'));
         assert!(app.help);
 
-        // The dismissing key is swallowed rather than acted on.
         press(&mut app, KeyCode::Char('q'));
         assert!(!app.help);
         assert!(!app.quit);
     }
 
-    /// Unlike help, the pane is read rather than glanced at, so it takes the keyboard
-    /// until it is closed rather than going away on the next keystroke.
     #[tokio::test]
     async fn the_log_pane_opens_scrolls_and_closes_without_the_list_hearing_a_thing() {
         let (mut app, _rx) = test_app();
@@ -500,8 +468,6 @@ mod tests {
         assert_eq!(app.screen().unwrap().state.selected(), before);
     }
 
-    /// The marker in the corner is the only sign a warning happened at all, now that
-    /// nothing is printed over the screen, so looking has to be what clears it.
     #[tokio::test]
     async fn looking_at_the_logs_is_what_stops_the_warning_being_new() {
         let (mut app, _rx) = test_app();

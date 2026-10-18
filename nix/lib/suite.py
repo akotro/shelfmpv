@@ -1,22 +1,7 @@
-# The assertions, once for every backend.
-#
-# Runs with `player` bound to the machine, `server` to the backend adapter, `FIXTURE` to
-# what the media library is known to contain and `PATHS` to where it sits. Anything that
-# has to know how a particular server is asked a question lives behind `server`;
-# everything here is written in terms of what a person would say happened.
-#
-# The subtests split two ways. The ones about the player - that the unit comes up, that
-# mpv gets the arguments it was configured with, that a controller can pause - hold
-# whatever shelfmpv is browsing, and run everywhere. The ones that ask a server what it
-# thinks happened run only where the server is a real one, because a stub agrees with
-# whatever it is sent and so can never disagree with a mistake.
-
 server.boot()
 if server.real:
     server.prepare()
 
-# Signed in to once and kept, so that shelfmpv can be started again with a setting changed
-# and still be the player the server knows.
 settings = server.config()
 
 with subtest("the service starts and listens for controllers"):
@@ -33,31 +18,22 @@ with subtest("a controller can play a film"):
     film = server.film(FIXTURE["movie"]["title"])
     server.play(film)
 
-    # The module writes mpvArgs out as --mpv-arg=--vo=null: a hyphen-leading value
-    # attached with an equals sign, which is the shape most likely to be mangled between
-    # the unit file, shelfmpv's own parsing and mpv. Read it back off the process rather
-    # than trusting that it survived the trip.
     launched = mpv_cmdline(player)
     for argument in ["--vo=null", "--ao=null", "--no-config"]:
         assert argument in launched, f"mpv never got {argument}: {launched}"
 
 with subtest("a film is handed to mpv on its own"):
-    # Nothing follows a film, and the queue the other cases check for is built only where
-    # something does. A film that arrived with a season behind it would mean the wrong
-    # thing had been asked for.
     playlist = mpv_playlist(player)
     assert len(playlist) == 1, playlist
 
 if server.real:
     with subtest("the server records the progress shelfmpv reports"):
-        # The point of a real server: a stub accepts any progress report and a real one
-        # rejects a malformed one, so if the request were wrong this would stay absent.
         assert server.await_progress(film), "the server recorded no progress at all"
 
 with subtest("a controller can pause and resume"):
     server.pause()
-    # Longer than any server's heartbeat: mpv says nothing while paused, and a server
-    # that hears nothing for long enough takes the play to be over.
+    # Longer than any server's heartbeat: a server that hears nothing from mpv for
+    # long enough takes the play to be over.
     player.sleep(12)
     server.resume()
 
@@ -71,8 +47,6 @@ with subtest("stopping puts mpv away"):
 
 if server.real:
     with subtest("the server resumes from where the play was stopped"):
-        # Not merely that some progress arrived, which the first report would show, but
-        # that the last one said where playback really was.
         position = server.await_position(film, 200_000)
         assert position is not None and abs(position - 200_000) <= 10_000, (
             f"the server would resume at {position}ms, not about 200000ms"
@@ -81,9 +55,8 @@ if server.real:
 reports = server.reports()
 if reports is not None:
     with subtest("every state the player passed through was reported"):
-        # Only worth asserting where the reports themselves were kept. A real server shows
-        # that progress arrived but not that a stop did, because a stop leaves the same
-        # mark as the progress before it.
+        # A real server would show that progress arrived but not that a stop did: a
+        # stop leaves the same mark as the progress before it.
         states = [report.get("state") for report in reports]
         for expected in ["playing", "paused", "stopped"]:
             assert expected in states, f"{expected} was never reported: {states}"
@@ -95,13 +68,6 @@ if reports is not None:
 
 if server.real:
     with subtest("an episode queues what its server means by it"):
-        # What a controller asking for one episode means is the server's to say. On
-        # Plex it is the whole show, and the regression this exists for is there:
-        # asking a server to queue the episode itself is answered with a queue starting
-        # at that episode, which is a correct answer to a question nobody meant to ask.
-        # The list has to be named and the item within it, and the only way to see which
-        # was asked is to count what came back. A Jellyfin controller means "this one
-        # onward" and sends that list itself, and then the player's part is keeping to it.
         show = FIXTURE["show"]
         count, before = server.episode_queue()
         episode = server.episode(
@@ -109,10 +75,7 @@ if server.real:
         )
         server.play(episode)
 
-        # A queue the server agrees with is no use if it never reached the player, and
-        # the entries before the playing one are inserted rather than appended - a
-        # different path through the code from the ones after it. Looked at first,
-        # because asking the server may end the play.
+        # Before asking the server, which may end the play.
         await_mpv_playlist(player, count, before)
 
         queue = server.await_queue("video", episode)
@@ -124,8 +87,6 @@ if server.real:
         server.stop()
 
     with subtest("a track queues its album, not itself"):
-        # The same mistake is louder here: a server asked to queue one track answers with
-        # a queue of that one track, so an album picked up this way plays and stops.
         album = FIXTURE["album"]
         track = server.track(album["artist"], album["title"], album["playing"])
         server.play(track)
@@ -145,8 +106,6 @@ if server.real:
         _ = await_mpv_position(player, 330, slack=10)
 
     with subtest("a film played to its end is counted as watched"):
-        # Each server decides for itself from the report that ends a play, so this is
-        # the one place a position reported slightly wrong at the end shows.
         await_no_mpv(player)
         assert server.await_played(film), "the server never counted the film as watched"
 
@@ -162,11 +121,6 @@ if server.real:
     server.prefer_subtitles([episode for episode, subtitled in walk if subtitled])
 
     with subtest("each episode in a queue shows its own subtitle file and no other"):
-        # The first file mpv is started on and the ones it is handed later are handed
-        # their subtitles two different ways, and each way has failed on its own: one by
-        # leaving the first file's subtitle on every file after it, the other by never
-        # reaching mpv at all. The episode with none between two with one is what shows
-        # the first; the second with a subtitle, the other.
         server.play(walk[0][0])
         path: str | None = None
         seen: list[str] = []
@@ -195,8 +149,6 @@ if server.real:
 
 if server.real and server.adds:
     with subtest("a controller can add to what is playing"):
-        # Added last and then next, so the one added second has to be put in front of
-        # the one added first rather than simply after it.
         later = server.episode(FIXTURE["show"]["title"], 1, 2)
         sooner = server.episode(FIXTURE["show"]["title"], 1, 1)
         server.play(film)
@@ -204,9 +156,8 @@ if server.real and server.adds:
         server.add(sooner, next=True)
         await_mpv_playlist(player, 3, 0)
 
-        # Waited for in that order rather than counted: a server that queues the rest of
-        # the season behind an episode has filled the playlist past any count after the
-        # first add alone, before the second has reached mpv.
+        # In that order rather than by count: a server that queues the season behind an
+        # episode fills the playlist past any count after the first add alone.
         def in_order(value: object) -> bool:
             names = [entry["filename"] for entry in cast(list[Entry], value or [])]
             return len(names) >= 3 and sooner in names[1] and later in names[2]
@@ -241,15 +192,14 @@ if server.real:
         await_mpv_chosen(player, "sub", None)
 
     with subtest("a pick made in mpv is told to the server"):
-        # The first of mpv's audio tracks, which is the English one.
         mpv_set(player, "aid", 1)
         server.await_chosen(chooser, "audio", ids[english])
         server.stop()
 
     if server.converts:
         with subtest("a ceiling under a file's rate plays a conversion of it"):
-            # Stopped and started again rather than restarted, so that the server has let
-            # go of the player it had before a command is sent to the one it has now.
+            # Stopped first, so the server lets go of the player it had before a
+            # command reaches the one it has now.
             start_player(player, "stop")
             server.await_uncastable()
             write_config(player, {**settings, "quality": "720 kbps"})
@@ -262,15 +212,12 @@ if server.real:
             )
 
         with subtest("a seek in a conversion lands where it was sent"):
-            # A conversion is cut into pieces and mpv lands on the start of one unless
-            # told better, which puts it seconds short of where it was sent.
+            # A conversion is cut into pieces and mpv lands on the start of one,
+            # seconds short of where it was sent.
             server.seek(60_000)
             _ = await_mpv_position(player, 60, slack=2)
 
         with subtest("other tracks in a conversion are a new conversion in its place"):
-            # A conversion holds only the tracks it was made with, so another pick is
-            # another conversion - swapped in where the old one was, from where the old
-            # one had got.
             for audio, subtitle in [
                 (ids[french], None),
                 (None, ids[french_subtitles]),
@@ -283,8 +230,8 @@ if server.real:
                 assert len(playlist) == 1, (
                     f"the old conversion was left behind: {playlist}"
                 )
-                # Numbered as in the file, the one track a conversion holds is not picked,
-                # and it plays in silence.
+                # Numbered as in the file, the one track a conversion holds would not
+                # be picked, and it plays in silence.
                 assert mpv_chosen(player, "audio"), f"{path} plays with no sound"
                 after = mpv_position(player) or 0
                 assert after >= before - 5, f"it went back to {after}s from {before}s"

@@ -1,28 +1,15 @@
-//! How much of a file to ask the server for.
-//!
-//! Plex will convert on the way out, which is how every other client trades picture for
-//! bandwidth. The choice is a ceiling rather than a description: the server sends the file
-//! untouched where it already fits under the ceiling, and converts where it does not.
-
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// One rung of the ladder, matching the steps other Plex clients offer so that a number
-/// chosen here means the same thing as the same number chosen in a browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rung {
-    /// Ceiling on the video bitrate, in kilobits per second.
     pub kbps: i64,
-    /// What the server is asked to scale to, in its own `WIDTHxHEIGHT` spelling.
     pub resolution: &'static str,
-    /// The height, for saying which rung this is without parsing the resolution back.
     pub height: i64,
 }
 
-/// Highest first, because that is the order they are stepped through and the order a
-/// menu reads in.
 pub const LADDER: [Rung; 8] = [
     Rung {
         kbps: 20_000,
@@ -66,8 +53,6 @@ pub const LADDER: [Rung; 8] = [
     },
 ];
 
-/// What to ask for. `Original` is the file itself and asks the server to convert nothing,
-/// which is what this has always done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Quality {
     #[default]
@@ -76,7 +61,6 @@ pub enum Quality {
 }
 
 impl Quality {
-    /// The rung, where one was chosen. `None` is the file as it is.
     pub fn rung(&self) -> Option<&Rung> {
         match self {
             Self::Original => None,
@@ -84,13 +68,10 @@ impl Quality {
         }
     }
 
-    /// Whether the server is being asked to convert anything.
     pub fn converts(&self) -> bool {
         self.rung().is_some()
     }
 
-    /// How it reads to someone looking at it, which says the resolution as well as the
-    /// ceiling. `Display` is the config spelling and deliberately shorter.
     pub fn describe(&self) -> String {
         match self.rung() {
             None => "original".into(),
@@ -98,7 +79,6 @@ impl Quality {
         }
     }
 
-    /// The next rung down, for stepping through the ladder. `Original` steps to the top.
     pub fn lower(&self) -> Option<Self> {
         match self.rung() {
             None => LADDER.first().copied().map(Self::Capped),
@@ -110,7 +90,6 @@ impl Quality {
         }
     }
 
-    /// The next rung up, ending at the file itself.
     pub fn higher(&self) -> Option<Self> {
         let rung = self.rung()?;
         Some(
@@ -124,7 +103,6 @@ impl Quality {
     }
 }
 
-/// The config spelling: `original`, or the ceiling on its own.
 impl fmt::Display for Quality {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.rung() {
@@ -141,9 +119,6 @@ impl fmt::Display for Quality {
 impl FromStr for Quality {
     type Err = String;
 
-    /// Written as it is displayed, give or take spacing and case. A number that is not a
-    /// rung is refused rather than rounded, because silently playing at a bitrate nobody
-    /// asked for is worse than being told the list.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let cleaned: String = value
             .chars()
@@ -164,8 +139,6 @@ impl FromStr for Quality {
     }
 }
 
-/// A rate in kilobits, however it was spelled. `mbps` scales, `kbps` and a bare number do
-/// not, so `4 Mbps`, `4000` and `4000 kbps` are the same rung.
 fn parse_rate(cleaned: &str) -> Option<i64> {
     let (number, scale) = match cleaned.strip_suffix("mbps") {
         Some(number) => (number, 1000.0),
@@ -176,7 +149,6 @@ fn parse_rate(cleaned: &str) -> Option<i64> {
     (kbps > 0.0 && kbps.fract() == 0.0).then_some(kbps as i64)
 }
 
-/// The list is the useful half of the complaint.
 fn unusable(value: &str) -> String {
     let rungs: Vec<String> = LADDER
         .iter()
@@ -222,7 +194,6 @@ mod tests {
         assert_eq!(four.describe(), "4 Mbps 720p");
     }
 
-    /// The same rung however it is spelled, because it will be typed by hand.
     #[test]
     fn a_rung_is_recognised_however_it_is_written() {
         let four: Quality = "4 Mbps".parse().unwrap();
@@ -245,8 +216,6 @@ mod tests {
         }
     }
 
-    /// Rounding to the nearest rung would play at a bitrate nobody asked for, so the
-    /// answer is the list instead.
     #[test]
     fn a_rate_that_is_not_a_rung_is_refused_and_says_what_the_rungs_are() {
         let e = "5 Mbps".parse::<Quality>().expect_err("not a rung");
@@ -259,8 +228,6 @@ mod tests {
         }
     }
 
-    /// A rate under a megabit reads in kilobits, which is how the ladder's bottom rung is
-    /// written everywhere else.
     #[test]
     fn a_low_rung_reads_in_kilobits_and_an_odd_one_in_fractions() {
         assert_eq!(
@@ -301,7 +268,6 @@ mod tests {
         assert_eq!(steps, LADDER.len(), "one step per rung, then the file");
     }
 
-    /// It is written in the config file as the word, not as a number or a tagged enum.
     #[test]
     fn it_is_stored_as_the_words_someone_would_type() {
         let four: Quality = "4 Mbps".parse().unwrap();

@@ -1,5 +1,3 @@
-//! Reaching the server: the remembered address, and falling back to plex.tv.
-
 use anyhow::Result;
 use shelfmpv::config::{Config, PlexAccount};
 use shelfmpv::connect::{reach, Reached};
@@ -29,13 +27,9 @@ fn config(server_uri: Option<&str>, server_token: Option<&str>) -> Config {
     }
 }
 
-/// An address nothing can be listening on, since binding port 1 needs privileges no
-/// test has. Starting a mock server and dropping it would look more realistic but is
-/// flaky: the port goes straight back in the pool, and the next mock server to start -
-/// in this process or another test's - is readily handed it.
+// Port 1 needs privileges to bind, so nothing answers; a dropped mock server would flake.
 const DEAD: &str = "http://127.0.0.1:1";
 
-/// `Reached` carries a `Server`, which has no `Debug`, so `expect_err` is unavailable.
 fn failed(result: Result<Reached>) -> String {
     match result {
         Err(e) => format!("{e:#}"),
@@ -61,7 +55,6 @@ async fn resources(plex_tv: &MockServer, body: serde_json::Value) {
         .await;
 }
 
-/// One server, reachable at `uri`, handing out its own token.
 async fn one_server(plex_tv: &MockServer, uri: &str) {
     resources(
         plex_tv,

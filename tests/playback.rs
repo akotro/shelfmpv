@@ -1,22 +1,20 @@
-//! The two halves of playback that talk to something outside the process: the mpv IPC
-//! socket, and the Plex timeline endpoint. Neither test needs mpv or a Plex server.
-
-use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 use shelfmpv::media::progress::{Playing, Report, State};
 use shelfmpv::mpv::{Event, Ipc, Mpv, Open, Track};
 use shelfmpv::playback::{Kind, StreamIds, Subtitle, Tracks};
 use shelfmpv::plex::{Http, Server};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// Stands in for mpv: reads `commands` command lines, replies to each, emits `script`,
-/// then hangs up. Returns what the client sent.
-async fn fake_mpv(stream: UnixStream, commands: usize, script: &[&str]) -> Vec<String> {
-    let (reader, mut writer) = stream.into_split();
+async fn fake_mpv(
+    stream: impl AsyncRead + AsyncWrite,
+    commands: usize,
+    script: &[&str],
+) -> Vec<String> {
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut lines = BufReader::new(reader).lines();
 
     let mut received = Vec::new();
@@ -42,20 +40,12 @@ async fn fake_mpv(stream: UnixStream, commands: usize, script: &[&str]) -> Vec<S
     received
 }
 
-fn socket_path(dir: &Path) -> std::path::PathBuf {
-    dir.join("mpv.sock")
-}
-
 #[tokio::test]
 async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let socket = socket_path(dir.path());
-    let listener = UnixListener::bind(&socket).expect("bind");
-
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
     let mpv = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept");
         fake_mpv(
-            stream,
+            theirs,
             6,
             &[
                 r#"{"event":"file-loaded"}"#,
@@ -74,7 +64,7 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
         .await
     });
 
-    let mut ipc = Ipc::connect(&socket).await.expect("connect");
+    let mut ipc = Ipc::new(ours);
     ipc.observe().await.expect("observe");
 
     let mut events = Vec::new();
@@ -111,14 +101,10 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
 
 #[tokio::test]
 async fn a_playlist_position_names_the_episode_that_took_over() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let socket = socket_path(dir.path());
-    let listener = UnixListener::bind(&socket).expect("bind");
-
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
     let mpv = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept");
         fake_mpv(
-            stream,
+            theirs,
             0,
             &[
                 r#"{"event":"property-change","id":4,"name":"playlist-pos","data":2}"#,
@@ -129,7 +115,7 @@ async fn a_playlist_position_names_the_episode_that_took_over() {
         .await
     });
 
-    let mut ipc = Ipc::connect(&socket).await.expect("connect");
+    let mut ipc = Ipc::new(ours);
     let mut events = Vec::new();
     while let Some(event) = ipc.next().await.expect("read event") {
         events.push(event);
@@ -145,16 +131,10 @@ async fn a_playlist_position_names_the_episode_that_took_over() {
 
 #[tokio::test]
 async fn queued_episodes_carry_their_own_title_and_resume_point() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let socket = socket_path(dir.path());
-    let listener = UnixListener::bind(&socket).expect("bind");
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let mpv = tokio::spawn(async move { fake_mpv(theirs, 3, &[]).await });
 
-    let mpv = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept");
-        fake_mpv(stream, 3, &[]).await
-    });
-
-    let mut ipc = Ipc::connect(&socket).await.expect("connect");
+    let mut ipc = Ipc::new(ours);
     let dubbed = Tracks {
         audio: Some(1),
         subtitle: Subtitle::Embedded(2),
@@ -175,7 +155,6 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
         sidecar: None,
         converted,
     };
-    // A header mpv was not launched with, commas and all, as Jellyfin's is.
     let jellyfin = ["Authorization: MediaBrowser Client=\"shelfmpv\", Token=\"T\"".to_string()];
     ipc.load(
         open("http://s/1", "Andor - S01E01", 0.0, None, &[], false),
@@ -271,28 +250,23 @@ async fn queued_episodes_carry_their_own_title_and_resume_point() {
 
 #[tokio::test]
 async fn the_event_stream_ends_when_mpv_hangs_up() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let socket = socket_path(dir.path());
-    let listener = UnixListener::bind(&socket).expect("bind");
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    drop(theirs);
 
-    tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept");
-        drop(stream);
-    });
-
-    let mut ipc = Ipc::connect(&socket).await.expect("connect");
+    let mut ipc = Ipc::new(ours);
     assert_eq!(ipc.next().await.expect("read"), None);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn connecting_waits_for_mpv_to_create_its_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let socket = socket_path(dir.path());
+    let socket = dir.path().join("mpv.sock");
 
     let late = socket.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let listener = UnixListener::bind(&late).expect("bind");
+        let listener = tokio::net::UnixListener::bind(&late).expect("bind");
         let (stream, _) = listener.accept().await.expect("accept");
         fake_mpv(stream, 0, &[r#"{"event":"seek"}"#]).await;
     });
@@ -301,10 +275,11 @@ async fn connecting_waits_for_mpv_to_create_its_socket() {
     assert_eq!(ipc.next().await.expect("read"), Some(Event::Seek));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_socket_that_never_appears_is_an_error_not_a_hang() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let socket = socket_path(dir.path());
+    let socket = dir.path().join("mpv.sock");
 
     let result = tokio::time::timeout(Duration::from_secs(30), Ipc::connect(&socket)).await;
 
@@ -322,6 +297,7 @@ fn player(binary: &str) -> shelfmpv::mpv::Settings {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_player_that_dies_at_once_fails_instead_of_waiting_for_a_socket() {
     let spawned = tokio::time::timeout(
@@ -425,9 +401,6 @@ async fn a_progress_ping_carries_everything_plex_needs_to_resume() {
     assert!(requests[0].headers.contains_key("x-plex-token"));
 }
 
-/// Where the play ended, which is what Plex resumes from. It is not what makes a play
-/// count as watched: a real server was seen not to count one reported stopped a fifth of
-/// a second from the end, so a file played out is scrobbled as well.
 #[tokio::test]
 async fn the_stopped_ping_says_where_the_play_ended() {
     let stub = MockServer::start().await;
@@ -501,9 +474,6 @@ async fn scrobbling_marks_watched_and_unwatched_on_different_endpoints() {
     server.mark("901", false).await.expect("unwatched");
 }
 
-/// Pressing `w` and quitting immediately is the natural way to use the key, and the
-/// scrobble is fire-and-forget - so the exit path has to wait for it or the request
-/// dies with the runtime and Plex never hears about it.
 #[tokio::test]
 async fn quitting_right_after_w_still_marks_the_item_watched() {
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -538,10 +508,7 @@ async fn quitting_right_after_w_still_marks_the_item_watched() {
     ))));
     app.shutdown().await;
 
-    // `expect(1)` above is asserted when the stub drops, but check it here so the
-    // failure names this test rather than a panic in the harness. Counted by path rather
-    // than in total: selecting a row also asks the server to describe it, and that is
-    // nothing to do with whether shutdown waited.
+    // By path, not in total: a selected row also asks the server to describe it, unrelated to the wait.
     let scrobbles = stub
         .received_requests()
         .await

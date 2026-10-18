@@ -3,7 +3,7 @@ name: Update flake inputs
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 07 * * 6" # At 07:00 on Saturday
+    - cron: "0 07 * * 6"
 
 jobs:
   update-flake-inputs:

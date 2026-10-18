@@ -1,16 +1,6 @@
-//! Narrowing a library: the sort, facet and letter menus, and what picking a line does.
-//!
-//! A refinement is not a screen of its own so much as a description of one, carried whole
-//! so that the menus stay reachable from the result. Sorting a list that is already
-//! narrowed keeps the narrowing, which is why each kind of choice replaces only its own
-//! kind.
-
 use super::*;
 
 impl App {
-    /// The refinement the screen on top is working on, if it is a section's list or one of
-    /// the menus over it. A plain library screen has refined nothing yet, so it stands for
-    /// the section untouched.
     pub(super) fn refine(&self) -> Option<Refine> {
         let screen = self.stack.last()?;
         match &screen.source {
@@ -24,8 +14,6 @@ impl App {
         }
     }
 
-    /// A section's orderings. Nothing else has any to offer, so elsewhere the key does
-    /// nothing rather than reporting a failure.
     pub(super) fn open_sorts(&mut self) {
         let Some(refine) = self.refine() else { return };
         self.open(format!("Sort {}", refine.library), Source::Sorts(refine));
@@ -47,16 +35,11 @@ impl App {
         );
     }
 
-    /// Act on a line picked from one of the menus. Each kind of choice replaces its own
-    /// kind and leaves the other alone, so the filter can be changed without losing the
-    /// sort.
     pub(super) fn pick(&mut self, pick: Pick, title: String) {
         let Some(mut refine) = self.refine() else {
             return;
         };
         match pick {
-            // Routed before this, by `activate`. A quality is not a refinement of a
-            // library and there may not be a library at all.
             Pick::Quality(_) => (),
             Pick::Sort(sort) => {
                 refine.sort = Some(sort);
@@ -70,7 +53,6 @@ impl App {
                 });
                 self.show(refine);
             }
-            // Not a choice in itself, only the way to the values it stands in front of.
             Pick::Facet { param, key } => {
                 self.open(title, Source::Values { refine, param, key });
             }
@@ -93,11 +75,6 @@ impl App {
         }
     }
 
-    /// Show the list as the refinement now describes it.
-    ///
-    /// The menus are a detour rather than a place, and one refinement supersedes the last,
-    /// so all of that comes off the stack first: escaping from the result lands back on
-    /// the library it was a view of, however many menus it took to get here.
     pub(super) fn show(&mut self, refine: Refine) {
         while self.stack.len() > 1
             && self
@@ -107,7 +84,6 @@ impl App {
         {
             self.stack.pop();
         }
-        // A refinement that narrows nothing and reorders nothing is just the library.
         if refine.sort.is_none() && refine.filter.is_none() && refine.letter.is_none() {
             self.status = None;
             return;
@@ -116,9 +92,6 @@ impl App {
     }
 }
 
-/// The sort menu. Each ordering already names the direction it is normally wanted in, so
-/// "Date Added" means newest first while "Title" means A to Z, and that is what picking it
-/// does.
 pub(super) fn sort_rows(sorts: Vec<Sort>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearSort,
@@ -138,8 +111,6 @@ pub(super) fn sort_rows(sorts: Vec<Sort>, refine: &Refine) -> Vec<Row> {
     rows
 }
 
-/// The filter menu. A yes-or-no facet is the whole of its own choice, so picking it
-/// narrows straight away; the rest stand in front of a list of values.
 pub(super) fn filter_rows(facets: Vec<Facet>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearFilter,
@@ -170,7 +141,6 @@ pub(super) fn filter_rows(facets: Vec<Facet>, refine: &Refine) -> Vec<Row> {
     rows
 }
 
-/// The letter index.
 pub(super) fn letter_rows(letters: Vec<Letter>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearLetter,
@@ -190,7 +160,6 @@ pub(super) fn letter_rows(letters: Vec<Letter>, refine: &Refine) -> Vec<Row> {
     rows
 }
 
-/// One facet\'s values. Long enough to be worth `/` over, which works on them for free.
 pub(super) fn value_rows(choices: Vec<Choice>, refine: &Refine, param: &str) -> Vec<Row> {
     choices
         .into_iter()
@@ -217,8 +186,6 @@ mod tests {
         Refine::new("1".into(), "Movies".into())
     }
 
-    /// `/library/sections/1/sorts`, trimmed to the interesting pair: one ordering wanted
-    /// A to Z, one wanted newest first.
     fn sorts_load(refine: Refine) -> Load {
         Load::Menu {
             title: format!("Sort {}", refine.library),
@@ -237,7 +204,6 @@ mod tests {
         }
     }
 
-    /// `/library/sections/1/filters`, with one facet of each shape that matters.
     fn filters_load(refine: Refine) -> Load {
         Load::Menu {
             title: format!("Filter {}", refine.library),
@@ -278,7 +244,6 @@ mod tests {
         }
     }
 
-    /// What each line of a menu would do, which is the part a label cannot show.
     fn picks(app: &App) -> Vec<Pick> {
         app.screen()
             .expect("a screen is loaded")
@@ -306,9 +271,6 @@ mod tests {
         );
     }
 
-    /// The menu says "Date Added" and means newest first. Picking it has to carry that
-    /// along, or the backend spells an ordering that quietly gives the oldest films
-    /// instead, which looks like a working feature.
     #[tokio::test]
     async fn an_ordering_usually_wanted_newest_first_says_so_when_picked() {
         let (mut app, _rx) = test_app();
@@ -356,7 +318,6 @@ mod tests {
                     param: "year".into(),
                     key: Listing::new("/library/sections/1/year"),
                 },
-                // Nothing to choose between, so picking it is the whole of the choice.
                 Pick::Value {
                     param: "unwatched".into(),
                     value: "1".into(),
@@ -393,8 +354,6 @@ mod tests {
         );
     }
 
-    /// Two menus deep, and escaping from the result should still land on the library
-    /// rather than walking back out through the menus that set it up.
     #[tokio::test]
     async fn choosing_leaves_the_library_under_the_result_not_the_menus() {
         let (mut app, _rx) = test_app();
@@ -413,7 +372,6 @@ mod tests {
         assert_eq!(app.pending, 1, "the narrowed list is on its way");
     }
 
-    /// Clearing what was never set has nothing to ask the server for.
     #[tokio::test]
     async fn returning_to_no_ordering_at_all_just_leaves_the_menu() {
         let (mut app, _rx) = test_app();
@@ -451,13 +409,10 @@ mod tests {
         );
     }
 
-    /// `/library/sections/1/firstCharacter`, whose `#` bucket arrives already escaped
-    /// for the path segment it becomes.
     fn letters_load(refine: Refine) -> Load {
         Load::Menu {
             title: format!("{} by letter", refine.library),
             source: Source::Letters(refine),
-            // `##` because the `#` bucket would otherwise close the raw string.
             menu: Menu::Letters(
                 container(
                     r##"{"MediaContainer":{"Directory":[
@@ -485,7 +440,6 @@ mod tests {
             picks(&app),
             [
                 Pick::ClearLetter,
-                // Shown as `#`, but sent as the server wrote it.
                 Pick::Letter(Letter {
                     key: "%23".into(),
                     label: "#".into(),
@@ -519,8 +473,6 @@ mod tests {
         assert_eq!(app.pending, 1, "the letter's own list is on its way");
     }
 
-    /// The three refinements are independent, and each menu is reachable from whatever
-    /// the last one produced.
     #[tokio::test]
     async fn a_menu_opened_over_a_refinement_keeps_what_is_already_chosen() {
         let (mut app, _rx) = test_app();
@@ -544,7 +496,6 @@ mod tests {
             "Movies \u{b7} Action"
         );
 
-        // Sorting from here must keep the genre rather than starting over.
         press(&mut app, KeyCode::Char('s'));
         app.handle(Msg::Loaded(Box::new(sorts_load(narrowed))));
         press(&mut app, KeyCode::Char('j'));
@@ -559,9 +510,6 @@ mod tests {
         assert_eq!(app.screen().expect("the library").title, "Movies");
     }
 
-    /// A narrowed list is still a list the server hands over a page at a time, and it is
-    /// the one most worth paging: 662 artists ordered by title is exactly the case `/`
-    /// could not see the far end of.
     #[tokio::test]
     async fn a_refined_list_pages_in_behind_the_prompt_too() {
         let (mut app, _rx) = test_app();
@@ -606,8 +554,6 @@ mod tests {
         assert_eq!(app.pending, 0, "everything the genre has is in now");
     }
 
-    /// Home is a set of shelves from all over, not a section, so there is nothing to
-    /// order it by and the key does nothing rather than reporting a failure.
     #[tokio::test]
     async fn there_is_nothing_to_sort_or_narrow_on_the_home_screen() {
         let (mut app, _rx) = test_app();

@@ -1,11 +1,3 @@
-//! Where logs go, and the few hundred of them the TUI keeps to hand.
-//!
-//! Anything written to the terminal while the TUI owns it lands on top of the frame
-//! ratatui last drew and stays there until something draws over it, which is why a
-//! single warning smears the screen. So the browsing session writes its logs to a file
-//! and keeps the recent ones in memory for the log pane to show, while the commands
-//! that print to the terminal anyway carry on writing to stderr.
-
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,27 +13,17 @@ use tracing_subscriber::layer::{Context as Layers, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
 
-/// How far the pane can look back. Enough for a session's worth of warnings without the
-/// buffer being something anyone has to think about.
 const KEPT: usize = 500;
 
-/// A log file past this size is started again rather than appended to, so leaving
-/// shelfmpv on a debug filter cannot quietly fill a disk.
 const ROOM: u64 = 8 * 1024 * 1024;
 
-/// Where the TUI's logs are written, as the `log_file` setting asks for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sink {
     File(PathBuf),
-    /// The old behaviour, for anyone who would rather redirect it themselves. The TUI
-    /// draws over it, so this is only useful with `2>` pointing somewhere.
     Stderr,
-    /// Kept in memory for the pane and nowhere else.
     Off,
 }
 
-/// Read the `log_file` setting. A path is a path; `-` is stderr; nothing at all, `off`
-/// or `none` keeps the records in memory only.
 pub fn sink(setting: &str) -> Sink {
     match setting.trim() {
         "-" => Sink::Stderr,
@@ -50,8 +32,6 @@ pub fn sink(setting: &str) -> Sink {
     }
 }
 
-/// Where logs go when nobody says otherwise: beside the other state this machine keeps,
-/// rather than in the config directory, which is for what someone wrote by hand.
 pub fn default_file() -> PathBuf {
     directories::ProjectDirs::from("dev", "shelfmpv", "shelfmpv")
         .map(|dirs| {
@@ -63,21 +43,15 @@ pub fn default_file() -> PathBuf {
         .join("shelfmpv.log")
 }
 
-/// One line of log, as the pane shows it.
 #[derive(Debug, Clone)]
 pub struct Record {
     pub level: Level,
-    /// The module it came from, `shelfmpv::cast` and the like.
     pub target: String,
-    /// The message and whatever fields came with it, run together as one line.
     pub message: String,
     at: Instant,
 }
 
 impl Record {
-    /// Said just now, by whatever is passed here rather than by the tracing machinery.
-    /// What shelfmpv itself has to say about its own logging goes through this, and so
-    /// does anything that puts a record in front of the pane without an event behind it.
     pub fn said(level: Level, target: &str, message: String) -> Self {
         Self {
             level,
@@ -87,28 +61,20 @@ impl Record {
         }
     }
 
-    /// How long ago it was said. The file carries the wall clock; on screen, next to a
-    /// frame that is redrawn constantly, "how long ago" is what anyone is asking.
     pub fn age(&self) -> Duration {
         self.at.elapsed()
     }
 }
 
-/// The recent logs, shared between whatever is recording them and the pane that shows
-/// them. Cheap to clone, and empty by default, so tests need not set logging up at all.
 #[derive(Clone, Default)]
 pub struct Records {
     kept: Arc<Mutex<Kept>>,
-    /// Where the same lines are also being written, for the pane to name.
     file: Option<Arc<Path>>,
 }
 
 #[derive(Default)]
 struct Kept {
     records: VecDeque<Record>,
-    /// Warnings and errors since the start, counted rather than found by looking,
-    /// because the buffer forgets the old ones and the count is what says whether
-    /// anything has gone wrong while nobody was looking.
     alarming: u64,
 }
 
@@ -120,7 +86,6 @@ impl Records {
         }
     }
 
-    /// The records as they stand, oldest first.
     pub fn all(&self) -> Vec<Record> {
         self.held().records.iter().cloned().collect()
     }
@@ -129,7 +94,6 @@ impl Records {
         self.held().records.is_empty()
     }
 
-    /// Warnings and errors since the start, including ones the buffer has forgotten.
     pub fn alarming(&self) -> u64 {
         self.held().alarming
     }
@@ -149,8 +113,6 @@ impl Records {
         }
     }
 
-    /// A poisoned lock is a panic somewhere else, and losing the logs is the worst
-    /// possible moment to make a second one out of it.
     fn held(&self) -> std::sync::MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(|held| held.into_inner())
     }
@@ -174,7 +136,6 @@ impl<S: Subscriber> Layer<S> for Records {
     }
 }
 
-/// An event's message and its fields, flattened into the one line a list row can hold.
 #[derive(Default)]
 struct Said {
     message: String,
@@ -189,8 +150,6 @@ impl Said {
 
 impl Visit for Said {
     fn record_str(&mut self, field: &Field, value: &str) {
-        // Quoted by the `Debug` path, which is right for a field and wrong for the
-        // message, since the message is the sentence.
         match field.name() {
             "message" => self.message = value.to_string(),
             _ => self.record_debug(field, &value),
@@ -200,8 +159,6 @@ impl Visit for Said {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         match field.name() {
             "message" => self.message = format!("{value:?}"),
-            // What the `log` crate's own records carry: the file and line are already
-            // in the metadata, and neither belongs in a one-line summary.
             name if name.starts_with("log.") => {}
             name => {
                 let _ = write!(self.fields, " {name}={value:?}");
@@ -210,7 +167,6 @@ impl Visit for Said {
     }
 }
 
-/// Logging for the commands that print to the terminal anyway.
 pub fn to_stderr(filter: &str) -> Result<()> {
     tracing_subscriber::registry()
         .with(parse(filter)?)
@@ -223,11 +179,7 @@ pub fn to_stderr(filter: &str) -> Result<()> {
     Ok(())
 }
 
-/// Logging for the browsing session: kept in memory for the pane, and written wherever
-/// `sink` says, which is deliberately not the screen.
 pub fn in_app(filter: &str, sink: Sink) -> Result<Records> {
-    // Parsed before anything is opened, so a filter nobody can read still fails while
-    // the terminal is ours to say so on.
     let filter = parse(filter)?;
 
     let records = match &sink {
@@ -237,11 +189,7 @@ pub fn in_app(filter: &str, sink: Sink) -> Result<Records> {
     let file = match &sink {
         Sink::File(path) => writer(path, &records).map(|file| {
             tracing_subscriber::fmt::layer()
-                // A file is read later, by something that shows the escapes rather than
-                // acting on them.
                 .with_ansi(false)
-                // A span says how long it took as it closes, which is what times
-                // startup and every request on a debug filter.
                 .with_span_events(FmtSpan::CLOSE)
                 .with_writer(file)
         }),
@@ -268,8 +216,6 @@ fn parse(filter: &str) -> Result<Targets> {
         .with_context(|| format!("{filter:?} is not a usable log filter"))
 }
 
-/// The log file, or a complaint in the pane where it cannot be opened, since the terminal
-/// is not available to complain on and the pane is exactly where someone would look.
 fn writer(path: &Path, records: &Records) -> Option<Mutex<std::fs::File>> {
     match open(path) {
         Ok(file) => Some(Mutex::new(file)),
@@ -283,8 +229,6 @@ fn writer(path: &Path, records: &Records) -> Option<Mutex<std::fs::File>> {
     }
 }
 
-/// Appended to, so that what a previous run logged is still there to read, until the
-/// file has grown past what anyone would want to open.
 fn open(path: &Path) -> std::io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -312,8 +256,6 @@ mod tests {
             .collect()
     }
 
-    /// The layer under a subscriber of its own, so these do not fight over the one
-    /// global subscriber a process has.
     fn while_recording(f: impl FnOnce()) -> Records {
         let records = Records::default();
         let subscriber = tracing_subscriber::registry().with(records.clone());
@@ -349,8 +291,6 @@ mod tests {
         );
     }
 
-    /// The buffer forgets, so a count found by looking through it would say a session
-    /// had gone perfectly the moment enough was logged afterwards.
     #[test]
     fn warnings_are_counted_even_once_they_have_been_forgotten() {
         let records = while_recording(|| {
@@ -392,8 +332,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "fresh\n");
     }
 
-    /// The terminal belongs to the TUI, so a log file that cannot be opened has to say
-    /// so somewhere the TUI can show it.
     #[test]
     fn a_log_file_that_cannot_be_opened_is_complained_about_in_the_pane() {
         let dir = tempfile::tempdir().expect("tempdir");

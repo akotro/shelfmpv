@@ -1,28 +1,19 @@
-//! Which tracks mpv actually settled on, and what of that is worth telling the server.
-
 use crate::media::progress::Picked;
 use crate::media::{Change, Method, Pick};
 use crate::mpv;
 
 use super::{Entry, StreamIds, Subtitle, Tracks};
 
-/// Follows the tracks mpv actually has selected, so a change made in the player reaches
-/// the server: Plex is told to remember it against the file, the way its own apps do
-/// (`on_event`), and Jellyfin reads it from the progress reports (`picked`).
 pub struct Selection {
     part_id: Option<String>,
     ids: StreamIds,
     audio: Slot,
     subtitle: Slot,
-    /// What was asked for, standing in for what mpv says when what it plays is a
-    /// conversion: that has only the tracks the server put in it, numbered afresh.
     converted: Option<Picked>,
 }
 
-/// One track kind. mpv reports the current value as soon as the property is observed
-/// and again on every new file, so the first report is only ever confirmation: it is
-/// recorded but never written back. That also keeps a disagreement between the server's
-/// numbering and mpv's from overwriting a choice nobody made.
+/// mpv reports the current value as soon as the property is observed, and again on
+/// every new file, so a first report is confirmation rather than a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Slot {
     current: Option<i64>,
@@ -66,7 +57,6 @@ impl Selection {
         }
     }
 
-    /// The tracks playing, by the server's ids, as far as they can be named.
     pub fn picked(&self) -> Picked {
         if let Some(asked) = &self.converted {
             return asked.clone();
@@ -104,8 +94,6 @@ impl Selection {
         if !slot.changed(n) {
             return None;
         }
-        // mpv counts a conversion's tracks, not the file's, so its number names no stream
-        // of the server's. The way to other tracks there is to ask for another conversion.
         if self.converted.is_some() {
             tracing::debug!(audio, track = n, "not the file's numbering: a conversion");
             return None;
@@ -140,7 +128,7 @@ impl Selection {
 
 fn stream_id(ids: &[String], n: i64) -> Option<String> {
     if n == 0 {
-        // Plex spells "no track" as stream id zero as well.
+        // Plex spells "no track" as stream id zero.
         return Some("0".into());
     }
     let index = usize::try_from(n).ok()?.checked_sub(1)?;
@@ -209,7 +197,6 @@ mod tests {
         entry.playable = Some(conversion("abc"));
         let mut selection = Selection::new(&entry);
 
-        // The server put one sound track in the stream, which mpv calls the first.
         selection.on_event(mpv::Event::Aid(mpv::Track::Number(1)));
         selection.on_event(mpv::Event::Sid(mpv::Track::Off));
 
@@ -219,8 +206,6 @@ mod tests {
         );
     }
 
-    /// mpv's second sound track in a conversion is no track of the file's; written back,
-    /// it would name the file's second one to the server.
     #[test]
     fn nothing_mpv_changes_in_a_conversion_is_written_back() {
         let mut entry = playing(Some(tracks(Some(1), Subtitle::Off)));
@@ -331,8 +316,6 @@ mod tests {
         )));
         let mut selection = Selection::new(&entry);
 
-        // We never said which number the sidecar would land on, so the first report
-        // teaches us rather than counting as a change.
         assert_eq!(
             selection.on_event(mpv::Event::Sid(mpv::Track::Number(3))),
             None
