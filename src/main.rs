@@ -364,7 +364,9 @@ async fn login() -> Result<()> {
     let url = auth::auth_url(&cfg.client_id, &pin.code);
 
     println!("Open this URL and approve access:\n\n  {url}\n");
-    open_browser(&url);
+    if let Err(e) = open_browser(&url) {
+        tracing::warn!(error = format!("{e:#}"), "could not open a browser");
+    }
     println!("Waiting for approval...");
 
     let token = auth::poll_pin(&http, &pin).await?;
@@ -808,19 +810,24 @@ fn refresh_in_background(http: Http, cfg: Config) {
     });
 }
 
-fn open_browser(url: &str) {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
+fn open_browser(url: &str) -> Result<()> {
+    let url = url::Url::parse(url)?;
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
     } else if cfg!(windows) {
-        "explorer"
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
     } else {
-        "xdg-open"
+        std::process::Command::new("xdg-open")
     };
-    let _ = std::process::Command::new(opener)
-        .arg(url)
+    command
+        .arg(url.as_str())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+        .with_context(|| format!("running {:?}", command.get_program()))?;
+    Ok(())
 }
 
 fn print_sections(sections: &[Section]) {
