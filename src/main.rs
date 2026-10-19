@@ -181,11 +181,10 @@ enum LoginTo {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Sign in: to plex.tv, to a Jellyfin server, or - with neither named - again to
-    /// whichever is in use.
+    /// Sign in to plex.tv or to a Jellyfin server.
     Login {
         #[command(subcommand)]
-        to: Option<LoginTo>,
+        to: LoginTo,
     },
     /// Forget the sign-in for the server in use: the plex.tv account, or the one Jellyfin
     /// server.
@@ -254,18 +253,15 @@ async fn main() -> Result<()> {
     tracing::debug!("started");
 
     match cli.command {
-        Some(Command::Login { to: None }) => login_again().await,
-        Some(Command::Login {
-            to: Some(LoginTo::Plex),
-        }) => login().await,
+        Some(Command::Login { to: LoginTo::Plex }) => login_plex().await,
         Some(Command::Login {
             to:
-                Some(LoginTo::Jellyfin {
+                LoginTo::Jellyfin {
                     url,
                     user,
                     password,
                     api_key,
-                }),
+                },
         }) => login_jellyfin(url, user, password, api_key).await,
         Some(Command::Logout) => logout(),
         Some(Command::Config) => show_config(cli.settings, cli.cast),
@@ -348,36 +344,31 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn login() -> Result<()> {
+async fn login_plex() -> Result<()> {
     let mut cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;
 
-    if let Some(token) = cfg.plex.token.clone() {
-        if auth::validate(&http, &token).await? {
-            println!("Already signed in.");
-            return pick_server(&http, &mut cfg).await;
+    match cfg.plex.token.clone() {
+        Some(token) if auth::validate(&http, &token).await? => println!("Already signed in."),
+        stored => {
+            if stored.is_some() {
+                println!("Stored token was rejected, signing in again.");
+            }
+            let pin = auth::create_pin(&http).await?;
+            let url = auth::auth_url(&cfg.client_id, &pin.code);
+
+            println!("Open this URL and approve access:\n\n  {url}\n");
+            if let Err(e) = open_browser(&url) {
+                tracing::warn!(error = format!("{e:#}"), "could not open a browser");
+            }
+            println!("Waiting for approval...");
+
+            cfg.plex.token = Some(auth::poll_pin(&http, &pin).await?);
+            cfg.save()?;
+            println!("Signed in. Token stored at {}", Config::path()?.display());
         }
-        println!("Stored token was rejected, signing in again.");
     }
 
-    let pin = auth::create_pin(&http).await?;
-    let url = auth::auth_url(&cfg.client_id, &pin.code);
-
-    println!("Open this URL and approve access:\n\n  {url}\n");
-    if let Err(e) = open_browser(&url) {
-        tracing::warn!(error = format!("{e:#}"), "could not open a browser");
-    }
-    println!("Waiting for approval...");
-
-    let token = auth::poll_pin(&http, &pin).await?;
-    cfg.plex.token = Some(token);
-    cfg.save()?;
-
-    println!("Signed in. Token stored at {}", Config::path()?.display());
-    pick_server(&http, &mut cfg).await
-}
-
-async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
     let resources = http.resources(cfg.plex.token()?).await?;
     match resources.as_slice() {
         [] => println!("No servers found on this account."),
@@ -394,14 +385,6 @@ async fn pick_server(http: &Http, cfg: &mut Config) -> Result<()> {
         }
     }
     Ok(())
-}
-
-async fn login_again() -> Result<()> {
-    let cfg = Config::load()?;
-    match cfg.chosen_jellyfin() {
-        Some(known) => login_jellyfin(Some(known.base.clone()), None, None, None).await,
-        None => login().await,
-    }
 }
 
 async fn login_jellyfin(
@@ -940,6 +923,13 @@ mod tests {
     #[test]
     fn the_command_line_hangs_together() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn login_has_to_name_plex_or_jellyfin() {
+        assert!(Cli::try_parse_from(["shelfmpv", "login"]).is_err());
+        assert!(Cli::try_parse_from(["shelfmpv", "login", "plex"]).is_ok());
+        assert!(Cli::try_parse_from(["shelfmpv", "login", "jellyfin"]).is_ok());
     }
 
     #[test]

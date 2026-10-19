@@ -77,8 +77,8 @@ shelfmpv login jellyfin https://jellyfin.example.org    # sign in with a quick c
 shelfmpv
 ```
 
-`shelfmpv servers` lists everything signed in to, `shelfmpv use-server` switches between
-any of it, and `shelfmpv login` on its own signs in again to whichever is in use.
+`shelfmpv servers` lists everything signed in to, and `shelfmpv use-server` switches
+between any of it.
 
 Tokens, the server in use and the last known address are stored in `shelfmpv/config.json`
 in your platform's config directory.

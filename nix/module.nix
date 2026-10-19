@@ -38,7 +38,7 @@ in
       This is a user service, not a system one: playing something opens an mpv window,
       so it has to belong to the graphical session that owns a screen to draw on. It
       reads the same `~/.config/shelfmpv/config.json` the terminal UI does, so sign in
-      once with `shelfmpv login` before starting it - until then the service fails and
+      once with `shelfmpv login plex` or `shelfmpv login jellyfin` before starting it - until then the service fails and
       retries, because there is no server to talk to
     '';
 

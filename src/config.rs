@@ -134,7 +134,7 @@ impl PlexAccount {
     pub fn token(&self) -> Result<&str> {
         self.token
             .as_deref()
-            .context("not signed in - run `shelfmpv login`")
+            .context("not signed in - run `shelfmpv login plex`")
     }
 
     pub fn connection(&self) -> Option<(&str, &str)> {
