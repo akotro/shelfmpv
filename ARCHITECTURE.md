@@ -87,64 +87,64 @@ declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 940 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 908 | **The state machine.** Nav stack, all `Msg` handling, the server list |
-| `src/app/home.rs` | 113 | Assembling the home screen from its three fetches |
-| `src/app/keys.rs` | 253 | What a keypress does, and the two prompts that swallow keys |
-| `src/app/mouse.rs` | 191 | What a click does, and reading back where things were drawn |
-| `src/app/playing.rs` | 295 | Following a playback, what has been watched, and quality |
-| `src/app/remote.rs` | 99 | Doing as a controller asks, by the route a keypress takes |
-| `src/app/refine.rs` | 210 | Sort, facet and letter menus, and what picking one does |
-| `src/app/fixtures.rs` | 328 | Test helpers shared by the `app` modules |
-| `src/screen.rs` | 313 | One list: its rows, its filter, its cursor |
-| `src/details.rs` | 93 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 945 | Rendering, and noting down where a click would land |
-| `src/ui/mod.rs` | 109 | TUI startup and teardown |
-| `src/ui/poster.rs` | 99 | Artwork decoding and terminal graphics detection |
-| `src/ui/theme.rs` | 17 | Colours |
-| `src/logging.rs` | 290 | Where logs go, and the recent ones the log pane reads |
-| `src/server.rs` | 285 | `Server`: the one server in use, either kind, and every verb asked of it |
-| `src/media/mod.rs` | 698 | The neutral model: what is browsed and played, in no one server's words |
-| `src/media/progress.rs` | 92 | A position and a state, which is all either server wants told |
-| `src/media/events.rs` | 52 | What a change feed amounts to, and the quiet window per kind |
-| `src/playback/mod.rs` | 45 | Re-exports, and telling a quit player from a broken one |
-| `src/playback/tracks.rs` | 225 | What the server says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 321 | One playable thing, and how to ask mpv for it |
-| `src/playback/selection.rs` | 149 | What mpv settled on, and what to write back |
-| `src/playback/playlist.rs` | 388 | The play queue, mirrored into mpv's |
-| `src/playback/report.rs` | 127 | mpv events into progress reports, at the server's pace |
-| `src/playback/markers.rs` | 318 | Markers, and what reaching one calls for |
-| `src/playback/writes.rs` | 49 | The one ordered queue every write about a playback goes through |
-| `src/playback/session.rs` | 469 | The live session tying all of the above together |
-| `src/playback/fixtures.rs` | 219 | Test helpers shared by the `playback` modules |
-| `src/mpv.rs` | 543 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 1013 | HTTP to plex.tv and to a Plex server |
-| `src/plex/wire.rs` | 689 | Plex's wire shapes, and how they become `media` |
-| `src/plex/de.rs` | 70 | Deserialisation helpers for Plex's loose typing |
-| `src/plex/auth.rs` | 90 | PIN login flow |
-| `src/plex/discover.rs` | 54 | Finding the chosen server: where it last answered, else via plex.tv |
-| `src/plex/timeline.rs` | 82 | The progress-reporting request |
-| `src/plex/events.rs` | 133 | The server's change feed, and what is worth waking up for |
-| `src/jellyfin/client.rs` | 727 | HTTP to a Jellyfin server, and browsing it |
-| `src/jellyfin/wire.rs` | 717 | Jellyfin's JSON, and how it becomes `media` |
-| `src/jellyfin/auth.rs` | 212 | Signing in: QuickConnect, a password, or an API key |
-| `src/jellyfin/lan.rs` | 55 | Finding servers on the local network, for a viewer who named none |
-| `src/jellyfin/menus.rs` | 310 | Orderings, facets and letters over a library |
-| `src/jellyfin/play.rs` | 584 | Asking how to play, queues, markers, and progress reports |
-| `src/jellyfin/profile.rs` | 94 | What mpv is said to be able to play |
-| `src/jellyfin/events.rs` | 220 | The WebSocket: change feed, keepalives, and controllers' commands |
-| `src/cast/mod.rs` | 229 | What a remote asks for, whichever server it came through, and options |
-| `src/cast/plex/mod.rs` | 483 | Being a Plex cast target: identity, shared state, lifecycle |
-| `src/cast/plex/http.rs` | 338 | The control API a remote talks to (axum) |
-| `src/cast/plex/gdm.rs` | 181 | UDP discovery, so servers and remotes can find us |
-| `src/cast/plex/xml.rs` | 190 | The documents Plex controllers read, and the writer for them |
-| `src/cast/jellyfin.rs` | 191 | What we offer a Jellyfin server's controllers, and their commands |
-| `src/config.rs` | 196 | The on-disk config file: sign-ins, and which server is in use |
-| `src/quality.rs` | 203 | The quality ladder, and how a rung is written and read |
-| `src/settings.rs` | 297 | Player and display settings, and their layering |
-| `src/connect.rs` | 82 | Reaching the server in use, whichever kind it is |
-| `src/event.rs` | 324 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
-| `src/serve.rs` | 65 | Headless startup and teardown |
+| `src/main.rs` | 905 | CLI, subcommands, signing in to either server, settings layering, connecting |
+| `src/app/mod.rs` | 802 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/home.rs` | 77 | Assembling the home screen from its three fetches |
+| `src/app/keys.rs` | 229 | What a keypress does, and the two prompts that swallow keys |
+| `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
+| `src/app/playing.rs` | 248 | Following a playback, what has been watched, and quality |
+| `src/app/remote.rs` | 87 | Doing as a controller asks, by the route a keypress takes |
+| `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
+| `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
+| `src/screen.rs` | 254 | One list: its rows, its filter, its cursor |
+| `src/details.rs` | 63 | The whole of items whose listing gave only part |
+| `src/ui/draw.rs` | 856 | Rendering, and noting down where a click would land |
+| `src/ui/mod.rs` | 145 | TUI startup and teardown, and the splash while connecting |
+| `src/ui/poster.rs` | 85 | Artwork decoding and terminal graphics detection |
+| `src/ui/theme.rs` | 10 | Colours |
+| `src/logging.rs` | 244 | Where logs go, and the recent ones the log pane reads |
+| `src/server.rs` | 233 | `Server`: the one server in use, either kind, and every verb asked of it |
+| `src/media/mod.rs` | 447 | The neutral model: what is browsed and played, in no one server's words |
+| `src/media/progress.rs` | 66 | A position and a state, which is all either server wants told |
+| `src/media/events.rs` | 32 | What a change feed amounts to, and the quiet window per kind |
+| `src/playback/mod.rs` | 37 | Re-exports, and telling a quit player from a broken one |
+| `src/playback/tracks.rs` | 185 | What the server says a file contains, and what to start it on |
+| `src/playback/entry.rs` | 256 | One playable thing, and how to ask mpv for it |
+| `src/playback/selection.rs` | 137 | What mpv settled on, and what to write back |
+| `src/playback/playlist.rs` | 329 | The play queue, mirrored into mpv's |
+| `src/playback/report.rs` | 115 | mpv events into progress reports, at the server's pace |
+| `src/playback/markers.rs` | 253 | Markers, and what reaching one calls for |
+| `src/playback/writes.rs` | 46 | The one ordered queue every write about a playback goes through |
+| `src/playback/session.rs` | 402 | The live session tying all of the above together |
+| `src/playback/fixtures.rs` | 212 | Test helpers shared by the `playback` modules |
+| `src/mpv.rs` | 455 | Spawning mpv and its JSON IPC socket |
+| `src/plex/client.rs` | 872 | HTTP to plex.tv and to a Plex server |
+| `src/plex/wire.rs` | 576 | Plex's wire shapes, and how they become `media` |
+| `src/plex/de.rs` | 67 | Deserialisation helpers for Plex's loose typing |
+| `src/plex/auth.rs` | 87 | PIN login flow |
+| `src/plex/discover.rs` | 48 | Finding the chosen server: where it last answered, else via plex.tv |
+| `src/plex/timeline.rs` | 64 | The progress-reporting request |
+| `src/plex/events.rs` | 110 | The server's change feed, and what is worth waking up for |
+| `src/jellyfin/client.rs` | 618 | HTTP to a Jellyfin server, and browsing it |
+| `src/jellyfin/wire.rs` | 633 | Jellyfin's JSON, and how it becomes `media` |
+| `src/jellyfin/auth.rs` | 193 | Signing in: QuickConnect, a password, or an API key |
+| `src/jellyfin/lan.rs` | 45 | Finding servers on the local network, for a viewer who named none |
+| `src/jellyfin/menus.rs` | 267 | Orderings, facets and letters over a library |
+| `src/jellyfin/play.rs` | 502 | Asking how to play, queues, markers, and progress reports |
+| `src/jellyfin/profile.rs` | 79 | What mpv is said to be able to play |
+| `src/jellyfin/events.rs` | 180 | The WebSocket: change feed, keepalives, and controllers' commands |
+| `src/cast/mod.rs` | 173 | What a remote asks for, whichever server it came through, and options |
+| `src/cast/plex/mod.rs` | 416 | Being a Plex cast target: identity, shared state, lifecycle |
+| `src/cast/plex/http.rs` | 319 | The control API a remote talks to (axum) |
+| `src/cast/plex/gdm.rs` | 151 | UDP discovery, so servers and remotes can find us |
+| `src/cast/plex/xml.rs` | 177 | The documents Plex controllers read, and the writer for them |
+| `src/cast/jellyfin.rs` | 164 | What we offer a Jellyfin server's controllers, and their commands |
+| `src/config.rs` | 171 | The on-disk config file: sign-ins, and which server is in use |
+| `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
+| `src/settings.rs` | 229 | Player and display settings, and their layering |
+| `src/connect.rs` | 67 | Reaching the server in use, whichever kind it is |
+| `src/event.rs` | 231 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
 depends on `server`, `media` and `mpv`; `server` forwards to `plex` and `jellyfin`, which
@@ -166,13 +166,22 @@ printed to the terminal lands on top of the frame ratatui last drew and stays th
 something redraws over it. So the TUI calls `logging::in_app`, which sends events to a
 file (opened at startup, appended to, restarted past 8 MiB) *and* to a ring buffer of the last
 500 records that `L` shows; everything else calls `logging::to_stderr`, since it is
-printing to the terminal anyway. The `EnvFilter` is parsed strictly before anything is
-opened, so an unreadable filter fails while the terminal is still ours to say so on. A log
-file that cannot be opened is complained about *into the ring buffer* rather than onto the
-screen.
+printing to the terminal anyway. The filter (a `tracing_subscriber` `Targets`) is parsed
+strictly before anything is opened, so an unreadable filter fails while the terminal is
+still ours to say so on. A log file that cannot be opened is complained about *into the
+ring buffer* rather than onto the screen. Startup and every request run inside debug
+spans that log their duration as they close, so a `debug` filter is also a timing of
+where startup goes.
 
 `connect()` (`src/main.rs`) is the interesting part, in `src/connect.rs`. How a server is
 found is each backend's own business, so what it does depends on which kind is in use.
+
+The TUI does not wait for it with a blank terminal. `ui::run` is handed the connection as
+a future rather than its result, and draws a splash (`draw::splash`) until it resolves -
+the name large with a spinner, or the spinner alone under `--no-splash`. Quitting still
+works meanwhile, since finding a server afresh can take a while; every other key is
+dropped, being meant for a screen that does not exist yet. A failure restores the
+terminal before it is reported.
 
 A **Jellyfin** server is where the viewer said it was: the address is part of its
 sign-in, so there is nothing to discover and nothing to cache. It is still asked who it
@@ -190,6 +199,13 @@ A **Plex** server has to be found (`src/plex/discover.rs`):
    address. Write the winner down.
 
 A remembered address is always probed, never trusted.
+
+The addresses plex.tv hands out are mostly `plex.direct` names, which spell out their own
+IP (`192-168-1-5.<hash>.plex.direct`). The Plex client's resolver (`PlexDirect`) reads
+the address off the name instead of asking DNS: a resolver that does not cache them costs
+every new connection a round trip, and a router guarding against DNS rebinding refuses
+them outright. TLS still checks the certificate against the name, so nothing is trusted
+that was not before.
 
 ### Browsing
 
@@ -790,6 +806,17 @@ Both front ends drive the same loop, `app::pump` (`src/app/mod.rs`). They differ
 what they pass as "put something on screen" — the browser draws a frame, headless does
 nothing — so the two can never drift apart on signal handling or shutdown ordering.
 
+## Platforms
+
+shelfmpv runs on Unix and Windows, and the difference is kept to a handful of `cfg`
+branches rather than an abstraction. mpv's IPC is a Unix socket in the temp directory on
+one and a named pipe (`\\.\pipe\shelfmpv-{id}`) on the other (`src/mpv.rs`). The signal
+that ends a run is `SIGTERM` on Unix and the console closing on Windows (`Terminate`,
+`src/app/mod.rs`). The config file is made readable only by its owner where permissions
+say so, and `login` opens the browser through `xdg-open`, `open` or `rundll32`. The
+flake cross-builds the Windows binary with mingw, and `checks.windows-cross` keeps it
+building.
+
 ## Configuration
 
 The config file holds two different things. Sign-ins and choices are `Config`
@@ -908,7 +935,7 @@ the session and for `App.writes`.
 Test names are sentences describing the behaviour, not the function
 (`the_token_goes_in_a_header_the_user_cannot_clobber`).
 
-Run them with `just test`, which runs `cargo nextest run` and then builds the three vm
-checks under `nom`. `just check` (`nix-fast-build`) and `nix flake check` are the full
-gate: they build every check, the package included. All three want a builder offering the
-`kvm` and `nixos-test` system features for the vm tests.
+Run them with `just test`, which runs `cargo nextest run`. `just check`
+(`nix-fast-build`) and `nix flake check` are the full gate: they build every check, the
+package and the Windows cross-build included. Both want a builder offering the `kvm` and
+`nixos-test` system features for the vm tests.
