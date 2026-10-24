@@ -67,7 +67,7 @@
             meta = {
               description = "A TUI for browsing Plex/Jellyfin and playing in mpv";
               mainProgram = "shelfmpv";
-              license = pkgs.lib.licenses.mit;
+              license = pkgs.lib.licenses.gpl3Plus;
               platforms = pkgs.lib.platforms.unix;
             };
           };
