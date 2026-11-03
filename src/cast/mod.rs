@@ -28,11 +28,11 @@ pub struct Options {
 impl Options {
     pub fn from_env() -> Result<Self> {
         Ok(Self {
-            enabled: flag("PLEXMPV_CAST")?,
-            name: text("PLEXMPV_CAST_NAME"),
-            bind: parsed("PLEXMPV_CAST_BIND")?,
-            port: parsed("PLEXMPV_CAST_PORT")?,
-            interface: parsed("PLEXMPV_CAST_INTERFACE")?,
+            enabled: flag("SHELFMPV_CAST")?,
+            name: text("SHELFMPV_CAST_NAME"),
+            bind: parsed("SHELFMPV_CAST_BIND")?,
+            port: parsed("SHELFMPV_CAST_PORT")?,
+            interface: parsed("SHELFMPV_CAST_INTERFACE")?,
         })
     }
 
@@ -388,11 +388,11 @@ mod tests {
     #[test]
     fn casting_is_configured_in_the_environment() {
         for (name, value) in [
-            ("PLEXMPV_CAST", "off"),
-            ("PLEXMPV_CAST_NAME", "workshop"),
-            ("PLEXMPV_CAST_BIND", "127.0.0.1"),
-            ("PLEXMPV_CAST_PORT", "32501"),
-            ("PLEXMPV_CAST_INTERFACE", "192.168.68.81"),
+            ("SHELFMPV_CAST", "off"),
+            ("SHELFMPV_CAST_NAME", "workshop"),
+            ("SHELFMPV_CAST_BIND", "127.0.0.1"),
+            ("SHELFMPV_CAST_PORT", "32501"),
+            ("SHELFMPV_CAST_INTERFACE", "192.168.68.81"),
         ] {
             std::env::set_var(name, value);
         }
@@ -408,36 +408,36 @@ mod tests {
         );
 
         for on in ["1", "on", "yes", "true"] {
-            std::env::set_var("PLEXMPV_CAST", on);
+            std::env::set_var("SHELFMPV_CAST", on);
             assert_eq!(Options::from_env().unwrap().enabled, Some(true), "{on}");
         }
         for off in ["0", "off", "no", "false", "OFF"] {
-            std::env::set_var("PLEXMPV_CAST", off);
+            std::env::set_var("SHELFMPV_CAST", off);
             assert_eq!(Options::from_env().unwrap().enabled, Some(false), "{off}");
         }
 
-        std::env::set_var("PLEXMPV_CAST", "maybe");
+        std::env::set_var("SHELFMPV_CAST", "maybe");
         assert!(Options::from_env()
             .unwrap_err()
             .to_string()
             .contains("on or off"));
-        std::env::set_var("PLEXMPV_CAST", "");
-        std::env::set_var("PLEXMPV_CAST_PORT", "no");
+        std::env::set_var("SHELFMPV_CAST", "");
+        std::env::set_var("SHELFMPV_CAST_PORT", "no");
         assert!(Options::from_env()
             .unwrap_err()
             .to_string()
-            .contains("PLEXMPV_CAST_PORT"));
-        std::env::set_var("PLEXMPV_CAST_PORT", "70000");
+            .contains("SHELFMPV_CAST_PORT"));
+        std::env::set_var("SHELFMPV_CAST_PORT", "70000");
         assert!(Options::from_env().is_err(), "a port has to fit in a port");
-        std::env::set_var("PLEXMPV_CAST_BIND", "over there");
+        std::env::set_var("SHELFMPV_CAST_BIND", "over there");
         assert!(Options::from_env().is_err());
 
         let names = [
-            "PLEXMPV_CAST",
-            "PLEXMPV_CAST_NAME",
-            "PLEXMPV_CAST_BIND",
-            "PLEXMPV_CAST_PORT",
-            "PLEXMPV_CAST_INTERFACE",
+            "SHELFMPV_CAST",
+            "SHELFMPV_CAST_NAME",
+            "SHELFMPV_CAST_BIND",
+            "SHELFMPV_CAST_PORT",
+            "SHELFMPV_CAST_INTERFACE",
         ];
         for name in names {
             std::env::set_var(name, "");

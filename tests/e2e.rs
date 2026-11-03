@@ -35,15 +35,15 @@ impl Session {
 
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_shelfmpv"));
         command.args(extra);
-        command.env("PLEXMPV_CONFIG", config);
-        command.env("PLEXMPV_PLEX_TV", plex_tv);
+        command.env("SHELFMPV_CONFIG", config);
+        command.env("SHELFMPV_PLEX_TV", plex_tv);
         command.env("TERM", "xterm-256color");
-        command.env("PLEXMPV_LOG", "off");
-        command.env("PLEXMPV_LOG_FILE", "off");
-        command.env("PLEXMPV_MPV", "false");
+        command.env("SHELFMPV_LOG", "off");
+        command.env("SHELFMPV_LOG_FILE", "off");
+        command.env("SHELFMPV_MPV", "false");
         // Nothing answers a graphics query on this pty: the probe would sit there
         // swallowing the keystrokes the test sends.
-        command.env("PLEXMPV_POSTERS", "0");
+        command.env("SHELFMPV_POSTERS", "0");
         command.cwd(config.parent().expect("config has a parent"));
 
         let child = pair.slave.spawn_command(command).expect("spawn shelfmpv");
@@ -667,8 +667,8 @@ async fn headless_plays_what_a_controller_sends_it() {
             .args(["--cast-bind", "127.0.0.1", "--cast-port", "0"])
             .arg("--mpv")
             .arg(&player)
-            .env("PLEXMPV_CONFIG", &config)
-            .env("PLEXMPV_PLEX_TV", stub.uri())
+            .env("SHELFMPV_CONFIG", &config)
+            .env("SHELFMPV_PLEX_TV", stub.uri())
             .stderr(std::fs::File::create(&log).expect("create log"))
             // Stdout must not be inherited: an orphan holding cargo's output pipe open hangs the run.
             .stdout(std::process::Stdio::null())
@@ -746,8 +746,8 @@ async fn headless_with_casting_turned_off_says_so_rather_than_sitting_there() {
 
     let done = std::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
         .args(["serve", "--no-cast"])
-        .env("PLEXMPV_CONFIG", &config)
-        .env("PLEXMPV_PLEX_TV", stub.uri())
+        .env("SHELFMPV_CONFIG", &config)
+        .env("SHELFMPV_PLEX_TV", stub.uri())
         .output()
         .expect("run shelfmpv serve");
 

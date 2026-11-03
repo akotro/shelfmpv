@@ -133,19 +133,19 @@ Config file, then environment, then command line. Later has higher priority.
 
 | Setting             | Command line               | Environment        | Default             |
 | ------------------- | -------------------------- | ------------------ | ------------------- |
-| config file         | `--config`                 | `PLEXMPV_CONFIG`   | platform config dir |
-| player              | `--mpv`                    | `PLEXMPV_MPV`      | `mpv` from path     |
-| extra mpv arguments | `--mpv-arg` (repeat)       | `PLEXMPV_MPV_ARGS` | none                |
-| artwork             | `--posters`/`--no-posters` | `PLEXMPV_POSTERS`  | on                  |
-| offer to skip intros | `--skip-intro`/`--no-skip-intro` | `PLEXMPV_SKIP_INTRO` | on          |
-| skip intros unasked | `--skip-intro-always`/`--no-skip-intro-always` | `PLEXMPV_SKIP_INTRO_ALWAYS` | off |
-| offer to skip credits | `--skip-credits`/`--no-skip-credits` | `PLEXMPV_SKIP_CREDITS` | on |
-| hide a home shelf   | `--hide-shelf` (repeat)    | `PLEXMPV_HIDE_SHELVES` | on deck         |
-| picture quality     | `--quality`                | `PLEXMPV_QUALITY`  | `original`          |
-| the mouse           | `--mouse`/`--no-mouse`     | `PLEXMPV_MOUSE`    | on                  |
-| name on the splash  | `--splash`/`--no-splash`   | `PLEXMPV_SPLASH`   | on                  |
-| log filter          | `--log`                    | `PLEXMPV_LOG`      | `warn`              |
-| where logs go       | `--log-file`               | `PLEXMPV_LOG_FILE` | file in state dir   |
+| config file         | `--config`                 | `SHELFMPV_CONFIG`   | platform config dir |
+| player              | `--mpv`                    | `SHELFMPV_MPV`      | `mpv` from path     |
+| extra mpv arguments | `--mpv-arg` (repeat)       | `SHELFMPV_MPV_ARGS` | none                |
+| artwork             | `--posters`/`--no-posters` | `SHELFMPV_POSTERS`  | on                  |
+| offer to skip intros | `--skip-intro`/`--no-skip-intro` | `SHELFMPV_SKIP_INTRO` | on          |
+| skip intros unasked | `--skip-intro-always`/`--no-skip-intro-always` | `SHELFMPV_SKIP_INTRO_ALWAYS` | off |
+| offer to skip credits | `--skip-credits`/`--no-skip-credits` | `SHELFMPV_SKIP_CREDITS` | on |
+| hide a home shelf   | `--hide-shelf` (repeat)    | `SHELFMPV_HIDE_SHELVES` | on deck         |
+| picture quality     | `--quality`                | `SHELFMPV_QUALITY`  | `original`          |
+| the mouse           | `--mouse`/`--no-mouse`     | `SHELFMPV_MOUSE`    | on                  |
+| name on the splash  | `--splash`/`--no-splash`   | `SHELFMPV_SPLASH`   | on                  |
+| log filter          | `--log`                    | `SHELFMPV_LOG`      | `warn`              |
+| where logs go       | `--log-file`               | `SHELFMPV_LOG_FILE` | file in state dir   |
 
 Extra arguments after shelfmpv's are handed to mpv directly:
 
@@ -153,7 +153,7 @@ Extra arguments after shelfmpv's are handed to mpv directly:
 shelfmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
 ```
 
-`PLEXMPV_MPV_ARGS` splits on whitespace; an argument containing a space needs
+`SHELFMPV_MPV_ARGS` splits on whitespace; an argument containing a space needs
 `--mpv-arg`. In the config file these sit at the top level:
 
 ```json
@@ -205,7 +205,7 @@ Jellyfin's shelves are shelfmpv's own, so their names are too:
 | Next Up | `nextup` |
 | Latest in a library | `latest.` then the library's name, `latest.movies`, or its id |
 
-`PLEXMPV_HIDE_SHELVES` takes a comma separated list; `--hide-shelf` takes one at a time and
+`SHELFMPV_HIDE_SHELVES` takes a comma separated list; `--hide-shelf` takes one at a time and
 may be repeated.
 
 On Deck is hidden to begin with: it holds the next unwatched episode of a show being
@@ -279,11 +279,11 @@ shelfmpv runs a cast target of its own, which controllers connect to directly.
 
 | Setting      | Command line        | Environment              | Default                       |
 | ------------ | ------------------- | ------------------------ | ----------------------------- |
-| on or off    | `--no-cast`         | `PLEXMPV_CAST`           | on                            |
-| name         | `--cast-name`       | `PLEXMPV_CAST_NAME`      | this machine's hostname       |
-| bind address | `--cast-bind`       | `PLEXMPV_CAST_BIND`      | `0.0.0.0`                     |
-| port         | `--cast-port`       | `PLEXMPV_CAST_PORT`      | `32500`                       |
-| interface    | `--cast-interface`  | `PLEXMPV_CAST_INTERFACE` | whichever the routing table picks |
+| on or off    | `--no-cast`         | `SHELFMPV_CAST`           | on                            |
+| name         | `--cast-name`       | `SHELFMPV_CAST_NAME`      | this machine's hostname       |
+| bind address | `--cast-bind`       | `SHELFMPV_CAST_BIND`      | `0.0.0.0`                     |
+| port         | `--cast-port`       | `SHELFMPV_CAST_PORT`      | `32500`                       |
+| interface    | `--cast-interface`  | `SHELFMPV_CAST_INTERFACE` | whichever the routing table picks |
 
 `--cast-port 0` takes any free port and announces it. `--cast-interface` picks the address to be discovered on.
 

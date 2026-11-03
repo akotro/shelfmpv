@@ -51,7 +51,7 @@ pub struct JellyfinServer {
 
 impl Config {
     pub fn path() -> Result<PathBuf> {
-        if let Some(path) = std::env::var_os("PLEXMPV_CONFIG") {
+        if let Some(path) = std::env::var_os("SHELFMPV_CONFIG") {
             return Ok(PathBuf::from(path));
         }
         let dirs = ProjectDirs::from("dev", "shelfmpv", "shelfmpv")

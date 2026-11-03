@@ -82,7 +82,7 @@ impl Http {
 
         Ok(Self {
             client,
-            plex_tv: std::env::var("PLEXMPV_PLEX_TV").unwrap_or_else(|_| PLEX_TV.to_string()),
+            plex_tv: std::env::var("SHELFMPV_PLEX_TV").unwrap_or_else(|_| PLEX_TV.to_string()),
         })
     }
 

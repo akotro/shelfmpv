@@ -31,7 +31,7 @@ struct Cli {
 
 #[derive(clap::Args, Clone)]
 struct SettingsArgs {
-    /// Use a different config file [env: PLEXMPV_CONFIG]
+    /// Use a different config file [env: SHELFMPV_CONFIG]
     #[arg(long, value_name = "PATH", global = true)]
     config: Option<std::path::PathBuf>,
     /// Player to run instead of mpv
@@ -224,7 +224,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     if let Some(path) = &cli.settings.config {
-        std::env::set_var("PLEXMPV_CONFIG", path);
+        std::env::set_var("SHELFMPV_CONFIG", path);
     }
 
     let floor = match cli.command {

@@ -37,19 +37,19 @@ pub struct Options {
 impl Options {
     pub fn from_env() -> Result<Self> {
         Ok(Self {
-            mpv: text("PLEXMPV_MPV"),
-            mpv_args: text("PLEXMPV_MPV_ARGS")
+            mpv: text("SHELFMPV_MPV"),
+            mpv_args: text("SHELFMPV_MPV_ARGS")
                 .map(|args| args.split_whitespace().map(str::to_string).collect()),
-            posters: flag("PLEXMPV_POSTERS")?,
-            skip_intro: flag("PLEXMPV_SKIP_INTRO")?,
-            skip_intro_always: flag("PLEXMPV_SKIP_INTRO_ALWAYS")?,
-            skip_credits: flag("PLEXMPV_SKIP_CREDITS")?,
-            hide_shelves: text("PLEXMPV_HIDE_SHELVES").map(|names| split(&names)),
-            quality: parsed("PLEXMPV_QUALITY")?,
-            mouse: flag("PLEXMPV_MOUSE")?,
-            splash: flag("PLEXMPV_SPLASH")?,
-            log: text("PLEXMPV_LOG"),
-            log_file: text("PLEXMPV_LOG_FILE"),
+            posters: flag("SHELFMPV_POSTERS")?,
+            skip_intro: flag("SHELFMPV_SKIP_INTRO")?,
+            skip_intro_always: flag("SHELFMPV_SKIP_INTRO_ALWAYS")?,
+            skip_credits: flag("SHELFMPV_SKIP_CREDITS")?,
+            hide_shelves: text("SHELFMPV_HIDE_SHELVES").map(|names| split(&names)),
+            quality: parsed("SHELFMPV_QUALITY")?,
+            mouse: flag("SHELFMPV_MOUSE")?,
+            splash: flag("SHELFMPV_SPLASH")?,
+            log: text("SHELFMPV_LOG"),
+            log_file: text("SHELFMPV_LOG_FILE"),
         })
     }
 
@@ -474,15 +474,15 @@ mod tests {
     #[test]
     fn settings_are_configured_in_the_environment() {
         for (name, value) in [
-            ("PLEXMPV_MPV", "/opt/mpv"),
-            ("PLEXMPV_MPV_ARGS", "  --vo=gpu   --profile=fast "),
-            ("PLEXMPV_POSTERS", "off"),
-            ("PLEXMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
-            ("PLEXMPV_QUALITY", "4 Mbps"),
-            ("PLEXMPV_MOUSE", "no"),
-            ("PLEXMPV_SPLASH", "off"),
-            ("PLEXMPV_LOG", "shelfmpv=debug"),
-            ("PLEXMPV_LOG_FILE", "/tmp/shelfmpv.log"),
+            ("SHELFMPV_MPV", "/opt/mpv"),
+            ("SHELFMPV_MPV_ARGS", "  --vo=gpu   --profile=fast "),
+            ("SHELFMPV_POSTERS", "off"),
+            ("SHELFMPV_HIDE_SHELVES", " home.ondeck , home.playlists ,"),
+            ("SHELFMPV_QUALITY", "4 Mbps"),
+            ("SHELFMPV_MOUSE", "no"),
+            ("SHELFMPV_SPLASH", "off"),
+            ("SHELFMPV_LOG", "shelfmpv=debug"),
+            ("SHELFMPV_LOG_FILE", "/tmp/shelfmpv.log"),
         ] {
             std::env::set_var(name, value);
         }
@@ -504,22 +504,22 @@ mod tests {
             }
         );
 
-        std::env::set_var("PLEXMPV_POSTERS", "maybe");
+        std::env::set_var("SHELFMPV_POSTERS", "maybe");
         assert!(Options::from_env()
             .unwrap_err()
             .to_string()
             .contains("on or off"));
 
         let names = [
-            "PLEXMPV_MPV",
-            "PLEXMPV_MPV_ARGS",
-            "PLEXMPV_POSTERS",
-            "PLEXMPV_HIDE_SHELVES",
-            "PLEXMPV_QUALITY",
-            "PLEXMPV_MOUSE",
-            "PLEXMPV_SPLASH",
-            "PLEXMPV_LOG",
-            "PLEXMPV_LOG_FILE",
+            "SHELFMPV_MPV",
+            "SHELFMPV_MPV_ARGS",
+            "SHELFMPV_POSTERS",
+            "SHELFMPV_HIDE_SHELVES",
+            "SHELFMPV_QUALITY",
+            "SHELFMPV_MOUSE",
+            "SHELFMPV_SPLASH",
+            "SHELFMPV_LOG",
+            "SHELFMPV_LOG_FILE",
         ];
         for name in names {
             std::env::set_var(name, "");

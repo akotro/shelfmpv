@@ -14,9 +14,9 @@ fn with_config_dir<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
     let _guard = lock();
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("nested").join("config.json");
-    std::env::set_var("PLEXMPV_CONFIG", &path);
+    std::env::set_var("SHELFMPV_CONFIG", &path);
     let result = f(&path);
-    std::env::remove_var("PLEXMPV_CONFIG");
+    std::env::remove_var("SHELFMPV_CONFIG");
     result
 }
 
