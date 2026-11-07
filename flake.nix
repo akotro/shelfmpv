@@ -34,12 +34,18 @@
           )
         );
       toolchainOf = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      buildToolchainOf =
+        pkgs:
+        let
+          t = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain;
+        in
+        pkgs.rust-bin.${t.channel}.latest.minimal.override { inherit (t) targets; };
     in
     {
       packages = forAllSystems (
         pkgs:
         let
-          toolchain = toolchainOf pkgs;
+          toolchain = buildToolchainOf pkgs;
           rustPlatform = pkgs.makeRustPlatform {
             cargo = toolchain;
             rustc = toolchain;
