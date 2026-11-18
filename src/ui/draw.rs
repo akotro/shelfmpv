@@ -61,6 +61,7 @@ const KEYS: [(&str, &str); 20] = [
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     app.hits = Hits::default();
+    theme::set(app.backend());
 
     let transport = app.prompt.is_none() && app.status.is_none() && app.playing.is_some();
     let [header, body, footer] = Layout::vertical([
@@ -98,7 +99,7 @@ const LOGO: [&str; 6] = [
 pub fn splash(frame: &mut Frame, tick: usize, logo: bool) {
     let [header, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(frame.area());
-    let accent = Style::new().fg(theme::ACCENT);
+    let accent = Style::new().fg(theme::accent());
     frame.render_widget(Paragraph::new(Line::styled("▌ ", accent)), header);
     frame.render_widget(
         Paragraph::new(
@@ -133,8 +134,8 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         None => " logs ".to_string(),
     };
     let block = Block::bordered()
-        .border_style(Style::new().fg(theme::RULE))
-        .title(Span::styled(title, Style::new().fg(theme::ACCENT).bold()))
+        .border_style(Style::new().fg(theme::rule()))
+        .title(Span::styled(title, Style::new().fg(theme::accent()).bold()))
         .padding(Padding::new(1, 1, 0, 0));
 
     let records = app.logs.all();
@@ -161,7 +162,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
 fn log_line(record: &crate::logging::Record) -> Line<'_> {
     let level = match record.level {
         tracing::Level::ERROR => ("error", theme::ERROR),
-        tracing::Level::WARN => ("warn ", theme::ACCENT),
+        tracing::Level::WARN => ("warn ", theme::accent()),
         tracing::Level::INFO => ("info ", theme::TEXT),
         tracing::Level::DEBUG => ("debug", theme::MUTED),
         tracing::Level::TRACE => ("trace", theme::FAINT),
@@ -190,7 +191,7 @@ fn ago(since: std::time::Duration) -> String {
 }
 
 fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
-    let mut spans = vec![Span::styled("▌ ", Style::new().fg(theme::ACCENT))];
+    let mut spans = vec![Span::styled("▌ ", Style::new().fg(theme::accent()))];
     let last = app.stack.len().saturating_sub(1);
     let mut trail = Vec::with_capacity(app.stack.len());
     let mut column = spans[0].width() as u16;
@@ -212,7 +213,7 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(filter) = app.screen().and_then(|s| s.filter.as_deref()) {
         spans.push(Span::styled(
             format!("  /{filter}"),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         ));
     }
 
@@ -254,7 +255,7 @@ fn tally(app: &App) -> Line<'static> {
     if app.pending > 0 {
         spans.push(Span::styled(
             format!("{} ", SPINNER[app.tick % SPINNER.len()]),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         ));
     }
     if let Some(screen) = app.screen() {
@@ -288,7 +289,7 @@ fn controlling(names: &[String]) -> Option<Span<'static>> {
         [] => None,
         names => Some(Span::styled(
             format!("◉ {}  ", names.join(", ")),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         )),
     }
 }
@@ -308,7 +309,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         .iter()
         .map(|(keys, what)| {
             Line::from(vec![
-                Span::styled(format!(" {keys:>15}  "), Style::new().fg(theme::ACCENT)),
+                Span::styled(format!(" {keys:>15}  "), Style::new().fg(theme::accent())),
                 Span::styled(*what, Style::new().fg(theme::TEXT)),
             ])
         })
@@ -318,10 +319,10 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
-                .border_style(Style::new().fg(theme::RULE))
+                .border_style(Style::new().fg(theme::rule()))
                 .title(Span::styled(
                     " keys ",
-                    Style::new().fg(theme::ACCENT).bold(),
+                    Style::new().fg(theme::accent()).bold(),
                 )),
         ),
         popup,
@@ -358,7 +359,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         .collect();
     let list = List::new(items)
         .block(Block::new().padding(Padding::new(1, 1, 0, 0)))
-        .highlight_style(Style::new().bg(theme::SURFACE).fg(theme::ACCENT).bold())
+        .highlight_style(Style::new().bg(theme::surface()).fg(theme::accent()).bold())
         .highlight_symbol("▌ ");
 
     frame.render_stateful_widget(list, area, state);
@@ -373,7 +374,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
 fn row_line(row: &Row) -> Line<'_> {
     match row {
         Row::Header { title, key } => Line::from(vec![
-            Span::styled(title.to_uppercase(), Style::new().fg(theme::ACCENT).bold()),
+            Span::styled(title.to_uppercase(), Style::new().fg(theme::accent()).bold()),
             Span::styled(
                 if key.is_some() { "  →" } else { "" },
                 Style::new().fg(theme::FAINT),
@@ -392,7 +393,7 @@ fn row_line(row: &Row) -> Line<'_> {
         } => Line::from(vec![
             Span::styled(
                 if *current { "* " } else { "  " },
-                Style::default().fg(theme::ACCENT),
+                Style::default().fg(theme::accent()),
             ),
             Span::raw(name.clone()),
             Span::styled(format!("  ({kind})"), Style::new().fg(theme::FAINT)),
@@ -408,7 +409,7 @@ fn row_line(row: &Row) -> Line<'_> {
         } => Line::from(vec![
             Span::styled(
                 if *current { "* " } else { "  " },
-                Style::default().fg(theme::ACCENT),
+                Style::default().fg(theme::accent()),
             ),
             Span::styled(title.as_str(), Style::new().fg(theme::TEXT)),
             Span::styled(
@@ -426,7 +427,7 @@ fn marker(item: &Item) -> Span<'static> {
     match item.progress().filter(|p| *p > 0.0) {
         Some(progress) => Span::styled(
             format!("{:>3.0}% ", progress * 100.0),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         ),
         None if item.is_watched() => Span::styled("   ✓ ", Style::new().fg(theme::WATCHED)),
         None => Span::styled("   • ", Style::new().fg(theme::FAINT)),
@@ -436,7 +437,7 @@ fn marker(item: &Item) -> Span<'static> {
 fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let panel = Block::new()
         .borders(Borders::LEFT)
-        .border_style(Style::new().fg(theme::RULE))
+        .border_style(Style::new().fg(theme::rule()))
         .padding(Padding::new(2, 1, 0, 0));
     let inner = panel.inner(area);
     frame.render_widget(panel, area);
@@ -467,7 +468,7 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
     let mut heading = Vec::new();
     if let Some(context) = context(item) {
-        heading.push(Line::styled(context, Style::new().fg(theme::ACCENT)));
+        heading.push(Line::styled(context, Style::new().fg(theme::accent())));
     }
     heading.push(Line::styled(
         item.title.clone().unwrap_or_else(|| "Untitled".to_string()),
@@ -478,7 +479,7 @@ fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
         heading.push(Line::styled(facts, Style::new().fg(theme::MUTED)));
     }
     if let Some(watching) = watching(item) {
-        heading.push(Line::styled(watching, Style::new().fg(theme::ACCENT)));
+        heading.push(Line::styled(watching, Style::new().fg(theme::accent())));
     }
 
     let progress = item.progress().filter(|p| *p > 0.0);
@@ -497,8 +498,8 @@ fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
             LineGauge::default()
                 .filled_symbol("━")
                 .unfilled_symbol("─")
-                .filled_style(Style::new().fg(theme::ACCENT))
-                .unfilled_style(Style::new().fg(theme::RULE))
+                .filled_style(Style::new().fg(theme::accent()))
+                .unfilled_style(Style::new().fg(theme::rule()))
                 .label(Span::styled(
                     format!(" {} left", format_ms(remaining(item))),
                     Style::new().fg(theme::MUTED),
@@ -728,7 +729,7 @@ fn draw_status(frame: &mut Frame, app: &mut App, area: Rect) {
         let marker = if playing.paused { "⏸" } else { "▶" };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {marker} "), Style::new().fg(theme::ACCENT)),
+                Span::styled(format!(" {marker} "), Style::new().fg(theme::accent())),
                 Span::styled(playing.title.as_str(), Style::new().fg(theme::TEXT).bold()),
             ])),
             title,
@@ -746,8 +747,8 @@ fn draw_status(frame: &mut Frame, app: &mut App, area: Rect) {
             LineGauge::default()
                 .filled_symbol("━")
                 .unfilled_symbol("─")
-                .filled_style(Style::new().fg(theme::ACCENT))
-                .unfilled_style(Style::new().fg(theme::RULE))
+                .filled_style(Style::new().fg(theme::accent()))
+                .unfilled_style(Style::new().fg(theme::rule()))
                 .label("")
                 .ratio(ratio),
             bar,
@@ -764,10 +765,10 @@ fn draw_status(frame: &mut Frame, app: &mut App, area: Rect) {
         (Some(prompt), _) => Line::from(vec![
             Span::styled(
                 format!(" {}", prompt.kind.sigil()),
-                Style::new().fg(theme::ACCENT).bold(),
+                Style::new().fg(theme::accent()).bold(),
             ),
             Span::styled(prompt.text.as_str(), Style::new().fg(theme::TEXT)),
-            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+            Span::styled("▏", Style::new().fg(theme::accent())),
         ]),
         (None, Some(status)) => Line::from(Span::styled(
             format!(" {status}"),
