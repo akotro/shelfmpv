@@ -50,7 +50,7 @@
             cargo = toolchain;
             rustc = toolchain;
           };
-          windows = pkgs.pkgsCross.mingwW64;
+          windows = pkgs.pkgsCross.mingw-msvcrt-x86_64;
         in
         rec {
           default = shelfmpv;
@@ -128,7 +128,7 @@
       devShells = forAllSystems (
         pkgs:
         let
-          windows = pkgs.pkgsCross.mingwW64;
+          windows = pkgs.pkgsCross.mingw-msvcrt-x86_64;
         in
         {
           default = pkgs.mkShell {
