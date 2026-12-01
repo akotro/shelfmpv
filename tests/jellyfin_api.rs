@@ -474,12 +474,12 @@ async fn marking_is_a_post_and_unmarking_a_delete() {
 }
 
 #[tokio::test]
-async fn artwork_is_asked_for_at_a_rounded_width() {
+async fn artwork_is_asked_for_at_a_rounded_height() {
     let stub = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/Items/m1/Images/Primary"))
         .and(query_param("tag", "abc"))
-        .and(query_param("maxWidth", "480"))
+        .and(query_param("maxHeight", "480"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"jpeg".to_vec()))
         .expect(1)
         .mount(&stub)

@@ -26,7 +26,7 @@ const SESSIONS: &str = "/Sessions";
 const ACTIVE_WITHIN_SECS: &str = "960";
 
 // The server caches every exact size asked for; rounding up keeps a resize free.
-const WIDTHS: [u32; 8] = [160, 240, 320, 480, 640, 960, 1280, 1920];
+const SIZES: [u32; 8] = [160, 240, 320, 480, 640, 960, 1280, 1920];
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -185,10 +185,10 @@ impl Answer {
 }
 
 fn quantised(pixels: u32) -> u32 {
-    WIDTHS
+    SIZES
         .into_iter()
-        .find(|&width| width >= pixels)
-        .unwrap_or(WIDTHS[WIDTHS.len() - 1])
+        .find(|&size| size >= pixels)
+        .unwrap_or(SIZES[SIZES.len() - 1])
 }
 
 impl Server {
@@ -573,14 +573,14 @@ impl Server {
         format!("{}{path}", self.base)
     }
 
-    /// Only a width: giving both makes the server re-encode the whole image. The larger
-    /// side is asked for, so a tall frame is never short.
+    /// Only a height: giving both makes the server re-encode the whole image. The larger
+    /// side is asked for, so the picture covers the box whichever way it is turned, as Plex's does.
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
         let path = art.as_str();
         let bytes = self
             .get(path)
-            .query(&[("maxWidth", quantised(width.max(height))), ("quality", 90)])
+            .query(&[("maxHeight", quantised(width.max(height))), ("quality", 90)])
             .send()
             .await
             .with_context(|| format!("GET {path}"))?
