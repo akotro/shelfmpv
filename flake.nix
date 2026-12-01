@@ -45,21 +45,35 @@
       packages = forAllSystems (
         pkgs:
         let
-          toolchain = buildToolchainOf pkgs;
-          rustPlatform = pkgs.makeRustPlatform {
-            cargo = toolchain;
-            rustc = toolchain;
-          };
-          windows = pkgs.pkgsCross.mingw-msvcrt-x86_64;
-        in
-        rec {
-          default = shelfmpv;
-          shelfmpv = rustPlatform.buildRustPackage {
-            pname = "shelfmpv";
-            version = "0.1.0";
-            src = ./.;
-            cargoLock.lockFile = ./Cargo.lock;
+          build =
+            target: attrs:
+            (target.makeRustPlatform {
+              cargo = buildToolchainOf pkgs;
+              rustc = buildToolchainOf pkgs;
+            }).buildRustPackage
+              (
+                finalAttrs:
+                {
+                  pname = "shelfmpv";
+                  version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
+                  src = ./.;
+                  cargoLock.lockFile = ./Cargo.lock;
+                  doCheck = false;
 
+                  meta = {
+                    description = "A TUI for browsing Plex/Jellyfin and playing in mpv";
+                    mainProgram = finalAttrs.pname;
+                    license = pkgs.lib.licenses.gpl3Plus;
+                  };
+                }
+                // attrs
+              );
+
+          static = target: build target { RUSTFLAGS = "-C target-feature=+crt-static"; };
+          windows = pkgs.pkgsCross.mingw-msvcrt-x86_64;
+
+          shelfmpv = build pkgs {
+            doCheck = true;
             preCheck = "export HOME=$TMPDIR";
             useNextest = true;
 
@@ -69,29 +83,22 @@
             postInstall = ''
               wrapProgram $out/bin/shelfmpv --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.mpv ]}
             '';
-
-            meta = {
-              description = "A TUI for browsing Plex/Jellyfin and playing in mpv";
-              mainProgram = "shelfmpv";
-              license = pkgs.lib.licenses.gpl3Plus;
-              platforms = pkgs.lib.platforms.unix;
-            };
           };
 
-          shelfmpv-windows =
-            (windows.makeRustPlatform {
-              cargo = toolchain;
-              rustc = toolchain;
-            }).buildRustPackage
-              {
-                pname = "shelfmpv";
-                version = "0.1.0";
-                src = ./.;
-                cargoLock.lockFile = ./Cargo.lock;
-                buildInputs = [ windows.windows.pthreads ];
-                doCheck = false;
-                meta.mainProgram = "shelfmpv";
-              };
+          shelfmpv-windows = build windows { buildInputs = [ windows.windows.pthreads ]; };
+        in
+        {
+          default = shelfmpv;
+          inherit shelfmpv shelfmpv-windows;
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          release = pkgs.runCommand "shelfmpv-release" { nativeBuildInputs = [ pkgs.zip ]; } ''
+            mkdir $out && cd $out
+            tar -czf shelfmpv-x86_64-unknown-linux-musl.tar.gz -C ${static pkgs.pkgsCross.musl64}/bin shelfmpv
+            tar -czf shelfmpv-aarch64-unknown-linux-musl.tar.gz -C ${static pkgs.pkgsCross.aarch64-multiplatform-musl}/bin shelfmpv
+            zip -j shelfmpv-x86_64-pc-windows-gnu.zip ${shelfmpv-windows}/bin/shelfmpv.exe
+            sha256sum * > SHA256SUMS
+          '';
         }
       );
 

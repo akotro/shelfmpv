@@ -332,7 +332,7 @@ impl Mpv {
 
         let child = command
             .spawn()
-            .context("could not start mpv - is it installed?")?;
+            .context("could not start mpv - is it installed? See https://mpv.io/installation/")?;
         let mut mpv = Self { child, socket };
 
         let socket = mpv.socket.clone();

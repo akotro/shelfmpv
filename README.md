@@ -43,8 +43,9 @@ from Wikimedia Commons.
 
 ## Requirements
 
-None to try it: the Nix package brings its own mpv, used only when there is no `mpv` on
-`PATH` and no `--mpv` given. Either way mpv reads your own `mpv.conf`.
+[mpv](https://mpv.io/installation/). The install scripts offer to install it, and the Nix
+package brings its own, used only when there is no `mpv` on `PATH` and no `--mpv` given.
+Either way mpv reads your own `mpv.conf`.
 
 To be cast to from Plex, shelfmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
 needs no ports: its controllers reach shelfmpv through the server, over the connection
@@ -56,6 +57,24 @@ networking.firewall.allowedTCPPorts = [ 32500 ];
 ```
 
 ## Install
+
+Linux and macOS:
+
+```
+curl -fsSL https://git.akotro.dev/akotro/shelfmpv/raw/branch/main/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```
+irm https://git.akotro.dev/akotro/shelfmpv/raw/branch/main/install.ps1 | iex
+```
+
+On Linux and Windows this downloads the latest release. macOS has no prebuilt binary yet, so
+the script builds it with `cargo install`, which needs [Rust](https://rustup.rs).
+`SHELFMPV_INSTALL_DIR` changes where the Linux binary goes, `~/.local/bin` by default.
+
+With Nix:
 
 ```
 nix run git+https://git.akotro.dev/akotro/shelfmpv.git
