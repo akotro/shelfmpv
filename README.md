@@ -2,6 +2,29 @@
 
 A terminal UI for browsing Plex or Jellyfin and playing it in mpv.
 
+<table>
+  <tr>
+    <th>Plex</th>
+    <th>Jellyfin</th>
+  </tr>
+  <tr>
+    <td width="50%"><a href="screenshots/home-plex.png"><img src="screenshots/home-plex.png" alt="Home on Plex"></a></td>
+    <td width="50%"><a href="screenshots/home-jellyfin.png"><img src="screenshots/home-jellyfin.png" alt="Home on Jellyfin"></a></td>
+  </tr>
+  <tr>
+    <td><a href="screenshots/library-plex.png"><img src="screenshots/library-plex.png" alt="A Plex library"></a></td>
+    <td><a href="screenshots/library-jellyfin.png"><img src="screenshots/library-jellyfin.png" alt="A Jellyfin library"></a></td>
+  </tr>
+  <tr>
+    <td><a href="screenshots/episodes-plex.png"><img src="screenshots/episodes-plex.png" alt="A season on Plex"></a></td>
+    <td><a href="screenshots/episodes-jellyfin.png"><img src="screenshots/episodes-jellyfin.png" alt="A season on Jellyfin"></a></td>
+  </tr>
+</table>
+
+More in [screenshots](screenshots). The library shown is public domain films, the
+1954 *Sherlock Holmes* and the Blender Foundation's open movies (CC BY), with artwork
+from Wikimedia Commons.
+
 ## Features
 
 - Customisable [home screen](#home-screen) for libraries and shelves.
