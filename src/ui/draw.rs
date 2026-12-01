@@ -648,8 +648,10 @@ fn rate(kbps: i64, music: bool) -> String {
 
 fn context(item: &Item) -> Option<String> {
     let show = item.grandparent_title.as_deref()?;
-    match (item.parent_index, item.index) {
-        (Some(season), Some(episode)) => Some(format!("{show} · S{season:02}E{episode:02}")),
+    match (item.kind.as_deref(), item.parent_index, item.index) {
+        (Some("episode"), Some(season), Some(episode)) => {
+            Some(format!("{show} · S{season:02}E{episode:02}"))
+        }
         _ => Some(show.to_string()),
     }
 }
@@ -1360,6 +1362,22 @@ mod tests {
         assert_eq!(facts(&show), "show · 2022 · 1h00m · 46/47 watched");
 
         assert_eq!(facts(&Item::default()), "");
+    }
+
+    #[test]
+    fn only_an_episode_is_numbered_by_season() {
+        let item = |kind: &str| Item {
+            kind: Some(kind.into()),
+            grandparent_title: Some("Annahstasia".into()),
+            parent_index: Some(1),
+            index: Some(4),
+            ..Default::default()
+        };
+        assert_eq!(
+            context(&item("episode")).as_deref(),
+            Some("Annahstasia · S01E04")
+        );
+        assert_eq!(context(&item("track")).as_deref(), Some("Annahstasia"));
     }
 
     #[test]
