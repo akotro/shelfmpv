@@ -202,6 +202,12 @@ async fn a_library_page_names_its_type_and_pages_in_the_query() {
             .contains("MediaSources"),
         "a listing never pays for every file being resolved"
     );
+    assert!(
+        query(&request, "fields")
+            .unwrap_or_default()
+            .contains("Overview"),
+        "the detail pane has a summary to show"
+    );
 }
 
 #[tokio::test]

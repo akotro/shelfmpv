@@ -459,7 +459,7 @@ impl From<Item> for media::Item {
             duration_ms: media
                 .iter()
                 .find_map(|media| media.duration_ms)
-                .or(wire.run_time_ticks.map(ms)),
+                .or(wire.run_time_ticks.filter(|&t| t > 0).map(ms)),
             offset_ms: user.playback_position_ticks.filter(|&t| t > 0).map(ms),
             play_count,
             leaves: wire.recursive_item_count,
@@ -741,6 +741,15 @@ mod tests {
         .expect("parses");
         let item = media::Item::from(wire);
         assert_eq!((item.leaves, item.played_leaves), (Some(10), Some(7)));
+    }
+
+    #[test]
+    fn a_series_with_no_runtime_has_no_duration() {
+        let wire: Item = serde_json::from_value(serde_json::json!({
+            "Id": "s1", "Type": "Series", "RunTimeTicks": 0
+        }))
+        .expect("parses");
+        assert_eq!(media::Item::from(wire).duration_ms, None);
     }
 
     #[test]

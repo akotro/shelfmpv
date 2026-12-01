@@ -11,7 +11,7 @@ use crate::media::{Art, Listing, Page, PageItems, Section, Shelf};
 
 pub const CLIENT: &str = "shelfmpv";
 
-const LISTING_FIELDS: &str = "RecursiveItemCount,ChildCount,DateCreated";
+const LISTING_FIELDS: &str = "RecursiveItemCount,ChildCount,DateCreated,Overview";
 // `MediaSources` makes the server resolve every item's files; only for bounded lists.
 pub(super) const DESCRIBED_FIELDS: &str =
     "RecursiveItemCount,ChildCount,DateCreated,MediaSources,MediaStreams";
