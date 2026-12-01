@@ -1,3 +1,4 @@
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::Style;
@@ -84,6 +85,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.help {
         draw_help(frame, body);
+    }
+    skip_after_vs16(frame.buffer_mut());
+}
+
+// ponytail: ratatui-core 0.1.2 writes the column after a VS16 emoji such as ❤️ without
+// moving the cursor first, which shifts the rest of the row on terminals that draw the
+// emoji two wide (kitty, ghostty) and strands its last character. A skipped column forces
+// the move. Drop this once a ratatui-core release has upstream's fix.
+fn skip_after_vs16(buffer: &mut Buffer) {
+    for i in 1..buffer.content.len() {
+        if buffer.content[i - 1].symbol().contains('\u{FE0F}') {
+            buffer.content[i].diff_option = CellDiffOption::Skip;
+        }
     }
 }
 
@@ -1362,6 +1376,19 @@ mod tests {
         assert_eq!(facts(&show), "show · 2022 · 1h00m · 46/47 watched");
 
         assert_eq!(facts(&Item::default()), "");
+    }
+
+    #[test]
+    fn the_column_after_a_vs16_emoji_is_never_written() {
+        let area = Rect::new(0, 0, 10, 1);
+        let before = Buffer::with_lines(["abcdefghij"]);
+        let mut after = Buffer::empty(area);
+        after.set_string(0, 0, "\u{2764}\u{FE0F} Tracks", Style::new());
+        skip_after_vs16(&mut after);
+
+        let written: Vec<u16> = before.diff(&after).iter().map(|(x, _, _)| *x).collect();
+        assert!(!written.contains(&1), "{written:?}");
+        assert!(written.contains(&2), "{written:?}");
     }
 
     #[test]
