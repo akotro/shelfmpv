@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: ["dev", "main"]
+    tags: ["v*"]
   pull_request:
     branches: ["dev", "main"]
   workflow_dispatch:
@@ -26,3 +27,40 @@ jobs:
         run: |
           nix develop --command nix-fast-build --skip-cached --no-nom
           cat $FORGEJO_STEP_SUMMARY
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: [nix-ci]
+    steps:
+      - uses: https://git.akotro.dev/actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check tag matches Cargo.toml
+        run: test "$GITHUB_REF_NAME" = "v$(nix eval --raw .#shelfmpv.version)"
+
+      - name: Build
+        run: nix build .#release
+
+      - name: Create release
+        env:
+          TOKEN: ${{ secrets.FJ_TOKEN }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          previous=$(git describe --tags --abbrev=0 --match 'v*' "$tag^" 2>/dev/null || true)
+          {
+            echo "## Changes since ${previous:-the first commit}"
+            echo
+            git log --no-merges --invert-grep --grep '^release: ' --format='- %s (%h, %ae)' "${previous:+$previous..}$tag"
+          } > notes.md
+          nix shell nixpkgs#jq nixpkgs#curl --command sh -c '
+            api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
+            id=$(jq -n --arg tag "$1" --rawfile body notes.md "{tag_name: \$tag, name: \$tag, body: \$body}" |
+              curl -sSf -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" --data @- "$api" |
+              jq -r .id)
+            for f in result/*; do
+              curl -sSf -H "Authorization: token $TOKEN" -F "attachment=@$f" "$api/$id/assets?name=${f##*/}" >/dev/null
+            done
+          ' sh "$tag"
