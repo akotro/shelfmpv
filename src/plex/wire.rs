@@ -284,6 +284,23 @@ struct Metadata {
     #[serde(default, deserialize_with = "de::opt_i64")]
     added_at: Option<i64>,
 
+    #[serde(default, rename = "Genre")]
+    genre: Vec<Tag>,
+    #[serde(default, rename = "Director")]
+    director: Vec<Tag>,
+    #[serde(default, rename = "Writer")]
+    writer: Vec<Tag>,
+    #[serde(default, rename = "Role")]
+    role: Vec<Tag>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    content_rating: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    tagline: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    originally_available_at: Option<String>,
+    #[serde(default, rename = "Rating")]
+    rating: Vec<Rating>,
+
     #[serde(default, deserialize_with = "de::opt_string")]
     thumb: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -300,6 +317,43 @@ struct Metadata {
     user: Option<User>,
     #[serde(default, rename = "Player")]
     player: Option<Player>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Tag {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    tag: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    role: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Rating {
+    #[serde(default, deserialize_with = "de::opt_string")]
+    image: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_f64")]
+    value: Option<f64>,
+    #[serde(default, rename = "type", deserialize_with = "de::opt_string")]
+    kind: Option<String>,
+}
+
+impl Rating {
+    // Every source is out of ten; the image names the source, not `type`.
+    fn shown(&self) -> Option<String> {
+        let value = self.value?;
+        let source = self.image.as_deref()?.split("://").next()?;
+        Some(match (source, self.kind.as_deref()) {
+            ("imdb", _) => format!("IMDb {value:.1}"),
+            ("themoviedb", _) => format!("TMDB {value:.1}"),
+            ("rottentomatoes", Some("audience")) => format!("RT audience {:.0}%", value * 10.0),
+            ("rottentomatoes", _) => format!("RT {:.0}%", value * 10.0),
+            _ => return None,
+        })
+    }
+}
+
+fn names(tags: Vec<Tag>) -> Vec<String> {
+    tags.into_iter().filter_map(|tag| tag.tag).collect()
 }
 
 impl From<Metadata> for media::Item {
@@ -329,6 +383,23 @@ impl From<Metadata> for media::Item {
             smart: wire.smart,
             last_played_at: wire.last_viewed_at,
             added_at: wire.added_at,
+            genres: names(wire.genre),
+            directors: names(wire.director),
+            writers: names(wire.writer),
+            cast: wire
+                .role
+                .into_iter()
+                .filter_map(|tag| {
+                    Some(media::Credit {
+                        name: tag.tag?,
+                        role: tag.role,
+                    })
+                })
+                .collect(),
+            content_rating: wire.content_rating,
+            tagline: wire.tagline,
+            released: wire.originally_available_at,
+            ratings: wire.rating.iter().filter_map(Rating::shown).collect(),
             poster: wire.thumb.map(media::Art::new),
             backdrop: wire.art.map(media::Art::new),
             mosaic: wire.composite.map(media::Art::new),
@@ -789,5 +860,54 @@ mod tests {
         assert!(container.items.is_empty());
         assert!(container.directories.is_empty());
         assert!(container.hubs.is_empty());
+    }
+
+    #[test]
+    fn a_movie_carries_its_credits_and_every_rating_source() {
+        let container = Container::parse(
+            r#"{"MediaContainer":{"size":1,"Metadata":[
+                {"type":"movie","title":"Aladdin","ratingKey":"65547","contentRating":"G",
+                 "tagline":"Imagine if you had three wishes.","originallyAvailableAt":"1992-11-25",
+                 "Genre":[{"tag":"Animation"}],
+                 "Director":[{"tag":"Ron Clements"}],
+                 "Writer":[{"tag":"Ted Elliott"}],
+                 "Role":[{"tag":"Scott Weinger","role":"Aladdin (voice)"},{"tag":"Linda Larkin"}],
+                 "Rating":[
+                    {"image":"imdb://image.rating","value":"8.0","type":"audience"},
+                    {"image":"rottentomatoes://image.rating.ripe","value":9.5,"type":"critic"},
+                    {"image":"rottentomatoes://image.rating.upright","value":9.2,"type":"audience"},
+                    {"image":"themoviedb://image.rating","value":7.7,"type":"audience"},
+                    {"image":"someone://image.rating","value":5,"type":"audience"}]}
+            ]}}"#,
+        )
+        .expect("a movie");
+
+        let movie = container.items.first().expect("one movie");
+        assert_eq!(movie.genres, ["Animation"]);
+        assert_eq!(movie.directors, ["Ron Clements"]);
+        assert_eq!(movie.writers, ["Ted Elliott"]);
+        assert_eq!(
+            movie.cast,
+            [
+                media::Credit {
+                    name: "Scott Weinger".into(),
+                    role: Some("Aladdin (voice)".into())
+                },
+                media::Credit {
+                    name: "Linda Larkin".into(),
+                    role: None
+                },
+            ]
+        );
+        assert_eq!(movie.content_rating.as_deref(), Some("G"));
+        assert_eq!(
+            movie.tagline.as_deref(),
+            Some("Imagine if you had three wishes.")
+        );
+        assert_eq!(movie.released.as_deref(), Some("1992-11-25"));
+        assert_eq!(
+            movie.ratings,
+            ["IMDb 8.0", "RT 95%", "RT audience 92%", "TMDB 7.7"]
+        );
     }
 }

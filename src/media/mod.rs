@@ -251,6 +251,17 @@ pub struct Item {
     pub last_played_at: Option<i64>,
     pub added_at: Option<i64>,
 
+    pub genres: Vec<String>,
+    pub directors: Vec<String>,
+    pub writers: Vec<String>,
+    pub cast: Vec<Credit>,
+    pub content_rating: Option<String>,
+    pub tagline: Option<String>,
+    /// `YYYY-MM-DD`.
+    pub released: Option<String>,
+    /// Ready to show, e.g. `IMDb 8.0`, `RT 95%`.
+    pub ratings: Vec<String>,
+
     pub poster: Option<Art>,
     pub backdrop: Option<Art>,
     pub mosaic: Option<Art>,
@@ -350,6 +361,12 @@ impl Item {
             .find(|stream| stream.selected == Some(true))
             .or_else(|| audio().next())
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Credit {
+    pub name: String,
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

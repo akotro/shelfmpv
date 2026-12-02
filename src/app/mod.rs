@@ -210,12 +210,14 @@ impl App {
             return;
         }
         // Ask only where the listing is known to leave something out: a file without
-        // streams, or a container whose leaf count the listing did not carry (albums
-        // do not carry one; shows and seasons do).
-        let missing = match item.best_media() {
-            Some(_) => item.video_stream().is_none() && item.audio_stream().is_none(),
-            None => item.leaves.is_none(),
-        };
+        // streams, a container whose leaf count the listing did not carry (albums do
+        // not carry one; shows and seasons do), or credits listings never carry whole.
+        let credited = matches!(item.kind.as_deref(), Some("movie" | "show" | "episode"));
+        let missing = credited
+            || match item.best_media() {
+                Some(_) => item.video_stream().is_none() && item.audio_stream().is_none(),
+                None => item.leaves.is_none(),
+            };
         if !missing {
             return;
         }
@@ -238,7 +240,10 @@ impl App {
 
             // Children leave the streams out unless asked for, and an item with no file
             // is described by what it is made of.
-            let contents = match item.best_media().is_none() && item.leaves.is_some() {
+            let contents = match item.best_media().is_none()
+                && item.leaves.is_some()
+                && item.kind.as_deref() != Some("show")
+            {
                 true => match server.children_described(&key).await {
                     Ok(container) => container.items,
                     Err(e) => {
@@ -1840,7 +1845,7 @@ mod tests {
             source: Source::Listing(Listing::new("/hubs/continueWatching")),
             page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
-                    {"type":"episode","title":"Cautionary Tale","ratingKey":"31000",
+                    {"type":"clip","title":"Cautionary Tale","ratingKey":"31000",
                      "Media":[{"width":3840,"height":1920,"videoCodec":"hevc",
                                "container":"mkv","Part":[{"size":6553600000,"Stream":[
                                    {"streamType":1,"codec":"hevc","DOVIPresent":true,
@@ -1860,7 +1865,7 @@ mod tests {
             source: Source::Section("2".into()),
             page: page(
                 r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
-                    {"type":"show","title":"Slow Horses","ratingKey":"40000",
+                    {"type":"season","title":"Season 1","ratingKey":"40000",
                      "leafCount":36,"viewedLeafCount":30}
                 ]}}"#,
             ),

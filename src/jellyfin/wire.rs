@@ -81,6 +81,17 @@ pub struct Item {
     pub user_data: Option<UserData>,
 
     #[serde(default, deserialize_with = "nullable")]
+    pub genres: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub people: Vec<Person>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub taglines: Vec<String>,
+    pub official_rating: Option<String>,
+    pub community_rating: Option<f64>,
+    pub critic_rating: Option<f64>,
+    pub premiere_date: Option<String>,
+
+    #[serde(default, deserialize_with = "nullable")]
     pub image_tags: HashMap<String, String>,
     #[serde(default, deserialize_with = "nullable")]
     pub backdrop_image_tags: Vec<String>,
@@ -94,6 +105,15 @@ pub struct Item {
 
     // Absent unless asked for; not the same as there being none.
     pub media_sources: Option<Vec<MediaSource>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Person {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    #[serde(rename = "Type")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -440,6 +460,34 @@ impl From<Item> for media::Item {
             (None, Some(true)) => Some(1),
             (count, _) => count,
         };
+        let credited = |kinds: &[&str]| -> Vec<&Person> {
+            wire.people
+                .iter()
+                .filter(|p| p.name.is_some() && kinds.contains(&p.kind.as_deref().unwrap_or("")))
+                .collect()
+        };
+        let named = |kinds: &[&str]| -> Vec<String> {
+            credited(kinds)
+                .into_iter()
+                .filter_map(|p| p.name.clone())
+                .collect()
+        };
+        let directors = named(&["Director"]);
+        let writers = named(&["Writer"]);
+        let cast = credited(&["Actor", "GuestStar"])
+            .into_iter()
+            .map(|p| media::Credit {
+                name: p.name.clone().unwrap_or_default(),
+                role: p.role.clone().filter(|role| !role.is_empty()),
+            })
+            .collect();
+        let ratings = [
+            wire.community_rating.map(|r| format!("★ {r:.1}")),
+            wire.critic_rating.map(|r| format!("Critics {r:.0}%")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
         Self {
             path: wire.id.as_ref().map(|id| format!("/Items?ids={id}")),
@@ -470,6 +518,16 @@ impl From<Item> for media::Item {
             smart: None,
             last_played_at: user.last_played_date.as_deref().and_then(unix_seconds),
             added_at: wire.date_created.as_deref().and_then(unix_seconds),
+            genres: wire.genres,
+            directors,
+            writers,
+            cast,
+            content_rating: wire.official_rating,
+            tagline: wire.taglines.into_iter().next(),
+            released: wire
+                .premiere_date
+                .and_then(|date| date.get(..10).map(str::to_string)),
+            ratings,
             poster,
             backdrop,
             mosaic: None,
@@ -946,5 +1004,45 @@ mod tests {
         let wire: Session =
             serde_json::from_value(serde_json::json!({ "UserName": "ana" })).expect("parses");
         assert!(wire.playing().is_none());
+    }
+
+    #[test]
+    fn people_are_split_into_directors_writers_and_cast() {
+        let wire: Item = serde_json::from_value(serde_json::json!({
+            "Id": "m1", "Type": "Movie", "Name": "Heat",
+            "OfficialRating": "R", "CommunityRating": 8.2, "CriticRating": 87.0,
+            "PremiereDate": "1995-12-15T00:00:00.0000000Z",
+            "Taglines": ["A Los Angeles crime saga."],
+            "Genres": ["Action", "Crime"],
+            "People": [
+                { "Name": "Michael Mann", "Role": null, "Type": "Director" },
+                { "Name": "Michael Mann", "Role": "", "Type": "Writer" },
+                { "Name": "Al Pacino", "Role": "Lt. Vincent Hanna", "Type": "Actor" },
+                { "Name": "Someone", "Role": "Guest", "Type": "GuestStar" },
+                { "Name": "Elliot Goldenthal", "Type": "Composer" }
+            ]
+        }))
+        .expect("parses");
+        let item = media::Item::from(wire);
+        assert_eq!(item.directors, ["Michael Mann"]);
+        assert_eq!(item.writers, ["Michael Mann"]);
+        assert_eq!(
+            item.cast,
+            [
+                media::Credit {
+                    name: "Al Pacino".into(),
+                    role: Some("Lt. Vincent Hanna".into())
+                },
+                media::Credit {
+                    name: "Someone".into(),
+                    role: Some("Guest".into())
+                },
+            ]
+        );
+        assert_eq!(item.genres, ["Action", "Crime"]);
+        assert_eq!(item.content_rating.as_deref(), Some("R"));
+        assert_eq!(item.tagline.as_deref(), Some("A Los Angeles crime saga."));
+        assert_eq!(item.released.as_deref(), Some("1995-12-15"));
+        assert_eq!(item.ratings, ["★ 8.2", "Critics 87%"]);
     }
 }

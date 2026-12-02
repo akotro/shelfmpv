@@ -388,7 +388,10 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
 fn row_line(row: &Row) -> Line<'_> {
     match row {
         Row::Header { title, key } => Line::from(vec![
-            Span::styled(title.to_uppercase(), Style::new().fg(theme::accent()).bold()),
+            Span::styled(
+                title.to_uppercase(),
+                Style::new().fg(theme::accent()).bold(),
+            ),
             Span::styled(
                 if key.is_some() { "  →" } else { "" },
                 Style::new().fg(theme::FAINT),
@@ -488,23 +491,36 @@ fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
         item.title.clone().unwrap_or_else(|| "Untitled".to_string()),
         Style::new().fg(theme::TEXT).bold(),
     ));
-    let facts = facts(item);
-    if !facts.is_empty() {
-        heading.push(Line::styled(facts, Style::new().fg(theme::MUTED)));
+    for line in [
+        facts(item),
+        item.ratings.join(" · "),
+        item.genres.join(" · "),
+    ] {
+        if !line.is_empty() {
+            heading.push(Line::styled(line, Style::new().fg(theme::MUTED)));
+        }
+    }
+    let specs = specs(item, contents);
+    if !specs.is_empty() {
+        heading.push(Line::styled(
+            specs.join("  "),
+            Style::new().fg(theme::FAINT),
+        ));
     }
     if let Some(watching) = watching(item) {
         heading.push(Line::styled(watching, Style::new().fg(theme::accent())));
     }
 
+    let heading = Paragraph::new(Text::from(heading)).wrap(Wrap { trim: false });
     let progress = item.progress().filter(|p| *p > 0.0);
     let [top, bar, body] = Layout::vertical([
-        Constraint::Length(heading.len() as u16 + 1),
+        Constraint::Length(heading.line_count(area.width) as u16 + 1),
         Constraint::Length(if progress.is_some() { 2 } else { 0 }),
         Constraint::Min(0),
     ])
     .areas(area);
 
-    frame.render_widget(Paragraph::new(Text::from(heading)), top);
+    frame.render_widget(heading, top);
 
     if let Some(progress) = progress {
         let [line, _] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bar);
@@ -524,24 +540,59 @@ fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
     }
 
     let mut lines = Vec::new();
+    if let Some(tagline) = item.tagline.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(Line::styled(
+            tagline.to_string(),
+            Style::new().fg(theme::MUTED).italic(),
+        ));
+        lines.push(Line::default());
+    }
     if let Some(summary) = item.summary.as_deref().filter(|s| !s.is_empty()) {
         lines.push(Line::styled(
             summary.to_string(),
             Style::new().fg(theme::TEXT),
         ));
     }
-    let specs = specs(item, contents);
-    if !specs.is_empty() {
+    let credits = credits(item);
+    if !credits.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::styled(
-            specs.join("  "),
-            Style::new().fg(theme::FAINT),
-        ));
+        lines.extend(credits.into_iter().map(|(label, names)| {
+            Line::from(vec![
+                Span::styled(format!("{label} "), Style::new().fg(theme::MUTED)),
+                Span::styled(names, Style::new().fg(theme::TEXT)),
+            ])
+        }));
     }
     frame.render_widget(
         Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
         body,
     );
+}
+
+const CREDITED: usize = 6;
+
+fn credits(item: &Item) -> Vec<(&'static str, String)> {
+    let cast = item.cast.iter().map(|credit| match &credit.role {
+        Some(role) => format!("{} ({role})", credit.name),
+        None => credit.name.clone(),
+    });
+    [
+        ("Directed by", listed(item.directors.iter().cloned())),
+        ("Written by", listed(item.writers.iter().cloned())),
+        ("Starring", listed(cast)),
+    ]
+    .into_iter()
+    .filter(|(_, names)| !names.is_empty())
+    .collect()
+}
+
+fn listed(names: impl ExactSizeIterator<Item = String>) -> String {
+    let more = names.len() > CREDITED;
+    let mut shown: Vec<String> = names.take(CREDITED).collect();
+    if more {
+        shown.push("…".into());
+    }
+    shown.join(", ")
 }
 
 fn described<'a>(listed: &'a Item, details: &'a Details) -> (&'a Item, &'a [Item]) {
@@ -679,8 +730,13 @@ fn facts(item: &Item) -> String {
     if let Some(kind) = item.kind.as_deref() {
         parts.push(kind.to_string());
     }
-    if let Some(year) = item.year {
-        parts.push(year.to_string());
+    match (item.kind.as_deref(), &item.released, item.year) {
+        (Some("episode"), Some(aired), _) => parts.push(aired.clone()),
+        (_, _, Some(year)) => parts.push(year.to_string()),
+        _ => {}
+    }
+    if let Some(rating) = &item.content_rating {
+        parts.push(rating.clone());
     }
     if item.duration_ms.is_some() {
         parts.push(format_ms(item.duration_ms));
@@ -933,7 +989,7 @@ mod tests {
 
     use super::*;
     use crate::details::Detail;
-    use crate::media::{Player, User};
+    use crate::media::{Credit, Player, User};
 
     fn drawn(listed: &Item, details: &Details) -> Vec<String> {
         let (item, contents) = described(listed, details);
@@ -947,6 +1003,44 @@ mod tests {
             contents,
         };
         details.insert(key.to_string(), detail);
+    }
+
+    #[test]
+    fn credits_name_the_first_few_and_say_when_there_are_more() {
+        let item = Item {
+            directors: vec!["Michael Mann".into()],
+            cast: (1..=CREDITED + 1)
+                .map(|n| Credit {
+                    name: format!("Actor {n}"),
+                    role: (n == 1).then(|| "Hanna".into()),
+                })
+                .collect(),
+            ..Item::default()
+        };
+        let starring = (2..=CREDITED)
+            .map(|n| format!(", Actor {n}"))
+            .collect::<String>();
+        assert_eq!(
+            credits(&item),
+            [
+                ("Directed by", "Michael Mann".to_string()),
+                ("Starring", format!("Actor 1 (Hanna){starring}, …")),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_episode_says_when_it_aired_and_a_movie_its_year() {
+        let mut item = Item {
+            kind: Some("episode".into()),
+            year: Some(2024),
+            released: Some("2024-03-02".into()),
+            content_rating: Some("TV-MA".into()),
+            ..Item::default()
+        };
+        assert_eq!(facts(&item), "episode · 2024-03-02 · TV-MA");
+        item.kind = Some("movie".into());
+        assert_eq!(facts(&item), "movie · 2024 · TV-MA");
     }
 
     #[test]
