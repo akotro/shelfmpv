@@ -133,6 +133,13 @@ class Server(Backend):
         return self.machine.succeed(command + shlex.quote(self.base + path))
 
     def get(self, path: str) -> object:
+        # Jellyfin cuts a body short when it holds a NaN or infinite number, such as a
+        # conversion's progress just after it starts, so a broken body is asked again.
+        for _ in range(5):
+            try:
+                return cast(object, json.loads(self.request("GET", path)))
+            except json.JSONDecodeError:
+                self.machine.sleep(1)
         return cast(object, json.loads(self.request("GET", path)))
 
     def sign_in(self, device: str) -> SignedIn:
