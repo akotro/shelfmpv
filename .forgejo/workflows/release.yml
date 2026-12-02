@@ -12,6 +12,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check tag matches Cargo.toml
+        run: test "$FORGEJO_REF_NAME" = "v$(nix eval --raw .#shelfmpv.version)"
+
       - name: Build
         run: nix build .#release
 
