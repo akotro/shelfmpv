@@ -27,34 +27,28 @@ from Wikimedia Commons.
 
 ## Features
 
-- Customisable [home screen](#home-screen) for libraries and shelves.
 - Direct play in mpv, resuming where you left off.
 - Progress reporting to the server.
 - Audio and subtitle track syncing with the server backend.
+- Skippable markers (intros/credits etc.) support.
 - Seasons, playlists and albums are loaded into mpv's playlist with gapless playback support.
 - Mark watched and unwatched from the list.
 - Currently playing dashboard.
-- [Skippable](#skipping-intros-and-credits) markers support: mpv shows a prompt and seeking forward confirms the skip.
-- Auto refresh
-- Acts as a cast target with an optional headless mode.
-- Mouse support.
 - Transcoding support with selectable quality profiles.
+- Acts as a cast target with an optional headless mode.
 - Switch between different servers across both Plex and Jellyfin
+- Auto refresh
+- Customisable home screen for libraries and shelves.
+- Mouse support.
 
 ## Requirements
 
-[mpv](https://mpv.io/installation/). The install scripts offer to install it, and the Nix
-package brings its own, used only when there is no `mpv` on `PATH` and no `--mpv` given.
+[mpv](https://mpv.io/installation/). The install scripts offer to install it, and the Nix package's
+bundled mpv is used only when there is no `mpv` on `PATH` and no `--mpv` given.
 Either way mpv reads your own `mpv.conf`.
 
-To be cast to from Plex, shelfmpv needs inbound UDP `32412` and TCP `32500`. Jellyfin
-needs no ports: its controllers reach shelfmpv through the server, over the connection
-shelfmpv already holds.
-
-```nix
-networking.firewall.allowedUDPPorts = [ 32412 ];
-networking.firewall.allowedTCPPorts = [ 32500 ];
-```
+To be cast to from Plex, shelfmpv needs inbound UDP `32412` and TCP `32500`.
+See [Casting](#casting).
 
 ## Install
 
@@ -72,7 +66,7 @@ irm https://git.akotro.dev/akotro/shelfmpv/raw/branch/main/install.ps1 | iex
 
 On Linux and Windows this downloads the latest release. macOS has no prebuilt binary yet, so
 the script builds it with `cargo install`, which needs [Rust](https://rustup.rs).
-`SHELFMPV_INSTALL_DIR` changes where the Linux binary goes, `~/.local/bin` by default.
+`SHELFMPV_INSTALL_DIR` changes where the Linux binary is installed, `~/.local/bin` by default.
 
 With Nix:
 
@@ -119,8 +113,7 @@ shelfmpv login jellyfin https://jellyfin.example.org    # sign in with a quick c
 shelfmpv
 ```
 
-`shelfmpv servers` lists everything signed in to, and `shelfmpv use-server` switches
-between any of it.
+`shelfmpv servers` lists signed in servers, and `shelfmpv use-server` switches between them.
 
 Tokens, the server in use and the last known address are stored in `shelfmpv/config.json`
 in your platform's config directory.
@@ -169,9 +162,9 @@ The same client without the UI, for scripting.
 | `config`     | show every setting and which layer decided it |
 | `serve`      | run headless, with no terminal UI             |
 
-## Settings
+## Configuration
 
-Config file, then environment, then command line. Later has higher priority.
+Option precedence is taken from the config file, then environment vars, then command line.
 
 | Setting             | Command line               | Environment        | Default             |
 | ------------------- | -------------------------- | ------------------ | ------------------- |
@@ -211,80 +204,10 @@ shelfmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
 }
 ```
 
-### Home screen
-
-On Plex, what home holds is the server's to decide: shelfmpv asks it which shelves belong
-there and shows them in the order it gives, so home looks like it does in any other Plex
-client. Jellyfin leaves home to its apps, so shelfmpv lays it out the way they do: Continue
-Watching, Next Up, then what is new in each library, leaving out any library your Jellyfin
-settings keep out of Latest. The library list goes underneath either way.
-
-`hide_shelves` allows customisation. On Plex, name a shelf the way the server
-names it, which you can read off the server directly:
+`shelfmpv config` shows configured settings:
 
 ```
-shelfmpv raw /hubs/promoted | grep -E 'title|context'
-```
-
-Either the `hubIdentifier` or the `context` works, and `context` may be written without its
-`hub.` prefix. Prefer that form: a per-library shelf has the library's number in its
-identifier — `movie.recentlyadded.1` — which changes when libraries are added or removed,
-while `movie.recentlyadded` does not. Names are matched ignoring case and surrounding
-spaces.
-
-| shelf | name it by |
-|---|---|
-| Continue Watching | `home.continue` |
-| On Deck | `home.ondeck` |
-| Recently Added in a library | `movie.recentlyadded`, `tv.recentlyadded`, `music.recent.added`, `video.recent` |
-| Recent Playlists | `home.playlists` |
-
-Jellyfin's shelves are shelfmpv's own, so their names are too:
-
-| shelf | name it by |
-|---|---|
-| Continue Watching | `continue`, or `home.continue` as on Plex |
-| Next Up | `nextup` |
-| Latest in a library | `latest.` then the library's name, `latest.movies`, or its id |
-
-`SHELFMPV_HIDE_SHELVES` takes a comma separated list; `--hide-shelf` takes one at a time and
-may be repeated.
-
-On Deck is hidden to begin with: it holds the next unwatched episode of a show being
-watched, which is most of what Continue Watching already shows. Jellyfin's Next Up is not
-hidden, since Jellyfin's Continue Watching holds only what was left part way through. Naming any shelf at all
-replaces that default rather than adding to it, so `[]` is how On Deck is asked back:
-
-```json
-{ "hide_shelves": [] }
-```
-
-### Picture quality
-
-`original` plays the file as it is, and is what you get unless told otherwise. Anything
-else is a ceiling:
-
-```
-original   20 Mbps   12 Mbps   8 Mbps   4 Mbps   3 Mbps   2 Mbps   1.5 Mbps   720 kbps
-```
-
-`Q` opens the ladder from anywhere and marks what is in force. Changing quality mid-playback
-restarts the player from the same point.
-
-Music ignores this setting.
-
-### Seeing what is in force
-
-Defaults live in the program rather than in your config file, so a later version can
-improve one without older installs being stuck. Nothing on disk says what they are, so
-ask:
-
-```
-shelfmpv config
-```
-
-```
-config file  /home/you/.config/shelfmpv/config.json
+config file  /home/$USER/.config/shelfmpv/config.json
 server       https://192-168-1-10.<hash>.plex.direct:32400
 
 hide_shelves       home.ondeck                                   default
@@ -296,19 +219,6 @@ cast.enabled       on                                            default
 cast.name          your-machine                                  default
 cast.port          32500                                         default
 ```
-
-
-Everything is listed, except tokens.
-
-### Skipping intros and credits
-
-Where the server has found an intro or credits, mpv shows `Seek forward to skip intro`
-while it plays; seeking forward during it jumps to the end instead of seeking. No key is
-taken over, so whatever you have bound to seek still does exactly what it did. Each marker
-is stepped over once, so seeking back into one to watch it works.
-
-`skip_intro_always` skips intros with no keypress. There is deliberately no equivalent for
-credits.
 
 ## Casting
 
@@ -329,24 +239,6 @@ shelfmpv runs a cast target of its own, which controllers connect to directly.
 
 `--cast-port 0` takes any free port and announces it. `--cast-interface` picks the address to be discovered on.
 
-### Ports needed for Plex casting
-
-| port | direction | what for |
-| --- | --- | --- |
-| TCP 32500 | inbound | the control server controllers connect to (`--cast-port`) |
-| UDP 32412 | inbound | discovery searches from servers and controllers |
-| UDP 32413 | outbound | announcing ourselves - needs no inbound rule |
-
-Both inbound ports have to be open on the machine running shelfmpv. If they are not, it
-still appears in cast menus, because announcing only goes outward - but nothing can reach
-it, and a controller fails with a playback error after a long pause.
-
-shelfmpv announces itself once a minute, both to the discovery group and directly to the
-server it is pointed at. The direct announcement is what makes it work where multicast
-does not arrive - a server inside a container's network namespace, or a wireless network
-whose access point does not carry multicast to the wired side. For that to reach a
-containerised server, UDP port 32413 has to be published to it.
-
 In the config file these live under `cast`:
 
 ```json
@@ -358,6 +250,16 @@ In the config file these live under `cast`:
   }
 }
 ```
+
+### Ports needed for Plex casting
+
+| port | direction | what for |
+| --- | --- | --- |
+| TCP 32500 | inbound | the control server controllers connect to (`--cast-port`) |
+| UDP 32412 | inbound | discovery searches from servers and controllers |
+| UDP 32413 | outbound | announcing ourselves - needs no inbound rule |
+
+Both inbound ports have to be open on the machine running shelfmpv.
 
 ## Headless
 
@@ -384,8 +286,7 @@ The flake exports a module that runs the cast target as a service.
 }
 ```
 
-It is a **user** service, bound to `graphical-session.target`: playing something opens an
-mpv window, so it has to belong to a session with a screen to draw on. It reads the same
+It is a **user** service, bound to `graphical-session.target`. It reads the same
 `~/.config/shelfmpv/config.json` the terminal UI does, so sign in once with
 `shelfmpv login plex` or `shelfmpv login jellyfin` before starting it - until then the service fails and retries.
 
@@ -395,7 +296,7 @@ mpv window, so it has to belong to a session with a screen to draw on. It reads 
 | `package` | this flake's | the shelfmpv to run |
 | `mpv` | `pkgs.mpv` | the player package - a user service has no login shell's `PATH` |
 | `mpvArgs` | `[ ]` | extra arguments to hand mpv |
-| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses (see [Ports](#ports)) |
+| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses (see [Ports](#ports-needed-for-plex-casting)) |
 | `logFilter` | `null` | for example `"shelfmpv=debug"` |
 | `extraArgs` | `[ ]` | appended to the command line verbatim |
 | `cast.name` | hostname | the name shown in cast menus |
