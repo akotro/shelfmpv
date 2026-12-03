@@ -313,6 +313,10 @@ just test        # the rust suite
 nix flake check  # that, plus three vm tests that cast a real video into a real mpv
 ```
 
+## Acknowledgements
+
+shelfmpv was inspired by [plex-mpv-shim](https://github.com/iwalton3/plex-mpv-shim) and [jellyfin-mpv-shim](https://github.com/jellyfin/jellyfin-mpv-shim).
+
 ## License
 
 [LICENSE](LICENSE)
