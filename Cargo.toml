@@ -1,6 +1,6 @@
 [package]
 name = "shelfmpv"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A TUI for browsing Plex and playing in mpv"
 license = "GPL-3.0-or-later"
