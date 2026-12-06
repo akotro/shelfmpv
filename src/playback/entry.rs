@@ -160,8 +160,7 @@ pub(super) async fn with_markers(server: &Server, entry: &mut Entry) {
         return;
     }
     match server.markers(&entry.item.id).await {
-        Ok(Some(markers)) => entry.segments = Skipper::segments(&markers),
-        Ok(None) => {}
+        Ok(markers) => entry.segments = Skipper::segments(&markers),
         Err(e) => tracing::debug!("could not load the markers for {}: {e:#}", entry.title),
     }
 }
@@ -454,5 +453,33 @@ mod tests {
     fn a_remote_asking_for_the_beginning_gets_the_beginning() {
         let request = Request::starting_at(&test_server(), &playable(), 0).expect("playable");
         assert_eq!(request.entry.start_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn an_item_listed_with_its_streams_but_not_its_markers_still_finds_them() {
+        let plex = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/library/metadata/1"))
+            .and(wiremock::matchers::query_param("includeMarkers", "1"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"MediaContainer": {"Metadata": [{"ratingKey": "1",
+                    "Marker": [{"type": "intro", "startTimeOffset": 71927, "endTimeOffset": 105196}]}]}}),
+            ))
+            .expect(1)
+            .mount(&plex)
+            .await;
+        let server = stub_server(&plex);
+        let mut entry = playing(Some(tracks(Some(1), crate::playback::Subtitle::Off)));
+
+        with_tracks(&server, &mut entry).await;
+        with_markers(&server, &mut entry).await;
+
+        assert_eq!(
+            entry.segments,
+            vec![Segment {
+                stretch: crate::playback::markers::Stretch::Intro,
+                start_ms: 71927,
+                end_ms: 105196,
+            }]
+        );
     }
 }

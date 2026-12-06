@@ -187,10 +187,17 @@ impl Server {
         }
     }
 
-    pub async fn markers(&self, id: &str) -> Result<Option<Vec<Marker>>> {
+    pub async fn markers(&self, id: &str) -> Result<Vec<Marker>> {
         match self {
-            Self::Plex(_) => Ok(None),
-            Self::Jellyfin(jellyfin) => jellyfin.markers(id).await.map(Some),
+            Self::Plex(plex) => Ok(plex
+                .metadata(id)
+                .await?
+                .items
+                .into_iter()
+                .next()
+                .map(|item| item.markers)
+                .unwrap_or_default()),
+            Self::Jellyfin(jellyfin) => jellyfin.markers(id).await,
         }
     }
 

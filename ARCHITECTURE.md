@@ -64,8 +64,8 @@ being asked about by callers:
 
 - `resolve`: Plex is asked whether a url we built is acceptable, which takes two requests;
   Jellyfin is asked what to play and hands the url back, which takes one.
-- `markers`: Plex sends them inside the item, so its verb answers `None`; Jellyfin keeps
-  them apart and has to be asked.
+- `markers`: Plex sends them inside the item when asked, so its verb only re-reads the
+  item for the listings that leave them out; Jellyfin keeps them apart and has to be asked.
 - `select_streams`: Plex is told a track choice on its own; Jellyfin learns it from the
   next progress report, so its verb does nothing.
 - `report`: one parameterised timeline request on Plex, one of three routes on Jellyfin.
@@ -687,8 +687,11 @@ a conversion swapped in on other tracks show the subtitle it was asked for.
 
 Both servers know where an episode's intro and credits are, and each says so its own way.
 Plex tells us only when asked: `includeMarkers=1` is honoured on `/library/metadata/{ids}`
-and ignored, silently, on `/children`. The batched fetch that already collects a season's
-stream details carries the markers too, so this costs no extra requests. Jellyfin keeps
+and ignored, silently, on `/children`. The fetch that already collects an item's stream
+details carries the markers too. Some listings (`/hubs/continueWatching`, `/hubs/promoted`)
+and plain `/library/metadata/{id}` carry the streams but not the markers, so that fetch is
+skipped; `with_markers` then asks again for any video still without them, costing one
+request for an episode that truly has none. Jellyfin keeps
 them apart from the item altogether (`/MediaSegments/{id}`), so `with_markers` asks for
 each entry's as mpv reaches it (`Playlist::find_markers`), and failing to get them costs
 the skip rather than the play. `Skipper` (`src/playback/markers.rs`) holds one episode's
