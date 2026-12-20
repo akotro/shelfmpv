@@ -1,0 +1,17 @@
+name: RustSec audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+jobs:
+  audit:
+    runs-on: [nix-ci]
+    steps:
+      - uses: https://git.akotro.dev/actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check Cargo.lock against RustSec
+        run: nix shell nixpkgs#cargo-audit --command cargo-audit audit --deny warnings
