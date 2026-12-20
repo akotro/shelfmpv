@@ -767,6 +767,11 @@ A **Plex** controller talks to the player directly, so `cast::plex::start`
 - **UDP 32412** — a GDM responder (`src/cast/plex/gdm.rs`) so servers and remotes can find
   us, and an announcement every 60 seconds saying we are still here.
 
+Both listeners check the actual peer address, not forwarding headers. Only loopback,
+private (including IPv6 unique-local) and link-local peers are accepted. This limits
+reachability, not identity: the network still has to be trusted. Binding TCP to
+loopback skips UDP discovery entirely.
+
 State flows the other way through `cast::plex::Shared`. Controllers either subscribe (we
 push) or long-poll `/player/timeline/poll`. Polling waits on a `watch::Sender<u64>` revision
 counter, so a poll returns the instant something changes rather than on a timer.

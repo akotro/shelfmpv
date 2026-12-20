@@ -19,6 +19,13 @@ use crate::plex::Http;
 
 pub const DEFAULT_PORT: u16 = 32500;
 
+fn nearby(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback() || ip.is_unicast_link_local(),
+    }
+}
+
 // Held under 30s: clients expect an answer well inside their own read timeout.
 const POLL_WAIT: Duration = Duration::from_secs(25);
 
@@ -338,17 +345,21 @@ pub async fn start(
         tokio::spawn(http::serve(listener, shared.clone(), tx)),
         tokio::spawn(push(shared.clone(), http)),
     ];
-    let goodbye = match gdm::bind(interface).await {
-        Ok(socket) => {
-            let (signal, shutdown) = oneshot::channel();
-            Some((
-                signal,
-                tokio::spawn(gdm::announce(socket, player, shared.clone(), shutdown)),
-            ))
-        }
-        Err(e) => {
-            tracing::warn!("not discoverable on the network: {e:#}");
-            None
+    let goodbye = if bind.to_canonical().is_loopback() {
+        None
+    } else {
+        match gdm::bind(interface).await {
+            Ok(socket) => {
+                let (signal, shutdown) = oneshot::channel();
+                Some((
+                    signal,
+                    tokio::spawn(gdm::announce(socket, player, shared.clone(), shutdown)),
+                ))
+            }
+            Err(e) => {
+                tracing::warn!("not discoverable on the network: {e:#}");
+                None
+            }
         }
     };
 
@@ -443,6 +454,26 @@ mod tests {
             .find(|part| part.starts_with(&format!("type=\"{kind}\"")))
             .unwrap_or_else(|| panic!("no {kind} timeline in {document}"))
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_loopback_player_does_not_announce_itself_to_the_network() {
+        let setup = Setup {
+            player: Player::new("player-1", "workshop", 0),
+            bind: Ipv4Addr::LOCALHOST.into(),
+            interface: Ipv4Addr::UNSPECIFIED,
+        };
+        let (tx, _rx) = mpsc::channel(1);
+        let (cast, _) = start(
+            setup,
+            Target::new("server-1", "http://localhost:32400"),
+            Http::new("client").unwrap(),
+            tx,
+        )
+        .await
+        .unwrap();
+        assert!(cast.goodbye.is_none());
+        cast.shutdown().await;
     }
 
     #[test]

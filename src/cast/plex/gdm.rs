@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ const REGISTER_PORT: u16 = 32413;
 // only about two and a half minutes.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
 
-use super::{Player, Shared};
+use super::{nearby, Player, Shared};
 
 pub async fn bind(interface: Ipv4Addr) -> Result<UdpSocket> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PLAYER_PORT))
@@ -61,7 +61,7 @@ pub async fn announce(
             _ = &mut shutdown => break,
         };
 
-        if !is_search(&buffer[..read]) {
+        if !nearby(from.ip()) || !is_search(&buffer[..read]) {
             continue;
         }
         tracing::debug!("answering a discovery request from {from}");
@@ -104,14 +104,7 @@ async fn tell(socket: &UdpSocket, hello: &[u8], host: &str) {
 // The server reads our address off the packet, so announcing to a distant server would
 // register a player it could never reach.
 fn pick(mut found: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
-    found.find(|server| nearby(server.ip()))
-}
-
-fn nearby(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        IpAddr::V6(ip) => ip.is_loopback(),
-    }
+    found.find(|server| server.is_ipv4() && nearby(server.ip()))
 }
 
 // Plex sends `M-SEARCH * HTTP/1.0` but has used 1.1 too, so the version is not matched on.
@@ -200,6 +193,16 @@ mod tests {
     fn a_server_somewhere_else_is_not() {
         assert!(!nearby(address("8.8.8.8:32413").ip()));
         assert!(!nearby(address("93.184.216.34:32413").ip()));
+    }
+
+    #[test]
+    fn local_ipv6_and_mapped_peers_follow_the_same_network_policy() {
+        for ip in ["::1", "fd12::42", "fe80::1", "::ffff:192.168.1.3"] {
+            assert!(nearby(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["::", "2001:db8::1", "::ffff:203.0.113.1", "ff02::1"] {
+            assert!(!nearby(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]

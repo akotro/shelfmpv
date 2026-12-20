@@ -229,6 +229,12 @@ menu of Jellyfin apps signed in as you for as long as it runs. Only the first tw
 below apply there, and no port has to be open. The rest of this section is Plex's: there
 shelfmpv runs a cast target of its own, which controllers connect to directly.
 
+**Plex controllers are not authenticated.** Any reachable device with a private,
+link-local or loopback address can read the timeline and control playback. This
+includes other devices on shared Wi-Fi. Only allow trusted peers through your
+firewall. On untrusted networks, use `--no-cast` or `--cast-bind 127.0.0.1` for
+local control without LAN discovery.
+
 | Setting      | Command line        | Environment              | Default                       |
 | ------------ | ------------------- | ------------------------ | ----------------------------- |
 | on or off    | `--no-cast`         | `SHELFMPV_CAST`           | on                            |
@@ -259,7 +265,7 @@ In the config file these live under `cast`:
 | UDP 32412 | inbound | discovery searches from servers and controllers |
 | UDP 32413 | outbound | announcing ourselves - needs no inbound rule |
 
-Both inbound ports have to be open on the machine running shelfmpv.
+For LAN discovery and playback, allow both inbound ports from trusted networks only.
 
 ## Headless
 
@@ -296,7 +302,7 @@ It is a **user** service, bound to `graphical-session.target`. It reads the same
 | `package` | this flake's | the shelfmpv to run |
 | `mpv` | `pkgs.mpv` | the player package - a user service has no login shell's `PATH` |
 | `mpvArgs` | `[ ]` | extra arguments to hand mpv |
-| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412, which only Plex casting uses (see [Ports](#ports-needed-for-plex-casting)) |
+| `openFirewall` | `false` | open TCP `cast.port` and UDP 32412 on all interfaces; leave off for custom [firewall rules](#ports-needed-for-plex-casting) |
 | `logFilter` | `null` | for example `"shelfmpv=debug"` |
 | `extraArgs` | `[ ]` | appended to the command line verbatim |
 | `cast.name` | hostname | the name shown in cast menus |

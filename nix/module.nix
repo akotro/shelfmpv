@@ -89,11 +89,9 @@ in
       description = ''
         Open the ports shelfmpv has to be reached on: TCP `cast.port` and UDP 32412.
 
-        Worth turning on, because the failure when they are shut reads like anything but
-        a firewall: announcing itself only goes outward, so shelfmpv still registers and
-        still appears in cast menus, and playing something then fails with a long pause
-        and a generic error. A firewall that drops rather than rejects makes an open
-        port and a closed one look identical until the timeout.
+        This opens the ports on all interfaces. Plex controllers are not authenticated.
+        On a shared network, leave this disabled and allow only trusted peers instead.
+        Jellyfin does not need these ports.
       '';
     };
 

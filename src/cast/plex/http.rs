@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, MethodRouter};
 use axum::Router;
@@ -43,12 +45,24 @@ pub async fn serve(listener: tokio::net::TcpListener, shared: Arc<Shared>, tx: m
         .route("/player/playback/setStreams", endpoint(set_streams))
         .route("/player/navigation/{action}", endpoint(navigate))
         .fallback(unknown)
+        .layer(middleware::from_fn(local_controller))
         .with_state(ctx);
 
-    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
     if let Err(e) = axum::serve(listener, service).await {
         tracing::warn!("the cast control server stopped: {e}");
     }
+}
+
+async fn local_controller(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !super::nearby(peer.ip()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 // Plex sends GETs, the browser script POSTs, and pages preflight, so every endpoint
@@ -169,7 +183,7 @@ async fn poll(
 
 async fn subscribe(
     State(ctx): State<Ctx>,
-    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(params): Query<Params>,
 ) -> Response {
@@ -328,7 +342,6 @@ mod tests {
     use super::*;
     use crate::cast::plex::{Player, Snapshot, Target};
     use crate::playback::Kind;
-    use std::net::SocketAddr;
     use std::time::Duration;
 
     struct Harness {
