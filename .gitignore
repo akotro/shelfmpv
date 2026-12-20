@@ -12,3 +12,5 @@ result*
 .memory/
 
 demo/
+.dev/
+audit/
