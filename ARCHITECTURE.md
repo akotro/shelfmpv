@@ -772,6 +772,12 @@ private (including IPv6 unique-local) and link-local peers are accepted. This li
 reachability, not identity: the network still has to be trusted. Binding TCP to
 loopback skips UDP discovery entirely.
 
+The HTTP middleware checks browser origins before dispatch, including on GET and
+OPTIONS. It allows Plex Web at `https://app.plex.tv` and the current target's origin,
+which changes on a server switch. It rejects requests with browser fetch metadata
+or a referrer but no origin. A native controller can omit all three headers, so
+this check does not authenticate LAN peers.
+
 State flows the other way through `cast::plex::Shared`. Controllers either subscribe (we
 push) or long-poll `/player/timeline/poll`. Polling waits on a `watch::Sender<u64>` revision
 counter, so a poll returns the instant something changes rather than on a timer.

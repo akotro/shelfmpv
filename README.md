@@ -235,6 +235,10 @@ includes other devices on shared Wi-Fi. Only allow trusted peers through your
 firewall. On untrusted networks, use `--no-cast` or `--cast-bind 127.0.0.1` for
 local control without LAN discovery.
 
+For Plex Web, use `https://app.plex.tv` or the exact origin (scheme, host and port)
+of the Plex server shelfmpv is using. A different proxy address or port does not
+match. Native remotes do not need a browser origin.
+
 | Setting      | Command line        | Environment              | Default                       |
 | ------------ | ------------------- | ------------------------ | ----------------------------- |
 | on or off    | `--no-cast`         | `SHELFMPV_CAST`           | on                            |

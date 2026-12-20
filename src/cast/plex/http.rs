@@ -45,7 +45,10 @@ pub async fn serve(listener: tokio::net::TcpListener, shared: Arc<Shared>, tx: m
         .route("/player/playback/setStreams", endpoint(set_streams))
         .route("/player/navigation/{action}", endpoint(navigate))
         .fallback(unknown)
-        .layer(middleware::from_fn(local_controller))
+        .layer(middleware::from_fn_with_state(
+            ctx.shared.clone(),
+            local_controller,
+        ))
         .with_state(ctx);
 
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
@@ -55,6 +58,7 @@ pub async fn serve(listener: tokio::net::TcpListener, shared: Arc<Shared>, tx: m
 }
 
 async fn local_controller(
+    State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
@@ -62,7 +66,31 @@ async fn local_controller(
     if !super::nearby(peer.ip()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    next.run(request).await
+    let headers = request.headers();
+    let origin = headers.get("origin").cloned();
+    if let Some(value) = &origin {
+        let target = shared.target.lock().unwrap();
+        if headers.get_all("origin").iter().count() != 1
+            || !(value == "https://app.plex.tv"
+                || target.web_origin.as_deref().is_some_and(|web| value == web))
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    } else if headers.contains_key("sec-fetch-site") || headers.contains_key("referer") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let mut response = next.run(request).await;
+    let out = response.headers_mut();
+    out.append("vary", HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin {
+        out.insert("access-control-allow-origin", origin);
+        out.insert(
+            "access-control-expose-headers",
+            HeaderValue::from_static("X-Plex-Client-Identifier"),
+        );
+    }
+    response
 }
 
 // Plex sends GETs, the browser script POSTs, and pages preflight, so every endpoint
@@ -82,7 +110,6 @@ async fn preflight(headers: HeaderMap) -> Response {
         .unwrap_or_else(|| HeaderValue::from_static("x-plex-client-identifier"));
     let mut response = StatusCode::OK.into_response();
     let out = response.headers_mut();
-    cors(out);
     out.insert(
         "access-control-allow-methods",
         HeaderValue::from_static("GET, POST, OPTIONS"),
@@ -95,15 +122,6 @@ async fn preflight(headers: HeaderMap) -> Response {
     response
 }
 
-// Without these a Plex page's request never reaches JavaScript, though it succeeds.
-fn cors(headers: &mut HeaderMap) {
-    headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
-    headers.insert(
-        "access-control-expose-headers",
-        HeaderValue::from_static("X-Plex-Client-Identifier"),
-    );
-}
-
 fn xml(body: String) -> Response {
     let mut response = body.into_response();
     let headers = response.headers_mut();
@@ -111,7 +129,6 @@ fn xml(body: String) -> Response {
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static("text/xml;charset=utf-8"),
     );
-    cors(headers);
     response
 }
 
@@ -325,16 +342,14 @@ async fn navigate(
 
 async fn unknown(method: axum::http::Method, uri: axum::http::Uri) -> Response {
     tracing::debug!("a controller asked for something we do not do: {method} {uri}");
-    let mut response = (
+    (
         StatusCode::NOT_FOUND,
         xml(Element::new("Response")
             .attr("code", 404)
             .attr("status", "Not implemented")
             .document()),
     )
-        .into_response();
-    cors(response.headers_mut());
-    response
+        .into_response()
 }
 
 #[cfg(test)]
@@ -716,6 +731,7 @@ mod tests {
                 reqwest::Method::OPTIONS,
                 harness.url("/player/playback/playPause"),
             )
+            .header("Origin", "https://app.plex.tv")
             .header("Access-Control-Request-Headers", "x-plex-client-identifier")
             .send()
             .await
@@ -723,7 +739,11 @@ mod tests {
 
         assert_eq!(response.status(), 200);
         let headers = response.headers();
-        assert_eq!(headers["access-control-allow-origin"], "*");
+        assert_eq!(
+            headers["access-control-allow-origin"],
+            "https://app.plex.tv"
+        );
+        assert_eq!(headers["vary"], "Origin");
         assert!(headers["access-control-allow-methods"]
             .to_str()
             .unwrap()
@@ -747,20 +767,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_answer_can_be_read_by_a_browser() {
-        let harness = Harness::start().await;
-        for path in [
-            "/resources",
-            "/player/timeline/poll",
-            "/player/playback/play",
+    async fn browser_commands_follow_the_current_plex_server() {
+        let mut harness = Harness::start().await;
+        let url = harness.url("/player/playback/play");
+        let client = harness.client.clone();
+        let command = |origin: &str| client.get(&url).header("Origin", origin);
+        let first = "https://pms.example.com:32400";
+        let response = command(first).send().await.unwrap();
+        assert_eq!(response.headers()["access-control-allow-origin"], first);
+        assert_eq!(harness.asked(), Remote::Player(Command::Play));
+
+        harness
+            .shared
+            .retarget(Target::new("other", "https://other.example.com/plex"));
+        assert_eq!(command(first).send().await.unwrap().status(), 403);
+        harness.asked_nothing();
+        let response = command("https://other.example.com").send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(harness.asked(), Remote::Player(Command::Play));
+    }
+
+    #[tokio::test]
+    async fn unrelated_pages_are_refused_before_any_command_runs() {
+        let mut harness = Harness::start().await;
+        let url = harness.url("/player/playback/pause");
+        for request in [
+            harness.client.get(&url).header("Origin", "null"),
+            harness
+                .client
+                .post(&url)
+                .header("Origin", "http://app.plex.tv"),
+            harness
+                .client
+                .get(&url)
+                .header("Origin", "https://pms.example.com"),
+            harness
+                .client
+                .get(&url)
+                .header("Sec-Fetch-Site", "cross-site"),
+            harness
+                .client
+                .get(&url)
+                .header("Referer", "https://other.example/"),
+            harness
+                .client
+                .request(reqwest::Method::OPTIONS, &url)
+                .header("Origin", "https://other.example"),
+            harness
+                .client
+                .get(&url)
+                .header("Origin", "https://app.plex.tv")
+                .header("Origin", "null"),
         ] {
-            let response = harness.get(path).await;
-            assert_eq!(
-                response.headers()["access-control-allow-origin"],
-                "*",
-                "{path}"
-            );
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 403);
+            assert!(!response
+                .headers()
+                .contains_key("access-control-allow-origin"));
         }
+        harness.asked_nothing();
+        let native = harness.get("/player/playback/pause").await;
+        assert!(!native.headers().contains_key("access-control-allow-origin"));
+        assert_eq!(harness.asked(), Remote::Player(Command::Pause));
     }
 
     #[tokio::test]

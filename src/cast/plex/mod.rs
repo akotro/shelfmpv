@@ -61,6 +61,7 @@ impl Player {
 #[derive(Debug, Clone)]
 pub struct Target {
     pub machine_identifier: String,
+    web_origin: Option<String>,
     pub protocol: String,
     pub address: String,
     pub port: u16,
@@ -83,6 +84,9 @@ impl Target {
             .unwrap_or_default();
         Self {
             machine_identifier: machine_identifier.into(),
+            web_origin: parsed
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .map(|url| url.origin().ascii_serialization()),
             protocol,
             address,
             port,
