@@ -1,9 +1,11 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -81,14 +83,10 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        let path = Self::path()?;
-        let dir = path.parent().expect("config path has a parent");
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-
+        let path = storage_path()?;
         let json = serde_json::to_vec_pretty(self)?;
-        fs::write(&path, &json).with_context(|| format!("writing {}", path.display()))?;
-        restrict(&path)?;
-        Ok(())
+        replace(&path, |file| file.write_all(&json))
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     pub fn choose_plex(&mut self, id: &str) {
@@ -159,13 +157,56 @@ impl PlexAccount {
     }
 }
 
-fn restrict(path: &std::path::Path) -> Result<()> {
+fn storage_path() -> Result<PathBuf> {
+    let path = Config::path()?;
+    if path.is_symlink() {
+        return path
+            .canonicalize()
+            .with_context(|| format!("resolving {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn config_dir(path: &Path) -> Result<&Path> {
+    let dir = path.parent().context("config path has no parent")?;
+    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("chmod 600 {}", path.display()))?;
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    _ = path;
+    builder.recursive(true).create(dir)?;
+    Ok(dir)
+}
+
+fn replace(path: &Path, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Result<()> {
+    let mut tmp = NamedTempFile::new_in(config_dir(path)?)?;
+    write(tmp.as_file_mut())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_leaves_the_previous_file_and_no_partial_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, b"original").unwrap();
+        let result = replace(&path, |file| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+            }
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("simulated write failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

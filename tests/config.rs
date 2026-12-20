@@ -58,6 +58,41 @@ fn saved_credentials_round_trip() {
     });
 }
 
+#[test]
+fn saving_replaces_the_file_without_changing_an_open_snapshot() {
+    use std::io::Read;
+
+    with_config_dir(|path| {
+        let mut cfg = Config::load().unwrap();
+        let mut old = std::fs::File::open(path).unwrap();
+        cfg.choose_plex("next");
+        cfg.save().unwrap();
+
+        let mut bytes = Vec::new();
+        old.read_to_end(&mut bytes).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Config>(&bytes).unwrap().server,
+            None
+        );
+        assert_eq!(Config::load().unwrap().server, Some(Chosen::Plex));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_through_a_symlink_keeps_the_link() {
+    with_config_dir(|path| {
+        let mut cfg = Config::load().unwrap();
+        let target = path.with_file_name("target.json");
+        std::fs::rename(path, &target).unwrap();
+        std::os::unix::fs::symlink("target.json", path).unwrap();
+        cfg.choose_plex("next");
+        cfg.save().unwrap();
+        assert!(path.is_symlink());
+        assert_eq!(Config::load().unwrap().server, Some(Chosen::Plex));
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn the_config_is_not_world_readable() {
