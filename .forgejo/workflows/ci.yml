@@ -16,21 +16,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure git
-        run: |
-          echo "https://akotro:${{ secrets.FJ_TOKEN }}@git.akotro.dev" > ~/.git-credentials
-          git config --global credential.helper store
-          git config --global user.name "forgejo-bot"
-          git config --global user.email "forgejo@users.noreply.git"
-
       - name: Build
         run: |
           nix develop --command nix-fast-build --skip-cached --no-nom
-          cat $FORGEJO_STEP_SUMMARY
+          cat "$FORGEJO_STEP_SUMMARY"
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: [nix-ci]
     steps:
       - uses: https://git.akotro.dev/actions/checkout@v7

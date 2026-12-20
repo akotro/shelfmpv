@@ -7,25 +7,29 @@ on:
 
 jobs:
   update-flake-inputs:
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/main'
     runs-on: nixos
     steps:
       - uses: https://git.akotro.dev/actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Configure git
-        run: |
-          echo "https://akotro:${{ secrets.FJ_TOKEN }}@git.akotro.dev" > ~/.git-credentials
-          git config --global credential.helper store
-          git config --global user.name "forgejo-bot"
-          git config --global user.email "forgejo@users.noreply.git"
-
       - name: Update flake inputs
         run: |
+          git config --local user.name forgejo-bot
+          git config --local user.email forgejo@users.noreply.git
           nix flake update --commit-lock-file
 
       - name: Create PR
         uses: https://git.akotro.dev/actions/create-pr@main
+        env:
+          FJ_TOKEN: ${{ secrets.FJ_TOKEN }}
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.https://git.akotro.dev.helper
+          GIT_CONFIG_VALUE_1: >-
+            !f() { if [ "$1" = get ]; then printf 'username=akotro\npassword=%s\n' "$FJ_TOKEN"; fi; }; f
         with:
           token: ${{ secrets.FJ_TOKEN }}
           pr-branch: chore/update-flake
