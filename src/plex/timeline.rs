@@ -21,7 +21,7 @@ impl Server {
             time_ms = report.time_ms,
             "timeline"
         );
-        self.get("/:/timeline")
+        self.get("/:/timeline")?
             .header("X-Plex-Session-Identifier", &item.session_id)
             .query(&[
                 ("ratingKey", item.id.as_str()),
@@ -44,7 +44,7 @@ impl Server {
             "/:/unscrobble"
         };
         tracing::debug!(rating_key = %id, path, "scrobble");
-        self.get(path)
+        self.get(path)?
             .query(&[("key", id), ("identifier", LIBRARY_IDENTIFIER)])
             .send()
             .await?

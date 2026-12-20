@@ -182,6 +182,56 @@ async fn connected() -> (MockServer, shelfmpv::plex::Server) {
 }
 
 #[tokio::test]
+async fn raw_only_accepts_server_paths() {
+    let (stub, server) = connected().await;
+    for key in [
+        "",
+        "relative",
+        "https://example.invalid/",
+        "//example.invalid/",
+        r"/\other",
+        "/bad\npath",
+    ] {
+        assert!(server.raw(key).await.is_err(), "{key}");
+    }
+    let requests = stub.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "only the identity probe");
+}
+
+#[tokio::test]
+async fn raw_keeps_a_proxy_prefix_and_escaped_query() {
+    let (stub, mut server) = connected().await;
+    server.base.push_str("/plex/");
+    Mock::given(path("/plex/library"))
+        .and(query_param("title", "A&B"))
+        .and(header("X-Plex-Token", "SERVER_TOKEN"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .mount(&stub)
+        .await;
+    server.raw("/library?title=A%26B").await.unwrap();
+}
+
+#[tokio::test]
+async fn redirects_keep_the_token_on_the_original_server() {
+    let (stub, server) = connected().await;
+    let other = MockServer::start().await;
+    Mock::given(path("/start"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/next"))
+        .mount(&stub)
+        .await;
+    Mock::given(path("/next"))
+        .and(header("X-Plex-Token", "SERVER_TOKEN"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", other.uri()))
+        .expect(1)
+        .mount(&stub)
+        .await;
+
+    let error = server.raw("/start").await.unwrap_err();
+    assert!(format!("{error:#}").contains("cross-origin"));
+    assert!(other.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn paginated_requests_carry_the_container_headers() {
     let (stub, server) = connected().await;
     Mock::given(method("GET"))

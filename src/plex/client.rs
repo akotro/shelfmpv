@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
-use reqwest::{Method as Verb, RequestBuilder, StatusCode};
+use reqwest::{redirect::Policy, Method as Verb, RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
 use tracing::Instrument;
 
@@ -44,6 +44,10 @@ pub struct Http {
     plex_tv: String,
 }
 
+fn same_origin(from: &Url, to: &Url) -> bool {
+    matches!(to.scheme(), "http" | "https") && from.origin() == to.origin()
+}
+
 impl Http {
     pub fn new(client_id: &str) -> Result<Self> {
         let device_name = crate::cast::hostname();
@@ -75,6 +79,17 @@ impl Http {
 
         let client = reqwest::Client::builder()
             .default_headers(headers)
+            .redirect(Policy::custom(|attempt| {
+                if attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|from| same_origin(from, attempt.url()))
+                {
+                    Policy::default().redirect(attempt)
+                } else {
+                    attempt.error("refusing cross-origin Plex redirect")
+                }
+            }))
             .dns_resolver(std::sync::Arc::new(PlexDirect))
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
@@ -396,13 +411,25 @@ impl Server {
         &self.http
     }
 
-    pub fn request(&self, method: Verb, path: &str) -> RequestBuilder {
-        self.http
-            .request(method, &format!("{}{}", self.base, path))
-            .header("X-Plex-Token", &self.token)
+    pub fn url(&self, path: &str) -> Result<String> {
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.contains('\\')
+            || path.chars().any(char::is_control)
+        {
+            bail!("expected a Plex server path");
+        }
+        Ok(format!("{}{path}", self.base.trim_end_matches('/')))
     }
 
-    pub fn get(&self, path: &str) -> RequestBuilder {
+    pub fn request(&self, method: Verb, path: &str) -> Result<RequestBuilder> {
+        Ok(self
+            .http
+            .request(method, &self.url(path)?)
+            .header("X-Plex-Token", &self.token))
+    }
+
+    pub fn get(&self, path: &str) -> Result<RequestBuilder> {
         self.request(Verb::GET, path)
     }
 
@@ -420,7 +447,7 @@ impl Server {
     }
 
     pub async fn container(&self, path: &str, page: Option<Page>) -> Result<Container> {
-        let mut request = self.get(path);
+        let mut request = self.get(path)?;
         if let Some(page) = page {
             request = request
                 .header("X-Plex-Container-Start", page.start)
@@ -432,12 +459,12 @@ impl Server {
 
     async fn send(&self, method: Verb, path: &str) -> Result<Container> {
         let verb = method.to_string();
-        read(self.request(method, path), &verb, path).await
+        read(self.request(method, path)?, &verb, path).await
     }
 
     pub async fn raw(&self, path: &str) -> Result<serde_json::Value> {
         Ok(self
-            .get(path)
+            .get(path)?
             .send()
             .await
             .with_context(|| format!("GET {path}"))?
@@ -575,7 +602,7 @@ impl Server {
         );
 
         let request = self
-            .get(&path)
+            .get(&path)?
             .header("X-Plex-Client-Profile-Name", wanted.profile());
         let container = read(request, "GET", &path).await?;
         Ok(Decision::of(&container))
@@ -596,13 +623,18 @@ impl Server {
 
     fn settle(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         let mut headers = vec![self.auth_header()];
+        if let Some(sidecar) = wanted.sidecar {
+            if !same_origin(&Url::parse(&self.base)?, &Url::parse(sidecar)?) {
+                bail!("refusing cross-origin Plex subtitle");
+            }
+        }
         let sidecar = wanted.sidecar.map(str::to_string);
         if !wanted.quality.converts() {
             let file = wanted
                 .file
                 .with_context(|| format!("no playable file for {}", wanted.id))?;
             return Ok(Playable {
-                url: self.part_url(file),
+                url: self.url(file)?,
                 headers,
                 session: None,
                 method: Method::Direct,
@@ -644,7 +676,7 @@ impl Server {
             session.kind(),
             encode(session.id())
         );
-        let response = self.get(&path).send().await?;
+        let response = self.get(&path)?.send().await?;
         if response.status() != StatusCode::NOT_FOUND {
             response.error_for_status()?;
         }
@@ -755,7 +787,7 @@ impl Server {
             encode(art.as_str())
         );
         let bytes = self
-            .get(&path)
+            .get(&path)?
             .send()
             .await
             .with_context(|| format!("GET {path}"))?
@@ -782,16 +814,12 @@ impl Server {
         );
         tracing::debug!(part_id, ?query, "select streams");
 
-        self.request(Verb::PUT, &format!("/library/parts/{part_id}"))
+        self.request(Verb::PUT, &format!("/library/parts/{part_id}"))?
             .query(&query)
             .send()
             .await?
             .error_for_status()?;
         Ok(())
-    }
-
-    pub fn part_url(&self, part_key: &str) -> String {
-        format!("{}{}", self.base, part_key)
     }
 
     /// Header rather than url, so the token stays out of mpv's log and window title.
@@ -1740,6 +1768,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plex_origin_includes_the_scheme_and_effective_port() {
+        let base = Url::parse("https://plex.example:443/a").unwrap();
+        let allowed = |url| same_origin(&base, &Url::parse(url).unwrap());
+        assert!(allowed("https://plex.example/b"));
+        assert!(!allowed("http://plex.example:443/b"));
+        assert!(!allowed("https://plex.example:8443/b"));
+        assert!(!allowed("https://other.example/b"));
+    }
+
+    #[test]
+    fn plex_playback_keeps_media_and_subtitles_on_the_server() {
+        let server = somewhere();
+        let mut wanted = asking("video", "901", 0, 0, Quality::Original);
+        wanted.sidecar = Some("https://other.example/sub.srt");
+        assert!(server.settle(&wanted).is_err());
+        wanted.sidecar = Some("http://server:32400/library/streams/1");
+        assert!(server.settle(&wanted).is_ok());
+        wanted.file = Some("https://other.example/film.mkv");
+        assert!(server.settle(&wanted).is_err());
+    }
+
+    #[test]
     fn part_urls_leave_the_token_out_and_carry_it_in_a_header() {
         let http = Http::new("test-client").expect("client builds");
         let server = Server::new(
@@ -1750,7 +1800,7 @@ mod tests {
         );
 
         assert_eq!(
-            server.part_url("/library/parts/1/2/file.mkv"),
+            server.url("/library/parts/1/2/file.mkv").unwrap(),
             "https://example.plex.direct:32400/library/parts/1/2/file.mkv"
         );
         assert_eq!(server.auth_header(), "X-Plex-Token: SECRET");

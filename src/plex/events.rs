@@ -32,7 +32,7 @@ pub async fn listen(server: Server, tx: mpsc::Sender<Msg>) {
 
 async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
     let mut response = server
-        .get(PATH)
+        .get(PATH)?
         .header(reqwest::header::ACCEPT, "text/event-stream")
         .timeout(SESSION)
         .send()

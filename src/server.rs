@@ -124,10 +124,10 @@ impl Server {
         each!(self, server => server.raw(path).await)
     }
 
-    pub fn file_url(&self, path: &str) -> String {
+    pub fn file_url(&self, path: &str) -> Result<String> {
         match self {
-            Self::Plex(plex) => plex.part_url(path),
-            Self::Jellyfin(jellyfin) => jellyfin.file_url(path),
+            Self::Plex(plex) => plex.url(path),
+            Self::Jellyfin(jellyfin) => Ok(jellyfin.file_url(path)),
         }
     }
 

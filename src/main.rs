@@ -863,7 +863,10 @@ fn print_item_detail(server: &Server, item: &Item) {
     if let Some(part) = item.best_part() {
         println!("  file:      {}", part.file.as_deref().unwrap_or("-"));
         match part.path.as_deref() {
-            Some(key) => println!("  play url:  {}", server.file_url(key)),
+            Some(key) => match server.file_url(key) {
+                Ok(url) => println!("  play url:  {url}"),
+                Err(e) => println!("  play url:  <{e}>"),
+            },
             None => println!("  play url:  <no part key>"),
         }
         for stream in &part.streams {

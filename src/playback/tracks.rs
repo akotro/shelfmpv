@@ -173,7 +173,9 @@ fn subtitle(server: &Server, streams: &[Stream]) -> Subtitle {
     match selected {
         None => Subtitle::Off,
         Some(stream) => match stream.external.as_deref() {
-            Some(key) => Subtitle::External(server.file_url(key)),
+            Some(key) => server
+                .file_url(key)
+                .map_or(Subtitle::Off, Subtitle::External),
             None => streams
                 .iter()
                 .filter(|s| s.kind == Some(Track::Subtitle) && s.external.is_none())
