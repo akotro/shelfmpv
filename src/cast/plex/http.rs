@@ -208,10 +208,16 @@ async fn play_media(
     headers: HeaderMap,
     Query(params): Query<Params>,
 ) -> Response {
-    note(&ctx, &headers, &params);
-    let Some(key) = params.get("key").cloned() else {
-        return ack();
+    let Some(key) = params.get("key").filter(|key| {
+        key.strip_prefix("/library/metadata/")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    }) else {
+        return xml(Element::new("Response")
+            .attr("code", 400)
+            .attr("status", "Invalid media key")
+            .document());
     };
+    note(&ctx, &headers, &params);
     ask(
         &ctx,
         Remote::Play(Chosen::new(
@@ -481,10 +487,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn being_asked_to_play_nothing_is_ignored() {
+    async fn play_media_only_accepts_a_single_library_item() {
         let mut harness = Harness::start().await;
-        harness.get("/player/playback/playMedia?offset=1000").await;
-        harness.asked_nothing();
+        for query in [
+            "offset=1000",
+            "key=/library/metadata/",
+            "key=/library/metadata/abc",
+            "key=/library/metadata/1,2",
+            "key=/library/metadata/1%2Fchildren",
+            "key=/library/metadata/1%3Fextra=1",
+            "key=/status/sessions",
+            "key=https://example.invalid/library/metadata/1",
+        ] {
+            let response = harness
+                .body(&format!("/player/playback/playMedia?{query}"))
+                .await;
+            harness.asked_nothing();
+            assert!(response.contains(r#"code="400""#), "{response}");
+        }
+        assert!(harness.shared.controllers().is_empty());
     }
 
     #[tokio::test]
