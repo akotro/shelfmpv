@@ -20,6 +20,10 @@ fn with_config_dir<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
     result
 }
 
+fn update(edit: impl FnOnce(&mut Config)) -> Config {
+    Config::load().unwrap().update(edit).unwrap()
+}
+
 #[test]
 fn a_first_run_writes_a_config_with_a_fresh_client_id() {
     with_config_dir(|path| {
@@ -46,10 +50,10 @@ fn the_client_id_survives_across_runs() {
 #[test]
 fn saved_credentials_round_trip() {
     with_config_dir(|_| {
-        let mut config = Config::load().expect("load");
-        config.plex.token = Some("SECRET".into());
-        config.plex.server_id = Some("server-1".into());
-        config.save().expect("save");
+        let config = update(|config| {
+            config.plex.token = Some("SECRET".into());
+            config.plex.server_id = Some("server-1".into());
+        });
 
         let reloaded = Config::load().expect("reload");
         assert_eq!(reloaded.plex.token.as_deref(), Some("SECRET"));
@@ -63,10 +67,9 @@ fn saving_replaces_the_file_without_changing_an_open_snapshot() {
     use std::io::Read;
 
     with_config_dir(|path| {
-        let mut cfg = Config::load().unwrap();
+        let cfg = Config::load().unwrap();
         let mut old = std::fs::File::open(path).unwrap();
-        cfg.choose_plex("next");
-        cfg.save().unwrap();
+        cfg.update(|cfg| cfg.choose_plex("next")).unwrap();
 
         let mut bytes = Vec::new();
         old.read_to_end(&mut bytes).unwrap();
@@ -82,12 +85,11 @@ fn saving_replaces_the_file_without_changing_an_open_snapshot() {
 #[test]
 fn saving_through_a_symlink_keeps_the_link() {
     with_config_dir(|path| {
-        let mut cfg = Config::load().unwrap();
+        let cfg = Config::load().unwrap();
         let target = path.with_file_name("target.json");
         std::fs::rename(path, &target).unwrap();
         std::os::unix::fs::symlink("target.json", path).unwrap();
-        cfg.choose_plex("next");
-        cfg.save().unwrap();
+        cfg.update(|cfg| cfg.choose_plex("next")).unwrap();
         assert!(path.is_symlink());
         assert_eq!(Config::load().unwrap().server, Some(Chosen::Plex));
     });
@@ -220,12 +222,99 @@ fn reselecting_the_same_server_keeps_its_address() {
 }
 
 #[test]
+fn simultaneous_first_runs_share_one_client_id() {
+    with_config_dir(|_| {
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        Config::load().unwrap().client_id
+                    })
+                })
+                .collect();
+            for run in runs {
+                assert_eq!(run.join().unwrap(), Config::load().unwrap().client_id);
+            }
+        });
+    });
+}
+
+#[test]
+fn a_pending_refresh_cannot_restore_an_account_after_logout() {
+    with_config_dir(|_| {
+        let started = update(|started| {
+            started.plex.token = Some("old".into());
+        });
+        started.update(Config::sign_out_of_plex).unwrap();
+        connect::remember(&started, "http://old", "stale").unwrap();
+        assert_eq!(Config::load().unwrap().plex, PlexAccount::default());
+    });
+}
+
+#[test]
+fn logout_wins_a_race_with_a_connection_refresh() {
+    with_config_dir(|_| {
+        let cfg = update(|current| {
+            current.plex.token = Some("old".into());
+            current.choose_plex("same-server");
+        });
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                connect::remember(&cfg, "http://old", "stale").unwrap();
+            });
+            barrier.wait();
+            cfg.update(Config::sign_out_of_plex).unwrap();
+        });
+        assert_eq!(Config::load().unwrap().plex, PlexAccount::default());
+    });
+}
+
+#[test]
+fn an_old_account_cannot_overwrite_a_new_login_on_the_same_server() {
+    with_config_dir(|_| {
+        let old = update(|cfg| {
+            cfg.choose_plex("same-server");
+            cfg.plex.token = Some("old".into());
+        });
+        let new = old
+            .update(|cfg| cfg.plex.token = Some("new".into()))
+            .unwrap();
+        connect::remember(&old, "http://old", "stale").unwrap();
+        assert!(old.update(|cfg| cfg.choose_plex("elsewhere")).is_err());
+        assert_eq!(Config::load().unwrap(), new);
+    });
+}
+
+#[test]
+fn concurrent_edits_preserve_unrelated_changes() {
+    with_config_dir(|_| {
+        let cfg = Config::load().unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    cfg.update(|current| *current.cast.port.get_or_insert(0) += 1)
+                        .unwrap();
+                });
+            }
+        });
+        cfg.update(|current| current.choose_plex("next")).unwrap();
+        assert_eq!(Config::load().unwrap().cast.port, Some(4));
+    });
+}
+
+#[test]
 fn a_refreshed_address_is_written_down() {
     with_config_dir(|_| {
-        let mut started_with = Config::load().expect("loads");
-        started_with.plex.token = Some("ACCOUNT".into());
-        started_with.choose_plex("server-id");
-        started_with.save().expect("saves");
+        let started_with = update(|started_with| {
+            started_with.plex.token = Some("ACCOUNT".into());
+            started_with.choose_plex("server-id");
+        });
 
         connect::remember(&started_with, "http://new", "SERVER").expect("remembers");
 
@@ -238,14 +327,14 @@ fn a_refreshed_address_is_written_down() {
 #[test]
 fn a_refresh_that_finishes_after_a_server_switch_is_dropped() {
     with_config_dir(|_| {
-        let mut started_with = Config::load().expect("loads");
-        started_with.choose_plex("old-server");
-        started_with.save().expect("saves");
+        let started_with = update(|started_with| {
+            started_with.choose_plex("old-server");
+        });
 
-        let mut switched = Config::load().expect("loads");
-        switched.choose_plex("new-server");
-        switched.plex.cache_connection("http://chosen", "CHOSEN");
-        switched.save().expect("saves");
+        update(|switched| {
+            switched.choose_plex("new-server");
+            switched.plex.cache_connection("http://chosen", "CHOSEN");
+        });
 
         connect::remember(&started_with, "http://stale", "STALE").expect("no-op");
 
@@ -262,10 +351,10 @@ fn a_refresh_that_finishes_after_a_server_switch_is_dropped() {
 #[test]
 fn a_refresh_that_finds_the_same_address_leaves_the_file_alone() {
     with_config_dir(|path| {
-        let mut cfg = Config::load().expect("loads");
-        cfg.choose_plex("server-id");
-        cfg.plex.cache_connection("http://same", "SERVER");
-        cfg.save().expect("saves");
+        let cfg = update(|cfg| {
+            cfg.choose_plex("server-id");
+            cfg.plex.cache_connection("http://same", "SERVER");
+        });
 
         let untouched = std::fs::metadata(path)
             .expect("stat")
@@ -289,15 +378,15 @@ fn a_refresh_that_finds_the_same_address_leaves_the_file_alone() {
 #[test]
 fn cast_settings_survive_being_written_and_read_back() {
     with_config_dir(|_| {
-        let mut config = Config::load().expect("first load");
-        config.cast = shelfmpv::cast::Options {
-            enabled: Some(false),
-            name: Some("workshop".into()),
-            bind: Some(std::net::Ipv4Addr::LOCALHOST.into()),
-            port: Some(32501),
-            interface: Some(std::net::Ipv4Addr::new(192, 168, 68, 81)),
-        };
-        config.save().expect("save");
+        let config = update(|config| {
+            config.cast = shelfmpv::cast::Options {
+                enabled: Some(false),
+                name: Some("workshop".into()),
+                bind: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+                port: Some(32501),
+                interface: Some(std::net::Ipv4Addr::new(192, 168, 68, 81)),
+            };
+        });
 
         assert_eq!(Config::load().expect("reload").cast, config.cast);
     });
@@ -318,22 +407,22 @@ fn a_config_written_before_casting_existed_still_loads() {
 #[test]
 fn the_rest_of_the_settings_survive_being_written_and_read_back() {
     with_config_dir(|_| {
-        let mut config = Config::load().expect("first load");
-        config.settings = shelfmpv::settings::Options {
-            mpv: Some("/opt/mpv".into()),
-            mpv_args: Some(vec!["--vo=gpu".into()]),
-            posters: Some(false),
-            skip_intro: Some(false),
-            skip_intro_always: Some(true),
-            skip_credits: Some(false),
-            hide_shelves: Some(vec!["home.ondeck".into()]),
-            quality: Some("4 Mbps".parse().expect("a rung")),
-            mouse: Some(false),
-            splash: Some(false),
-            log: Some("shelfmpv=debug".into()),
-            log_file: Some("/tmp/shelfmpv.log".into()),
-        };
-        config.save().expect("save");
+        let config = update(|config| {
+            config.settings = shelfmpv::settings::Options {
+                mpv: Some("/opt/mpv".into()),
+                mpv_args: Some(vec!["--vo=gpu".into()]),
+                posters: Some(false),
+                skip_intro: Some(false),
+                skip_intro_always: Some(true),
+                skip_credits: Some(false),
+                hide_shelves: Some(vec!["home.ondeck".into()]),
+                quality: Some("4 Mbps".parse().expect("a rung")),
+                mouse: Some(false),
+                splash: Some(false),
+                log: Some("shelfmpv=debug".into()),
+                log_file: Some("/tmp/shelfmpv.log".into()),
+            };
+        });
 
         assert_eq!(Config::load().expect("reload").settings, config.settings);
     });
@@ -351,17 +440,17 @@ fn a_config_that_was_never_signed_in_chooses_nothing() {
 #[test]
 fn a_jellyfin_server_is_kept_beside_the_plex_account() {
     with_config_dir(|_| {
-        let mut config = Config::load().expect("load");
-        config.plex.token = Some("ACCOUNT".into());
-        config.jellyfin.push(JellyfinServer {
-            id: "f00d".into(),
-            name: "home".into(),
-            base: "https://jellyfin.example".into(),
-            user_id: "u1".into(),
-            token: "JF".into(),
+        let config = update(|config| {
+            config.plex.token = Some("ACCOUNT".into());
+            config.jellyfin.push(JellyfinServer {
+                id: "f00d".into(),
+                name: "home".into(),
+                base: "https://jellyfin.example".into(),
+                user_id: "u1".into(),
+                token: "JF".into(),
+            });
+            config.server = Some(Chosen::Jellyfin("f00d".into()));
         });
-        config.server = Some(Chosen::Jellyfin("f00d".into()));
-        config.save().expect("save");
 
         let reloaded = Config::load().expect("reload");
         assert_eq!(reloaded.server, Some(Chosen::Jellyfin("f00d".into())));

@@ -363,8 +363,8 @@ async fn login_plex() -> Result<()> {
             }
             println!("Waiting for approval...");
 
-            cfg.plex.token = Some(auth::poll_pin(&http, &pin).await?);
-            cfg.save()?;
+            let token = auth::poll_pin(&http, &pin).await?;
+            cfg = cfg.update(|current| current.plex.token = Some(token))?;
             println!("Signed in. Token stored at {}", Config::path()?.display());
         }
     }
@@ -373,8 +373,7 @@ async fn login_plex() -> Result<()> {
     match resources.as_slice() {
         [] => println!("No servers found on this account."),
         [only] => {
-            cfg.choose_plex(&only.client_identifier);
-            cfg.save()?;
+            cfg.update(|current| current.choose_plex(&only.client_identifier))?;
             println!("Using server '{}'.", only.name);
         }
         many => {
@@ -393,7 +392,7 @@ async fn login_jellyfin(
     password: Option<String>,
     api_key: Option<String>,
 ) -> Result<()> {
-    let mut cfg = Config::load()?;
+    let cfg = Config::load()?;
     let http = jellyfin::Http::new(&cfg.client_id)?;
 
     let base = match url {
@@ -433,15 +432,9 @@ async fn login_jellyfin(
         .cloned()
     {
         if !asked && jellyfin::auth::validate(&http, &base, &known.token).await? {
+            let server = jellyfin_server(&info, &name, &base, known.user_id, known.token);
+            cfg.update(|current| current.choose_jellyfin(server))?;
             println!("Already signed in to '{name}'.");
-            cfg.choose_jellyfin(jellyfin_server(
-                &info,
-                &name,
-                &base,
-                known.user_id,
-                known.token,
-            ));
-            cfg.save()?;
             return Ok(());
         }
     }
@@ -474,14 +467,8 @@ async fn login_jellyfin(
     };
 
     let who = account.user_name.clone().unwrap_or_else(|| "you".into());
-    cfg.choose_jellyfin(jellyfin_server(
-        &info,
-        &name,
-        &base,
-        account.user_id,
-        account.token,
-    ));
-    cfg.save()?;
+    let server = jellyfin_server(&info, &name, &base, account.user_id, account.token);
+    cfg.update(|current| current.choose_jellyfin(server))?;
     println!(
         "Signed in to '{name}' as {who}. Stored at {}",
         Config::path()?.display()
@@ -555,16 +542,14 @@ fn prompt(label: &str, hidden: bool) -> Result<String> {
 }
 
 fn logout() -> Result<()> {
-    let mut cfg = Config::load()?;
-    match cfg.chosen_jellyfin().cloned() {
+    let cfg = Config::load()?;
+    match cfg.chosen_jellyfin() {
         Some(known) => {
-            cfg.sign_out_of_jellyfin(&known.id);
-            cfg.save()?;
+            cfg.update(|current| current.sign_out_of_jellyfin(&known.id))?;
             println!("Signed out of '{}'.", known.name);
         }
         None => {
-            cfg.sign_out_of_plex();
-            cfg.save()?;
+            cfg.update(Config::sign_out_of_plex)?;
             println!("Signed out. Client identifier kept so progress stays attributed.");
         }
     }
@@ -615,16 +600,14 @@ async fn servers() -> Result<()> {
 }
 
 async fn use_server(needle: &str) -> Result<()> {
-    let mut cfg = Config::load()?;
+    let cfg = Config::load()?;
     let jellyfin = cfg
         .jellyfin
         .iter()
-        .find(|known| known.name.eq_ignore_ascii_case(needle) || known.id == needle)
-        .cloned();
+        .find(|known| known.name.eq_ignore_ascii_case(needle) || known.id == needle);
     if let Some(known) = jellyfin {
+        cfg.update(|current| current.choose_jellyfin(known.clone()))?;
         println!("Using server '{}'.", known.name);
-        cfg.choose_jellyfin(known);
-        cfg.save()?;
         return Ok(());
     }
     if cfg.plex.token.is_none() {
@@ -639,8 +622,7 @@ async fn use_server(needle: &str) -> Result<()> {
         .find(|r| r.name.eq_ignore_ascii_case(needle) || r.client_identifier == needle)
         .with_context(|| format!("no server matching '{needle}'"))?;
 
-    cfg.choose_plex(&found.client_identifier);
-    cfg.save()?;
+    cfg.update(|current| current.choose_plex(&found.client_identifier))?;
     println!("Using server '{}'.", found.name);
     Ok(())
 }
@@ -764,7 +746,7 @@ fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn connect() -> Result<Server> {
-    let mut cfg = Config::load()?;
+    let cfg = Config::load()?;
     let http = Http::new(&cfg.client_id)?;
 
     match connect::reach(&http, &cfg).await? {
@@ -774,8 +756,7 @@ async fn connect() -> Result<Server> {
         }
         connect::Reached::Given(server) => Ok(server),
         connect::Reached::Discovery { server, token } => {
-            cfg.plex.cache_connection(server.base(), &token);
-            cfg.save()?;
+            cfg.update(|current| current.plex.cache_connection(server.base(), &token))?;
             Ok(server)
         }
     }

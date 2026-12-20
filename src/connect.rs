@@ -51,17 +51,15 @@ pub async fn jellyfin(cfg: &Config, known: &JellyfinServer) -> Result<jellyfin::
     ))
 }
 
-/// Re-read first: the run may have switched servers since the refresh started, and a stale snapshot would put the old one back.
 pub fn remember(started_with: &Config, base: &str, token: &str) -> Result<()> {
-    let mut cfg = Config::load()?;
-    if cfg.plex.server_id != started_with.plex.server_id
-        || cfg.plex.connection() == Some((base, token))
-    {
-        return Ok(());
-    }
-
-    cfg.plex.cache_connection(base, token);
-    cfg.save()?;
-    tracing::debug!(uri = %base, "remembered a new address");
+    Config::edit_latest(|current| {
+        if current.client_id == started_with.client_id
+            && current.server == started_with.server
+            && current.plex == started_with.plex
+        {
+            current.plex.cache_connection(base, token);
+        }
+        Ok(())
+    })?;
     Ok(())
 }

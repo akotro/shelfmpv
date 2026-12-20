@@ -847,6 +847,12 @@ The config file holds two different things. Sign-ins and choices are `Config`
 
 Switching is changing which server is in use, and nobody signs in again.
 
+Readers see either the old file or the new one. Writers lock a persistent sibling
+(`config.json.lock` by default), re-read the config, apply the change and replace the
+file with a synced temporary file in the same directory. The lock is on a separate
+file because replacement changes the config's inode. No network request holds it.
+A stale login or switch must be retried; a stale background refresh is discarded.
+
 The rest is settings, in three layers, each applied **field by field**, lowest to highest:
 
 ```

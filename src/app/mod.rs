@@ -314,9 +314,15 @@ impl App {
         let targeting = self.plex_target.is_some();
         let tx = self.tx.clone();
         self.spawn(move |_| async move {
-            let mut cfg = Config::load()?;
-            let (server, cast) = reach(&mut cfg, kind, &id, casting, targeting, tx).await?;
-            cfg.save()?;
+            let cfg = Config::load()?;
+            let mut next = cfg.clone();
+            let (server, cast) = reach(&mut next, kind, &id, casting, targeting, tx).await?;
+            cfg.update(|current| {
+                current.server = next.server;
+                if kind == Backend::Plex {
+                    current.plex = next.plex;
+                }
+            })?;
             Ok(Load::Switched {
                 server: Box::new(server),
                 id,

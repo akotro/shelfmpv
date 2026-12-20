@@ -2,12 +2,12 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,31 +62,67 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        let path = Self::path()?;
-        match fs::read(&path) {
+        let path = storage_path()?;
+        if let Some(cfg) = Self::read(&path)? {
+            return Ok(cfg);
+        }
+        let _lock = lock(&path)?;
+        if let Some(cfg) = Self::read(&path)? {
+            return Ok(cfg);
+        }
+        let cfg = Self {
+            client_id: uuid::Uuid::new_v4().to_string(),
+            server: None,
+            plex: PlexAccount::default(),
+            jellyfin: Vec::new(),
+            cast: Default::default(),
+            settings: Default::default(),
+        };
+        cfg.save(&path)?;
+        Ok(cfg)
+    }
+
+    fn read(path: &Path) -> Result<Option<Self>> {
+        match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
                 .with_context(|| format!("parsing {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let cfg = Self {
-                    client_id: uuid::Uuid::new_v4().to_string(),
-                    server: None,
-                    plex: PlexAccount::default(),
-                    jellyfin: Vec::new(),
-                    cast: Default::default(),
-                    settings: Default::default(),
-                };
-                cfg.save()?;
-                Ok(cfg)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
     }
 
-    pub fn save(&self) -> Result<()> {
-        let path = storage_path()?;
+    fn save(&self, path: &Path) -> Result<()> {
         let json = serde_json::to_vec_pretty(self)?;
-        replace(&path, |file| file.write_all(&json))
+        replace(path, |file| file.write_all(&json))
             .with_context(|| format!("writing {}", path.display()))
+    }
+
+    pub(crate) fn edit_latest(edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<Self> {
+        let path = storage_path()?;
+        let _lock = lock(&path)?;
+        let before = Self::read(&path)?.context("configuration was removed; retry")?;
+        let mut current = before.clone();
+        edit(&mut current)?;
+        if current != before {
+            current.save(&path)?;
+        }
+        Ok(current)
+    }
+
+    pub fn update(&self, edit: impl FnOnce(&mut Self)) -> Result<Self> {
+        Self::edit_latest(|current| {
+            ensure!(
+                current.client_id == self.client_id
+                    && current.server == self.server
+                    && current.plex.server_id == self.plex.server_id
+                    && current.plex.token == self.plex.token
+                    && current.jellyfin == self.jellyfin,
+                "sign-in or selected server changed; retry"
+            );
+            edit(current);
+            Ok(())
+        })
     }
 
     pub fn choose_plex(&mut self, id: &str) {
@@ -167,20 +203,34 @@ fn storage_path() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn config_dir(path: &Path) -> Result<&Path> {
+fn lock(path: &Path) -> Result<fs::File> {
     let dir = path.parent().context("config path has no parent")?;
     let mut builder = fs::DirBuilder::new();
+    let mut options = fs::File::options();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         builder.mode(0o700);
+        options.mode(0o600);
     }
-    builder.recursive(true).create(dir)?;
-    Ok(dir)
+    builder
+        .recursive(true)
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    let lock = options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_added_extension("lock"))
+        .with_context(|| format!("opening lock for {}", path.display()))?;
+    lock.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(lock)
 }
 
 fn replace(path: &Path, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Result<()> {
-    let mut tmp = NamedTempFile::new_in(config_dir(path)?)?;
+    let mut tmp = NamedTempFile::new_in(path.parent().context("config path has no parent")?)?;
     write(tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
