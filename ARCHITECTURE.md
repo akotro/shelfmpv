@@ -827,8 +827,9 @@ nothing — so the two can never drift apart on signal handling or shutdown orde
 ## Platforms
 
 shelfmpv runs on Unix and Windows, and the difference is kept to a handful of `cfg`
-branches rather than an abstraction. mpv's IPC is a Unix socket in the temp directory on
-one and a named pipe (`\\.\pipe\shelfmpv-{id}`) on the other (`src/mpv.rs`). The signal
+branches rather than an abstraction. On Unix, each mpv process has a socket inside
+its own mode-0700 temporary directory, removed when the player is dropped. Windows
+uses a named pipe (`\\.\pipe\shelfmpv-{id}`) (`src/mpv.rs`). The signal
 that ends a run is `SIGTERM` on Unix and the console closing on Windows (`Terminate`,
 `src/app/mod.rs`). The config file is made readable only by its owner where permissions
 say so, and `login` opens the browser through `xdg-open`, `open` or `rundll32`. The

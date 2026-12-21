@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -311,16 +311,30 @@ fn track(data: &Value) -> Option<Track> {
 
 pub struct Mpv {
     child: Child,
-    socket: PathBuf,
+    #[cfg(unix)]
+    _ipc_dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+fn ipc_dir() -> Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .prefix("shelfmpv-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .context("creating a private directory for mpv IPC")
 }
 
 impl Mpv {
     pub async fn spawn(settings: &Settings, open: Open<'_>) -> Result<(Self, Ipc)> {
-        let id = uuid::Uuid::new_v4();
         #[cfg(unix)]
-        let socket = std::env::temp_dir().join(format!("shelfmpv-{id}.sock"));
+        let dir = ipc_dir()?;
+        #[cfg(unix)]
+        let socket = dir.path().join("mpv.sock");
         #[cfg(windows)]
-        let socket = PathBuf::from(format!(r"\\.\pipe\shelfmpv-{id}"));
+        let socket =
+            std::path::PathBuf::from(format!(r"\\.\pipe\shelfmpv-{}", uuid::Uuid::new_v4()));
 
         let mut command = Command::new(&settings.binary);
         command
@@ -333,9 +347,11 @@ impl Mpv {
         let child = command
             .spawn()
             .context("could not start mpv - is it installed? See https://mpv.io/installation/")?;
-        let mut mpv = Self { child, socket };
-
-        let socket = mpv.socket.clone();
+        let mut mpv = Self {
+            child,
+            #[cfg(unix)]
+            _ipc_dir: dir,
+        };
         let mut ipc = tokio::select! {
             ipc = Ipc::connect(&socket) => ipc?,
             status = mpv.child.wait() => match status {
@@ -354,12 +370,6 @@ impl Mpv {
     /// `kill_on_drop` sends the signal but reaps on a queue the runtime drains later, and until then mpv is still in the process table.
     pub async fn quit(&mut self) {
         let _ = self.child.kill().await;
-    }
-}
-
-impl Drop for Mpv {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket);
     }
 }
 
@@ -485,6 +495,20 @@ mod tests {
         parse(&serde_json::from_str(line).expect("valid json"))
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_ipc_directory_is_private_and_removed_with_its_socket() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = ipc_dir().unwrap();
+        let mode = dir.path().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let socket = dir.path().join("mpv.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        drop(dir);
+        assert!(!socket.parent().unwrap().exists());
+    }
+
     #[tokio::test]
     async fn quitting_leaves_no_mpv_behind() {
         let child = Command::new("sleep")
@@ -498,7 +522,8 @@ mod tests {
 
         let mut mpv = Mpv {
             child,
-            socket: std::env::temp_dir().join("shelfmpv-quit-test.sock"),
+            #[cfg(unix)]
+            _ipc_dir: ipc_dir().unwrap(),
         };
 
         mpv.quit().await;
