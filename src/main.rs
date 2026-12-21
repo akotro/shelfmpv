@@ -755,8 +755,11 @@ async fn connect() -> Result<Server> {
             Ok(server)
         }
         connect::Reached::Given(server) => Ok(server),
-        connect::Reached::Discovery { server, token } => {
-            cfg.update(|current| current.plex.cache_connection(server.base(), &token))?;
+        connect::Reached::Discovery { server, id, token } => {
+            cfg.update(|current| {
+                current.choose_plex(&id);
+                current.plex.cache_connection(server.base(), &token);
+            })?;
             Ok(server)
         }
     }

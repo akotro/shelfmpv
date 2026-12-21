@@ -45,6 +45,7 @@ class Directory(TypedDict):
 
 
 class Container(TypedDict, total=False):
+    machineIdentifier: str
     Metadata: list[Metadata]
     Directory: list[Directory]
 
@@ -111,11 +112,13 @@ class Server(PlexCast):
 
     @override
     def config(self) -> dict[str, object]:
+        server_id = self.get("/identity").get("machineIdentifier")
+        assert server_id, "Plex did not return its machine identifier"
         return {
             "client_id": "11111111-2222-3333-4444-555555555555",
             "plex": {
                 "token": "unclaimed",
-                "server_id": "local",
+                "server_id": server_id,
                 "server_uri": self.base,
                 "server_token": "unclaimed",
             },

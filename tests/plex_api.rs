@@ -123,7 +123,36 @@ async fn connect_binds_the_per_server_token_not_the_account_token() {
     assert_eq!(server.auth_header(), "X-Plex-Token: SERVER_TOKEN");
 
     let probe = &stub.received_requests().await.expect("recorded")[0];
-    assert_eq!(probe.headers["X-Plex-Token"], "SERVER_TOKEN");
+    assert!(!probe.headers.contains_key("X-Plex-Token"));
+}
+
+#[tokio::test]
+async fn discovery_skips_unverified_addresses_even_when_ranked_first() {
+    let right = MockServer::start().await;
+    identity_ok(&right).await;
+    for body in [
+        "not json",
+        r#"{"MediaContainer":{}}"#,
+        r#"{"MediaContainer":{"machineIdentifier":"different"}}"#,
+    ] {
+        let wrong = MockServer::start().await;
+        Mock::given(path("/identity"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&wrong)
+            .await;
+        let candidates = resource(
+            vec![
+                connection(&wrong.uri(), true),
+                connection(&right.uri(), false),
+            ],
+            Some("SERVER"),
+        );
+        let server = http(&right).connect(&candidates).await.unwrap();
+        assert_eq!(server.base, right.uri());
+        let requests = wrong.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].headers.contains_key("X-Plex-Token"));
+    }
 }
 
 #[tokio::test]
@@ -648,7 +677,6 @@ async fn a_remembered_address_that_still_answers_needs_no_trip_to_plex_tv() {
     let stub = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/identity"))
-        .and(header("X-Plex-Token", "SERVER_TOKEN"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "MediaContainer": { "machineIdentifier": "server-id" }
         })))
@@ -656,20 +684,14 @@ async fn a_remembered_address_that_still_answers_needs_no_trip_to_plex_tv() {
         .mount(&stub)
         .await;
 
-    let identity = http(&stub)
-        .identify(&stub.uri(), "SERVER_TOKEN")
+    http(&stub)
+        .identify(&stub.uri(), "server-id")
         .await
         .expect("the shortcut should be taken");
-
-    assert_eq!(
-        identity.machine_identifier.as_deref(),
-        Some("server-id"),
-        "the probe already asks who the server is, so the answer should be kept"
-    );
 }
 
 #[tokio::test]
-async fn a_remembered_address_that_rejects_the_token_is_not_reused() {
+async fn a_remembered_address_that_refuses_identity_is_not_reused() {
     let stub = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/identity"))
@@ -679,10 +701,10 @@ async fn a_remembered_address_that_rejects_the_token_is_not_reused() {
 
     assert!(
         http(&stub)
-            .identify(&stub.uri(), "STALE_TOKEN")
+            .identify(&stub.uri(), "server-id")
             .await
-            .is_none(),
-        "a rejected token has to fall back to discovery"
+            .is_err(),
+        "a rejected probe has to fall back to discovery"
     );
 }
 
@@ -691,9 +713,9 @@ async fn a_remembered_address_that_has_gone_away_is_not_reused() {
     assert!(
         Http::new("test-client")
             .expect("client builds")
-            .identify("http://127.0.0.1:1", "SERVER_TOKEN")
+            .identify("http://127.0.0.1:1", "server-id")
             .await
-            .is_none(),
+            .is_err(),
         "an address that no longer answers has to fall back to discovery"
     );
 }

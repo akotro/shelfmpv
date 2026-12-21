@@ -95,7 +95,7 @@ async fn a_remembered_address_is_used_without_asking_plex_tv() {
 }
 
 #[tokio::test]
-async fn the_remembered_server_token_is_the_one_offered_to_the_server() {
+async fn a_cached_identity_probe_never_carries_the_token() {
     let server = MockServer::start().await;
     identity_ok(&server).await;
     let plex_tv = MockServer::start().await;
@@ -104,7 +104,46 @@ async fn the_remembered_server_token_is_the_one_offered_to_the_server() {
     reach(&http(&plex_tv), &cfg).await.expect("reaches");
 
     let probe = &server.received_requests().await.expect("recorded")[0];
-    assert_eq!(probe.headers["X-Plex-Token"], "SERVER");
+    assert!(!probe.headers.contains_key("X-Plex-Token"));
+}
+
+#[tokio::test]
+async fn a_different_server_at_the_cached_address_triggers_rediscovery() {
+    let old = MockServer::start().await;
+    Mock::given(path("/identity"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {"machineIdentifier": "somebody-else"}
+        })))
+        .mount(&old)
+        .await;
+    let right = MockServer::start().await;
+    identity_ok(&right).await;
+    let plex_tv = MockServer::start().await;
+    one_server(&plex_tv, &right.uri()).await;
+
+    let cfg = config(Some(&old.uri()), Some("OLD"));
+    let reached = reach(&http(&plex_tv), &cfg).await.unwrap();
+    assert!(matches!(reached, Reached::Discovery { server, .. } if server.base() == right.uri()));
+    let requests = old.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("X-Plex-Token"));
+}
+
+#[tokio::test]
+async fn a_cache_without_a_saved_identity_is_not_probed() {
+    let old = MockServer::start().await;
+    identity_ok(&old).await;
+    let right = MockServer::start().await;
+    identity_ok(&right).await;
+    let plex_tv = MockServer::start().await;
+    one_server(&plex_tv, &right.uri()).await;
+    let mut cfg = config(Some(&old.uri()), Some("OLD"));
+    cfg.plex.server_id = None;
+    let reached = reach(&http(&plex_tv), &cfg).await.unwrap();
+    assert!(
+        matches!(reached, Reached::Discovery { server, id, .. } if server.base() == right.uri() && id == "server-id")
+    );
+    assert!(old.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -118,7 +157,7 @@ async fn a_stale_remembered_address_falls_back_to_plex_tv() {
     let reached = reach(&http(&plex_tv), &cfg).await.expect("rediscovers");
 
     match reached {
-        Reached::Discovery { server, token } => {
+        Reached::Discovery { server, token, .. } => {
             assert_eq!(server.base(), moved_to.uri());
             assert_eq!(
                 token, "SERVER",

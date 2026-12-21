@@ -190,15 +190,16 @@ address would not know the token and would say so far less helpfully.
 
 A **Plex** server has to be found (`src/plex/discover.rs`):
 
-1. If the config remembers an address and token, **probe it** (1.5s budget). If it
-   answers, use it and kick off a rediscovery in the background so the cache heals
-   without anyone waiting. Warm start is 15–26ms.
+1. If the config remembers an address, token and machine ID, **probe it** (1.5s budget).
+   Use it only if the ID matches. Rediscover in the background to keep the cache fresh.
 2. Otherwise ask plex.tv for the account's resources, pick the configured server, and
    race its addresses. Connections are **ranked** `(local, scheme, ip)` and probes run
    concurrently but are *read in rank order*, so a fast relay never beats a slow LAN
    address. Write the winner down.
 
-A remembered address is always probed, never trusted.
+Both paths ask `/identity` without a token and require the expected machine ID before
+sending credentials. This catches stale addresses; it does not authenticate a server.
+A proxy must allow the public identity request. Use HTTPS for transport security.
 
 The addresses plex.tv hands out are mostly `plex.direct` names, which spell out their own
 IP (`192-168-1-5.<hash>.plex.direct`). The Plex client's resolver (`PlexDirect`) reads

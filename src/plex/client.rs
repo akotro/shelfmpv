@@ -139,18 +139,24 @@ impl Http {
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(%base))]
-    pub async fn identify(&self, base: &str, token: &str) -> Option<Container> {
+    pub async fn identify(&self, base: &str, expected: &str) -> Result<()> {
+        self.probe(base, expected, CACHED_TIMEOUT).await
+    }
+
+    async fn probe(&self, base: &str, expected: &str, timeout: Duration) -> Result<()> {
         let response = self
             .get(&format!("{base}/identity"))
-            .header("X-Plex-Token", token)
-            .timeout(CACHED_TIMEOUT)
+            .timeout(timeout)
             .send()
-            .await
-            .ok()?;
+            .await?;
         if !response.status().is_success() {
-            return None;
+            bail!("{base} returned HTTP {}", response.status());
         }
-        identity(&response.text().await.ok()?)
+        let identity = response.json::<Envelope>().await?.media_container;
+        if expected.trim().is_empty() || identity.machine_identifier.as_deref() != Some(expected) {
+            bail!("{base} did not identify itself as the selected Plex server");
+        }
+        Ok(())
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -178,28 +184,13 @@ impl Http {
                 PROBE_TIMEOUT
             };
             let http = self.clone();
-            let token = token.clone();
+            let machine = resource.client_identifier.clone();
 
             let span = tracing::debug_span!("probe", uri = %base);
             probes.push(tokio::spawn(
                 async move {
-                    let probe = http
-                        .get(&format!("{base}/identity"))
-                        .header("X-Plex-Token", &token)
-                        .timeout(patience)
-                        .send()
-                        .await;
-
-                    match probe {
-                        Ok(response) if response.status().is_success() => {
-                            let machine = response.text().await.ok().and_then(|body| {
-                                identity(&body).and_then(|container| container.machine_identifier)
-                            });
-                            Ok((base, machine))
-                        }
-                        Ok(response) => Err(anyhow!("{base} returned HTTP {}", response.status())),
-                        Err(e) => Err(anyhow!("{base}: {e}")),
-                    }
+                    http.probe(&base, &machine, patience).await?;
+                    Ok::<_, anyhow::Error>(base)
                 }
                 .instrument(span),
             ));
@@ -209,12 +200,17 @@ impl Http {
         for index in 0..probes.len() {
             let settled = (&mut probes[index]).await;
             match settled {
-                Ok(Ok((base, machine))) => {
+                Ok(Ok(base)) => {
                     for outstanding in &probes[index + 1..] {
                         outstanding.abort();
                     }
                     tracing::debug!(uri = %base, "connected");
-                    return Ok(Server::new(self.clone(), base, token, machine));
+                    return Ok(Server::new(
+                        self.clone(),
+                        base,
+                        token,
+                        Some(resource.client_identifier.clone()),
+                    ));
                 }
                 Ok(Err(e)) => last_error = Some(e),
                 Err(e) => last_error = Some(anyhow!("probe did not run: {e}")),
@@ -375,24 +371,12 @@ impl Decision {
     }
 }
 
-// A body that cannot be parsed still came from a server that answered, so unreadable
-// means "nothing to say", not "not there".
-fn identity(body: &str) -> Option<Container> {
-    match serde_json::from_str::<Envelope>(body) {
-        Ok(envelope) => Some(envelope.media_container),
-        Err(e) => {
-            tracing::debug!("a server answered /identity with something unreadable: {e}");
-            Some(Container::default())
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Server {
     http: Http,
     pub base: String,
     token: String,
-    machine_id: Option<String>,
+    pub(crate) machine_id: Option<String>,
 }
 
 pub use crate::media::Page;

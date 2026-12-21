@@ -7,7 +7,11 @@ use crate::server::Server;
 
 pub enum Reached {
     Cache(Server),
-    Discovery { server: Server, token: String },
+    Discovery {
+        server: Server,
+        id: String,
+        token: String,
+    },
     Given(Server),
 }
 
@@ -24,6 +28,10 @@ pub async fn reach(http: &Http, cfg: &Config) -> Result<Reached> {
     }
     let (server, token) = plex::discover::discover(http, &cfg.plex).await?;
     Ok(Reached::Discovery {
+        id: server
+            .machine_id
+            .clone()
+            .context("missing Plex server identity")?,
         server: server.into(),
         token,
     })

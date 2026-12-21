@@ -7,18 +7,17 @@ use crate::config::PlexAccount;
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn remembered(http: &Http, account: &PlexAccount) -> Option<Server> {
     let (base, token) = account.connection()?;
-    match http.identify(base, token).await {
-        Some(identity) => Some(Server::new(
-            http.clone(),
-            base.to_string(),
-            token.to_string(),
-            identity.machine_identifier,
-        )),
-        None => {
-            tracing::debug!(uri = %base, "remembered address did not answer");
-            None
-        }
+    let id = account.server_id.as_deref()?;
+    if let Err(e) = http.identify(base, id).await {
+        tracing::debug!(uri = %base, "could not verify remembered server: {e:#}");
+        return None;
     }
+    Some(Server::new(
+        http.clone(),
+        base.to_string(),
+        token.to_string(),
+        Some(id.to_string()),
+    ))
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
