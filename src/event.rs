@@ -126,6 +126,13 @@ impl Refine {
 }
 
 impl Source {
+    pub(crate) fn is_paged(&self) -> bool {
+        matches!(
+            self,
+            Self::Section(_) | Self::Listing(_) | Self::Playlist(_) | Self::Refined(_)
+        )
+    }
+
     pub fn is_refinement(&self) -> bool {
         matches!(
             self,

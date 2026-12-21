@@ -351,13 +351,7 @@ impl App {
         let Some(screen) = self.stack.last() else {
             return;
         };
-        let paginated = matches!(
-            screen.source,
-            Source::Section(_) | Source::Listing(_) | Source::Refined(_)
-        );
-        let more_available = (screen.paged as i64) < screen.total;
-
-        if !paginated || screen.loading_more || !more_available {
+        if !screen.source.is_paged() || screen.loading_more || screen.paged as i64 >= screen.total {
             return;
         }
 
@@ -660,10 +654,10 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
     }
 
     let page = match &source {
-        Source::Section(_) | Source::Listing(_) | Source::Playlist(_) | Source::Refined(_) => {
+        source if source.is_paged() => {
             page_of(
                 server,
-                &source,
+                source,
                 Page {
                     start: 0,
                     size: PAGE_SIZE,
@@ -1638,6 +1632,72 @@ mod tests {
             .await
             .expect("reached");
         assert!(!server.relays_casting(), "casting turned off stays off");
+    }
+
+    #[tokio::test]
+    async fn playlists_page_past_fifty_items_on_scroll_and_while_filtering() {
+        use wiremock::matchers::header;
+
+        for backend in [Backend::Plex, Backend::Jellyfin] {
+            let mock = MockServer::start().await;
+            let (mut app, mut rx) = app_against(&mock);
+            let (request, reply) = match backend {
+                Backend::Plex => (
+                    Mock::given(path("/playlists/7/items"))
+                        .and(header("X-Plex-Container-Start", "50")),
+                    serde_json::json!({"MediaContainer":{"totalSize":51,"Metadata":[{"title":"Last"}]}}),
+                ),
+                Backend::Jellyfin => {
+                    app.server = crate::jellyfin::Server::new(
+                        crate::jellyfin::Http::new("test").unwrap(),
+                        mock.uri(),
+                        "server".into(),
+                        "user".into(),
+                        "token".into(),
+                    )
+                    .into();
+                    (
+                        Mock::given(path("/Playlists/7/Items"))
+                            .and(query_param("startIndex", "50")),
+                        serde_json::json!({"TotalRecordCount":51,"Items":[{"Name":"Last"}]}),
+                    )
+                }
+            };
+            request
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+                .expect(1)
+                .mount(&mock)
+                .await;
+            app.stack.push(Screen::new(
+                "Mix".into(),
+                Source::Playlist("7".into()),
+                vec![
+                    Row::Item(Item {
+                        title: Some("First".into()),
+                        ..Item::default()
+                    });
+                    50
+                ],
+                51,
+            ));
+            match backend {
+                Backend::Plex => press(&mut app, KeyCode::End),
+                Backend::Jellyfin => {
+                    press(&mut app, KeyCode::Char('/'));
+                    type_in(&mut app, "last");
+                    press(&mut app, KeyCode::Enter);
+                }
+            }
+            assert_eq!(app.pending, 1);
+            settle(&mut app, &mut rx, "playlist tail", |app| app.pending == 0).await;
+            assert_eq!(app.screen().unwrap().paged, 51);
+            assert_eq!(labels(&app).last().unwrap(), "Last");
+            if backend == Backend::Jellyfin {
+                assert_eq!(labels(&app), ["Last"]);
+            }
+            press(&mut app, KeyCode::End);
+            assert_eq!(app.pending, 0);
+        }
     }
 
     #[tokio::test]
