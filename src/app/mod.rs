@@ -43,6 +43,7 @@ pub struct App {
     tx: mpsc::Sender<Msg>,
     player: Option<playback::Handle>,
     writes: JoinSet<()>,
+    marks: std::collections::HashMap<String, playing::PendingMark>,
     pub stack: Vec<Screen>,
     pub status: Option<String>,
     pub prompt: Option<Prompt>,
@@ -76,6 +77,7 @@ impl App {
             tx,
             player: None,
             writes: JoinSet::new(),
+            marks: Default::default(),
             stack: Vec::new(),
             status: None,
             prompt: None,
@@ -193,6 +195,7 @@ impl App {
                     screen.loading_more = false;
                 }
             }
+            Msg::Marked { id, task, error } => self.marked(id, task, error),
             Msg::Playback(playback) => self.on_playback(playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster(key, image) => self.posters.insert(key, *image),
@@ -591,6 +594,7 @@ impl App {
                     }
                     (Server::Jellyfin(_), None) => self.leave_plex_casting(),
                 }
+                self.marks.clear();
                 self.posters.clear();
                 self.details.clear();
                 self.stack.clear();

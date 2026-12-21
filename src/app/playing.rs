@@ -1,4 +1,25 @@
 use super::*;
+use tokio::sync::oneshot;
+
+pub(super) struct PendingMark {
+    task: tokio::task::Id,
+    confirmed: oneshot::Receiver<WatchState>,
+}
+
+#[derive(Clone, Copy)]
+struct WatchState {
+    offset_ms: Option<i64>,
+    play_count: Option<i64>,
+    played_leaves: Option<i64>,
+}
+
+impl WatchState {
+    fn apply(self, item: &mut Item) {
+        item.offset_ms = self.offset_ms;
+        item.play_count = self.play_count;
+        item.played_leaves = self.played_leaves;
+    }
+}
 
 pub struct Playing {
     pub title: String,
@@ -96,6 +117,7 @@ impl App {
     }
 
     pub(super) fn mark_progress(&mut self, id: &str, position_ms: i64, duration_ms: i64) {
+        self.marks.remove(id);
         let finished = duration_ms > 0 && position_ms * 100 >= duration_ms * 90;
         self.update_item(id, |item| {
             if finished {
@@ -117,29 +139,71 @@ impl App {
         };
         let title = item.display_title();
 
-        self.update_item(&id, |item| {
-            item.offset_ms = None;
-            item.play_count = Some(match watched {
-                true => item.play_count.unwrap_or(0).max(1),
-                false => 0,
-            });
-            item.played_leaves = item.leaves.map(|total| if watched { total } else { 0 });
-        });
+        let before = WatchState {
+            offset_ms: item.offset_ms,
+            play_count: item.play_count,
+            played_leaves: item.played_leaves,
+        };
+        let desired = WatchState {
+            offset_ms: None,
+            play_count: Some(if watched {
+                item.play_count.unwrap_or(0).max(1)
+            } else {
+                0
+            }),
+            played_leaves: item.leaves.map(|total| if watched { total } else { 0 }),
+        };
+        self.update_item(&id, |item| desired.apply(item));
 
         let server = self.server.clone();
         let tx = self.tx.clone();
-        let epoch = self.epoch;
-        self.writes.spawn(async move {
-            // Refresh only on success, or the refetch hands back the rows just corrected.
-            let msg = match server.mark(&id, watched).await {
-                Ok(()) => Msg::Refresh,
-                Err(e) => Msg::Playback(Playback::Failed {
-                    error: format!("{title}: {e:#}"),
-                    epoch,
-                }),
+        let previous = self.marks.remove(&id);
+        let (done, confirmed) = oneshot::channel();
+        let key = id.clone();
+        let task = self.writes.spawn(async move {
+            // Only edits to the same item wait for each other. A failed edit passes
+            // on the last confirmed state, not the optimistic one on screen.
+            let before = match previous {
+                Some(mark) => mark.confirmed.await.unwrap_or(before),
+                None => before,
             };
-            let _ = tx.send(msg).await;
+            let error = server
+                .mark(&id, watched)
+                .await
+                .err()
+                .map(|e| format!("{title}: {e:#}"));
+            let _ = done.send(if error.is_some() { before } else { desired });
+            let _ = tx
+                .send(Msg::Marked {
+                    id,
+                    task: tokio::task::id(),
+                    error,
+                })
+                .await;
         });
+        self.marks.insert(
+            key,
+            PendingMark {
+                task: task.id(),
+                confirmed,
+            },
+        );
+    }
+
+    pub(super) fn marked(&mut self, id: String, task: tokio::task::Id, error: Option<String>) {
+        let Some(mark) = self.marks.get_mut(&id).filter(|mark| mark.task == task) else {
+            return;
+        };
+        let confirmed = mark.confirmed.try_recv();
+        self.marks.remove(&id);
+        if let Some(error) = error {
+            self.status = Some(error);
+            if let Ok(confirmed) = confirmed {
+                self.update_item(&id, |item| confirmed.apply(item));
+            }
+        } else {
+            self.catch_up();
+        }
     }
 
     pub(super) fn update_item(&mut self, id: &str, edit: impl Fn(&mut Item)) {
@@ -369,23 +433,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn marking_an_item_watched_refetches_home_once_plex_has_it() {
-        let (mut app, mut rx) = test_app();
+    async fn a_failed_watch_edit_restores_progress_without_stopping_playback() {
+        let server = MockServer::start().await;
+        let (mut app, mut rx) = app_against(&server);
         fill_home(&mut app);
-
+        app.cast = Some(castable());
+        app.handle(started("Stalker"));
+        app.pending = 1;
         press(&mut app, KeyCode::Char('w'));
-        app.shutdown().await;
+        settle(&mut app, &mut rx, "mark failure", |app| {
+            app.status.is_some()
+        })
+        .await;
 
-        let mut reported = 0;
+        assert_eq!(app.playing.as_ref().unwrap().title, "Stalker");
+        assert!(app
+            .cast
+            .as_ref()
+            .unwrap()
+            .timeline(None)
+            .contains("state=\"playing\""));
+        assert_eq!(app.pending, 1);
+        assert!(app.status.as_deref().unwrap().contains("Half Watched"));
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("expected a movie");
+        };
+        assert_eq!(item.offset_ms, Some(500));
+        assert!(!item.is_watched());
+    }
+
+    #[tokio::test]
+    async fn a_failed_second_edit_restores_the_first_confirmed_mark() {
+        let server = MockServer::start().await;
+        Mock::given(path("/:/scrobble"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = app_against(&server);
+        fill_home(&mut app);
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Char('u'));
+        settle(&mut app, &mut rx, "mark failure", |app| {
+            app.status.is_some()
+        })
+        .await;
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("expected a movie");
+        };
+        assert!(item.is_watched());
+        assert_eq!(
+            app.pending, 0,
+            "the first response must not start a refresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_edit_cannot_undo_a_later_success() {
+        let server = MockServer::start().await;
+        Mock::given(path("/:/unscrobble"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = app_against(&server);
+        fill_home(&mut app);
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Char('u'));
+        while app.writes.join_next().await.is_some() {}
+        let mut results = Vec::new();
         while let Ok(msg) = rx.try_recv() {
-            if matches!(msg, Msg::Refresh | Msg::Playback(Playback::Failed { .. })) {
-                reported += 1;
+            if matches!(msg, Msg::Marked { .. }) {
+                results.push(msg);
             }
         }
-        assert_eq!(
-            reported, 1,
-            "the write has to report its outcome either way"
-        );
+        assert_eq!(results.len(), 2);
+        results.sort_by_key(|msg| matches!(msg, Msg::Marked { error: Some(_), .. }));
+        for msg in results {
+            app.handle(msg);
+        }
+        assert_eq!(app.pending, 3, "only the successful edit refreshes home");
+        assert!(app.status.is_none());
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("expected a movie");
+        };
+        assert!(!item.is_watched());
+        assert_eq!(item.offset_ms, None);
     }
 
     #[tokio::test]

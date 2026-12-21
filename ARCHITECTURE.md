@@ -246,7 +246,10 @@ library screens are the items alone.
 Marking something watched and finishing a video both go through `App::catch_up`, which
 refreshes the screen in front of the viewer and, if that is not home, home underneath it
 too. The write waits for the server to acknowledge before asking for the refetch, or the
-reply would hand back the very rows just corrected in memory.
+reply would hand back the very rows just corrected in memory. Edits to one item run
+in order and pass the last confirmed watch state to the next edit. Only the latest
+result can trigger a refresh or roll back the optimistic change. A failed edit is
+not a playback failure and does not stop the player.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Promoted`, `Libraries`) held in
 `HomeRows` so the quick ones paint immediately instead of waiting on the shelves.
