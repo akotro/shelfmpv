@@ -364,7 +364,10 @@ async fn login_plex() -> Result<()> {
             println!("Waiting for approval...");
 
             let token = auth::poll_pin(&http, &pin).await?;
-            cfg = cfg.update(|current| current.plex.token = Some(token))?;
+            cfg = cfg.update(|current| {
+                current.sign_out_of_plex();
+                current.plex.token = Some(token);
+            })?;
             println!("Signed in. Token stored at {}", Config::path()?.display());
         }
     }

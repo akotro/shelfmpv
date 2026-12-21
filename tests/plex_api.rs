@@ -383,6 +383,61 @@ async fn unparseable_json_names_the_path_it_came_from() {
     assert!(format!("{error:#}").contains("/library/metadata/1"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_plex_login_drops_the_old_server_credentials_even_for_the_same_server() {
+    let stub = MockServer::start().await;
+    Mock::given(path("/api/v2/user"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&stub)
+        .await;
+    for (route, body) in [
+        (
+            "/api/v2/pins",
+            serde_json::json!({"id": 1, "code": "TEST", "expiresIn": 5}),
+        ),
+        (
+            "/api/v2/pins/1",
+            serde_json::json!({"id": 1, "code": "TEST", "authToken": "NEW"}),
+        ),
+        (
+            "/api/v2/resources",
+            serde_json::json!([{
+                "name": "home", "clientIdentifier": "same", "provides": "server"
+            }]),
+        ),
+    ] {
+        Mock::given(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&stub)
+            .await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.json");
+    std::fs::write(&config, serde_json::json!({
+        "client_id": "client", "server": {"kind": "plex"},
+        "plex": {"token": "OLD", "server_id": "same", "server_uri": "http://old", "server_token": "STALE"}
+    }).to_string()).unwrap();
+    let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
+        .args(["login", "plex"])
+        .env("SHELFMPV_CONFIG", &config)
+        .env("SHELFMPV_PLEX_TV", stub.uri())
+        .env("PATH", dir.path())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let cfg: shelfmpv::config::Config =
+        serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+    assert_eq!(cfg.plex.token().unwrap(), "NEW");
+    assert_eq!(cfg.plex.server_id.as_deref(), Some("same"));
+    assert!(cfg.plex.connection().is_none());
+}
+
 #[tokio::test]
 async fn creating_a_pin_asks_for_a_strong_code() {
     let stub = MockServer::start().await;
