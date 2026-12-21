@@ -45,6 +45,6 @@ pub async fn run(
 
     let result = app::pump(&mut app, &mut rx, &mut terminate, |_| Ok(())).await;
 
-    app.shutdown().await;
+    app.shutdown(rx).await;
     result
 }

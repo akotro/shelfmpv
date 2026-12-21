@@ -494,7 +494,8 @@ async fn quitting_right_after_w_still_marks_the_item_watched() {
         .mount(&stub)
         .await;
 
-    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tx.try_send(Msg::Tick).expect("fill the app channel");
     let mut app = App::new(test_server(stub.uri()).into(), tx);
     app.handle(Msg::Loaded(Box::new(Load::ContinueWatching(page(
         r#"{"MediaContainer":{"Metadata":[
@@ -506,7 +507,9 @@ async fn quitting_right_after_w_still_marks_the_item_watched() {
         KeyCode::Char('w'),
         KeyModifiers::NONE,
     ))));
-    app.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(2), app.shutdown(rx))
+        .await
+        .expect("a full app channel must not block shutdown");
 
     // By path, not in total: a selected row also asks the server to describe it, unrelated to the wait.
     let scrobbles = stub

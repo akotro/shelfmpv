@@ -132,7 +132,9 @@ impl App {
         });
     }
 
-    pub async fn shutdown(&mut self) {
+    pub async fn shutdown(&mut self, rx: mpsc::Receiver<Msg>) {
+        // The pump has stopped. Wake senders before waiting for them to finish.
+        drop(rx);
         if let Some(events) = self.events.take() {
             events.abort();
         }
@@ -1115,6 +1117,28 @@ mod tests {
             app.pending, 0,
             "an empty page means there is nothing more to have"
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_a_finishing_player_even_with_no_room_for_its_report() {
+        let (mut app, rx) = test_app();
+        while app.tx.try_send(Msg::Tick).is_ok() {}
+        let tx = app.tx.clone();
+        app.writes.spawn(async move {
+            let _ = tx
+                .send(Msg::Playback(Playback::Ended {
+                    id: "55".into(),
+                    position_ms: 500,
+                    duration_ms: 1000,
+                    epoch: 0,
+                }))
+                .await;
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), app.shutdown(rx))
+            .await
+            .expect("a finishing player must not wait for the stopped pump");
+        assert!(app.tx.is_closed());
+        assert!(app.writes.is_empty());
     }
 
     #[tokio::test]

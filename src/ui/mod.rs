@@ -70,21 +70,22 @@ pub async fn run(
     app.watch_server();
     app.name_server();
     app.load_home();
-    let mouse = settings.mouse.then(Grabbed::new).transpose()?;
-
-    let mut drawn = false;
-    let result = app::pump(&mut app, &mut rx, &mut terminate, |app| {
-        terminal.draw(|frame| draw::draw(frame, app))?;
-        if !std::mem::replace(&mut drawn, true) {
-            tracing::debug!("first frame");
-        }
-        Ok(())
-    })
+    let result = async {
+        let _mouse = settings.mouse.then(Grabbed::new).transpose()?;
+        let mut drawn = false;
+        app::pump(&mut app, &mut rx, &mut terminate, |app| {
+            terminal.draw(|frame| draw::draw(frame, app))?;
+            if !std::mem::replace(&mut drawn, true) {
+                tracing::debug!("first frame");
+            }
+            Ok(())
+        })
+        .await
+    }
     .await;
 
-    app.shutdown().await;
-    drop(mouse);
     ratatui::restore();
+    app.shutdown(rx).await;
     result
 }
 
@@ -126,12 +127,13 @@ struct Grabbed;
 
 impl Grabbed {
     fn new() -> Result<Self> {
+        let guard = Self;
         ratatui::crossterm::execute!(
             std::io::stdout(),
             ratatui::crossterm::event::EnableMouseCapture
         )
         .context("could not ask the terminal to report the mouse")?;
-        Ok(Self)
+        Ok(guard)
     }
 }
 

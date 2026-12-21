@@ -752,7 +752,9 @@ real server was seen not to count a film reported stopped a fifth of a second fr
 Jellyfin counts it from the stopped report and hears nothing more. The session waits for
 the queue to drain before it ends, so `Handle::shutdown` returning means the `stopped`
 report has gone out. Marking something watched from the list has no playback behind it and goes as a task in `App.writes` instead, which
-`App::shutdown` drains too, before the terminal is restored.
+`App::shutdown` drains too. Once the pump stops, the TUI restores the terminal. Both
+front ends drop the message receiver before waiting for playback and writes, so a
+full UI channel cannot block the final report.
 
 ### Casting
 
