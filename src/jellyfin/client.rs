@@ -50,10 +50,19 @@ pub struct Http {
 
 impl Http {
     pub fn new(client_id: &str) -> Result<Self> {
+        Self::build(client_id, reqwest::redirect::Policy::default())
+    }
+
+    pub fn for_login(client_id: &str) -> Result<Self> {
+        Self::build(client_id, reqwest::redirect::Policy::none())
+    }
+
+    fn build(client_id: &str, redirects: reqwest::redirect::Policy) -> Result<Self> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let client = reqwest::Client::builder()
             .default_headers(headers)
+            .redirect(redirects)
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .build()?;

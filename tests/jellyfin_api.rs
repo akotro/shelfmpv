@@ -611,6 +611,97 @@ fn signed_in_to(stub: &MockServer, id: &str) -> Config {
 }
 
 #[tokio::test]
+async fn jellyfin_login_reuses_a_token_only_at_the_saved_base() {
+    let saved = MockServer::start().await;
+    let moved = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.json");
+    let mut cfg = signed_in_to(&saved, "5e33");
+    cfg.jellyfin[0].base.push_str("/proxy");
+    std::fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+
+    for (stub, prefix, trusted) in [
+        (&saved, "/proxy", true),
+        (&saved, "/another", false),
+        (&moved, "/proxy", false),
+    ] {
+        answer(
+            stub,
+            "GET",
+            &format!("{prefix}/System/Info/Public"),
+            json!({"Id":"5e33", "ServerName":"pharos"}),
+        )
+        .await;
+        Mock::given(path(format!("{prefix}/System/Info")))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(if trusted { 1 } else { 0 })
+            .mount(stub)
+            .await;
+        let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
+            .args(["login", "jellyfin", &format!("{}{prefix}/", stub.uri())])
+            .env("SHELFMPV_CONFIG", &config)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(result.status.success(), trusted);
+        assert_eq!(
+            serde_json::from_slice::<Config>(&std::fs::read(&config).unwrap()).unwrap(),
+            cfg
+        );
+    }
+}
+
+#[tokio::test]
+async fn login_does_not_follow_redirects_with_credentials() {
+    let stub = MockServer::start().await;
+    Mock::given(path("/Users/AuthenticateByName"))
+        .respond_with(ResponseTemplate::new(307).insert_header("Location", "/another/login"))
+        .mount(&stub)
+        .await;
+    let login = Http::for_login("test-client").unwrap();
+    assert!(auth::by_name(&login, &stub.uri(), "ana", "test")
+        .await
+        .is_err());
+    only_request(&stub).await;
+}
+
+#[tokio::test]
+async fn a_changed_jellyfin_identity_during_login_does_not_replace_the_saved_session() {
+    let stub = MockServer::start().await;
+    answer(&stub, "GET", "/System/Info/Public", json!({"Id":"5e33"})).await;
+    answer(
+        &stub,
+        "POST",
+        "/Users/AuthenticateByName",
+        json!({
+            "AccessToken": "NEW", "User": {"Id":"u2"}, "ServerId":"other"
+        }),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.json");
+    let saved = serde_json::to_vec(&signed_in_to(&stub, "5e33")).unwrap();
+    std::fs::write(&config, &saved).unwrap();
+    let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
+        .args([
+            "login",
+            "jellyfin",
+            &stub.uri(),
+            "--user",
+            "ana",
+            "--password",
+            "test",
+        ])
+        .env("SHELFMPV_CONFIG", &config)
+        .output()
+        .await
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("identity changed"));
+    assert_eq!(std::fs::read(config).unwrap(), saved);
+}
+
+#[tokio::test]
 async fn a_chosen_jellyfin_server_is_reached_at_its_address() {
     let stub = MockServer::start().await;
     answer(&stub, "GET", "/System/Info/Public", json!({ "Id": "5e33" })).await;

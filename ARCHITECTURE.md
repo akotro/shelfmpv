@@ -186,7 +186,10 @@ terminal before it is reported.
 A **Jellyfin** server is where the viewer said it was: the address is part of its
 sign-in, so there is nothing to discover and nothing to cache. It is still asked who it
 is (`/System/Info/Public`) before anything else, because a different server at that
-address would not know the token and would say so far less helpfully.
+address would not know the token and would say so far less helpfully. Login reuses a
+token only when both the saved base URL (including the proxy path) and ID match.
+Login requests never follow redirects, and a different ID in the authentication
+reply prevents saving the session.
 
 A **Plex** server has to be found (`src/plex/discover.rs`):
 

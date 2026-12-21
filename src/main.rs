@@ -164,9 +164,8 @@ enum LoginTo {
         /// Where the server is, as you would type it into a browser. Looked for on the
         /// local network if left out.
         url: Option<String>,
-        /// Sign in as this user with a password rather than QuickConnect. The password
-        /// is asked for unless given.
-        #[arg(long)]
+        /// Sign in at an explicit URL as this user. The password is asked for unless given.
+        #[arg(long, requires = "url")]
         user: Option<String>,
         /// The password for `--user`. Visible to anyone who can list processes, so best
         /// left out and typed when asked.
@@ -396,8 +395,8 @@ async fn login_jellyfin(
     api_key: Option<String>,
 ) -> Result<()> {
     let cfg = Config::load()?;
-    let http = jellyfin::Http::new(&cfg.client_id)?;
-
+    let http = jellyfin::Http::for_login(&cfg.client_id)?;
+    let discovered = url.is_none();
     let base = match url {
         Some(url) => jellyfin::base(&url),
         None => {
@@ -427,15 +426,18 @@ async fn login_jellyfin(
     let info = http.info(&base).await?;
     let name = info.server_name.clone().unwrap_or_else(|| base.clone());
 
-    let asked = user.is_some() || api_key.is_some();
-    if let Some(known) = cfg
-        .jellyfin
-        .iter()
-        .find(|known| known.id == info.id)
-        .cloned()
-    {
-        if !asked && jellyfin::auth::validate(&http, &base, &known.token).await? {
-            let server = jellyfin_server(&info, &name, &base, known.user_id, known.token);
+    if let Some(known) = cfg.jellyfin.iter().find(|known| known.id == info.id) {
+        if known.base != base && discovered {
+            bail!("Jellyfin address changed; verify the address and run `shelfmpv login jellyfin <url>`");
+        }
+        if known.base == base
+            && user.is_none()
+            && jellyfin::auth::validate(&http, &base, &known.token).await?
+        {
+            let server = JellyfinServer {
+                name: name.clone(),
+                ..known.clone()
+            };
             cfg.update(|current| current.choose_jellyfin(server))?;
             println!("Already signed in to '{name}'.");
             return Ok(());
@@ -461,6 +463,9 @@ async fn login_jellyfin(
             println!("Waiting for approval...");
             jellyfin::auth::wait(&http, &base, &pending).await?
         }
+        (None, _, _) if discovered => bail!(
+            "QuickConnect is off; verify the address and run `shelfmpv login jellyfin <url>` before entering a password"
+        ),
         (None, _, _) => {
             println!("'{name}' has QuickConnect turned off, so it takes a name and password.");
             let user = prompt("User", false)?;
@@ -469,30 +474,23 @@ async fn login_jellyfin(
         }
     };
 
-    let who = account.user_name.clone().unwrap_or_else(|| "you".into());
-    let server = jellyfin_server(&info, &name, &base, account.user_id, account.token);
+    if account.server_id.as_ref().is_some_and(|id| id != &info.id) {
+        bail!("Jellyfin server identity changed during sign-in");
+    }
+    let who = account.user_name.as_deref().unwrap_or("you");
+    let server = JellyfinServer {
+        id: info.id,
+        name: name.clone(),
+        base,
+        user_id: account.user_id,
+        token: account.token,
+    };
     cfg.update(|current| current.choose_jellyfin(server))?;
     println!(
         "Signed in to '{name}' as {who}. Stored at {}",
         Config::path()?.display()
     );
     Ok(())
-}
-
-fn jellyfin_server(
-    info: &jellyfin::PublicInfo,
-    name: &str,
-    base: &str,
-    user_id: String,
-    token: String,
-) -> JellyfinServer {
-    JellyfinServer {
-        id: info.id.clone(),
-        name: name.to_string(),
-        base: base.to_string(),
-        user_id,
-        token,
-    }
 }
 
 fn prompt(label: &str, hidden: bool) -> Result<String> {
@@ -920,6 +918,27 @@ mod tests {
         assert!(Cli::try_parse_from(["shelfmpv", "login"]).is_err());
         assert!(Cli::try_parse_from(["shelfmpv", "login", "plex"]).is_ok());
         assert!(Cli::try_parse_from(["shelfmpv", "login", "jellyfin"]).is_ok());
+    }
+
+    #[test]
+    fn jellyfin_credentials_require_an_explicit_address() {
+        for flag in ["--password", "--api-key"] {
+            assert!(Cli::try_parse_from([
+                "shelfmpv", "login", "jellyfin", "--user", "ana", flag, "test"
+            ])
+            .is_err());
+            assert!(Cli::try_parse_from([
+                "shelfmpv",
+                "login",
+                "jellyfin",
+                "https://example.org",
+                "--user",
+                "ana",
+                flag,
+                "test"
+            ])
+            .is_ok());
+        }
     }
 
     #[test]

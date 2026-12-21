@@ -12,6 +12,7 @@ const QUICK_CONNECT_WAIT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone)]
 pub struct Account {
+    pub server_id: Option<String>,
     pub token: String,
     pub user_id: String,
     pub user_name: Option<String>,
@@ -20,6 +21,7 @@ pub struct Account {
 impl From<Authenticated> for Account {
     fn from(wire: Authenticated) -> Self {
         Self {
+            server_id: wire.server_id,
             token: wire.access_token,
             user_id: wire.user.id,
             user_name: wire.user.name,
@@ -173,6 +175,7 @@ pub async fn by_key(http: &Http, base: &str, key: &str, user: &str) -> Result<Ac
         })
         .with_context(|| format!("the server has no user called '{user}'"))?;
     Ok(Account {
+        server_id: None,
         token: key.to_string(),
         user_id: found.id,
         user_name: found.name,

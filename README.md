@@ -113,6 +113,10 @@ shelfmpv login jellyfin https://jellyfin.example.org    # sign in with a quick c
 shelfmpv
 ```
 
+Use the final Jellyfin URL, including any proxy path. Login does not follow redirects.
+A changed address requires a fresh sign-in, even if the server ID matches. LAN
+discovery supports QuickConnect; passwords and API keys require an explicit URL.
+
 `shelfmpv servers` lists signed in servers, and `shelfmpv use-server` switches between them.
 
 Tokens, the server in use and the last known address are stored in `shelfmpv/config.json`
