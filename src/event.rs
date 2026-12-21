@@ -195,7 +195,8 @@ pub enum Load {
     },
     Page {
         screen: u64,
-        page: PageItems,
+        start: i64,
+        page: Result<PageItems, String>,
     },
     StartAt {
         page: PageItems,

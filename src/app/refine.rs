@@ -542,12 +542,13 @@ mod tests {
         let id = app.screen().expect("the narrowed list").id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
-            page: page(
+            start: 1,
+            page: Ok(page(
                 r#"{"MediaContainer":{"size":2,"totalSize":3,"Metadata":[
                     {"type":"movie","title":"Predator","year":1987,"ratingKey":"6"},
                     {"type":"movie","title":"Commando","year":1985,"ratingKey":"7"}
                 ]}}"#,
-            ),
+            )),
         })));
 
         assert_eq!(labels(&app), ["Predator (1987)"]);

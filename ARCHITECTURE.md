@@ -228,10 +228,9 @@ already on top is a refresh and takes that screen's place and its cursor, anythi
 somewhere new and gets pushed. Home is the exception, refreshing through `load_home` and
 `rebuild_home` because it is three fetches composed into the bottom of the stack.
 
-Screens carry an id, and a fetched page carries the id of the screen that asked for it.
-Navigating away, refreshing or switching servers all leave a page in flight whose offset
-means nothing to whatever is on top by the time it lands, so a page that no longer matches
-is dropped rather than appended.
+A page carries the requesting screen's ID and offset, even on failure. A covered
+screen keeps its result without disturbing the current one. Filtering resumes when
+the viewer returns. A removed or replaced screen's result is discarded.
 
 A library screen leads with the server's shelves, and a shelf is only ever the first
 handful of a longer list. Where the server says it has more, the heading carries the

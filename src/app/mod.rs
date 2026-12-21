@@ -166,6 +166,7 @@ impl App {
     }
 
     pub fn handle(&mut self, msg: Msg) {
+        let depth = self.stack.len();
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
             Msg::Refresh => self.catch_up(),
@@ -187,21 +188,23 @@ impl App {
             Msg::Input(_) => {}
             Msg::Loaded(load) => {
                 self.pending = self.pending.saturating_sub(1);
-                self.status = None;
+                if !matches!(*load, Load::Page { .. }) {
+                    self.status = None;
+                }
                 self.apply(*load);
             }
             Msg::Failed(error) => {
                 self.pending = self.pending.saturating_sub(1);
                 self.status = Some(error);
-                if let Some(screen) = self.stack.last_mut() {
-                    screen.loading_more = false;
-                }
             }
             Msg::Marked { id, task, error } => self.marked(id, task, error),
             Msg::Playback(playback) => self.on_playback(playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster(key, image) => self.posters.insert(key, *image),
             Msg::Details(detail) => self.details.insert(detail.key.clone(), *detail),
+        }
+        if self.stack.len() < depth && self.screen().is_some_and(|screen| screen.filter.is_some()) {
+            self.load_more();
         }
         self.fetch_poster();
         self.fetch_details();
@@ -367,7 +370,10 @@ impl App {
             };
             Ok(Load::Page {
                 screen: screen_id,
-                page: page_of(&server, &source, page).await?,
+                start,
+                page: page_of(&server, &source, page)
+                    .await
+                    .map_err(|e| format!("{e:#}")),
             })
         });
     }
@@ -598,20 +604,32 @@ impl App {
                 self.status = Some(format!("on {name}"));
                 self.load_home();
             }
-            Load::Page { screen: id, page } => {
-                let mut filtering = false;
-                if let Some(screen) = self.stack.last_mut().filter(|screen| screen.id == id) {
-                    let arrived = page.items.len();
-                    screen.paged += arrived;
-                    screen.rows.extend(page.items.into_iter().map(Row::Item));
-                    screen.loading_more = false;
-                    screen.refresh_view();
-                    // An empty page ends the chain whatever the total claims, or a stale
-                    // one would be asked at the same offset forever.
-                    filtering = arrived > 0 && screen.filter.is_some();
+            Load::Page {
+                screen: id,
+                start,
+                page,
+            } => {
+                let visible = self.screen().is_some_and(|screen| screen.id == id);
+                let Some(screen) = self.stack.iter_mut().find(|screen| screen.id == id) else {
+                    return;
+                };
+                if !screen.loading_more || screen.paged as i64 != start {
+                    return;
                 }
-                if filtering {
-                    self.maybe_load_more();
+                screen.loading_more = false;
+                if visible {
+                    self.status = page.as_ref().err().cloned();
+                }
+                let Ok(page) = page else { return };
+                if page.items.is_empty() {
+                    screen.total = start;
+                    return;
+                }
+                screen.paged += page.items.len();
+                screen.rows.extend(page.items.into_iter().map(Row::Item));
+                screen.refresh_view();
+                if visible && screen.filter.is_some() {
+                    self.load_more();
                 }
             }
         }
@@ -1073,12 +1091,13 @@ mod tests {
         let id = app.screen().unwrap().id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
-            page: page(
+            start: 1,
+            page: Ok(page(
                 r#"{"MediaContainer":{"size":2,"totalSize":3,"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
                     {"type":"movie","title":"Stalker","year":1979,"ratingKey":"5"}
                 ]}}"#,
-            ),
+            )),
         })));
 
         assert_eq!(
@@ -1104,7 +1123,8 @@ mod tests {
         let id = app.screen().unwrap().id;
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
-            page: page(r#"{"MediaContainer":{"size":0,"totalSize":3}}"#),
+            start: 1,
+            page: Ok(page(r#"{"MediaContainer":{"size":0,"totalSize":3}}"#)),
         })));
 
         assert_eq!(
@@ -1173,11 +1193,12 @@ mod tests {
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: app.screen().unwrap().id,
-            page: page(
+            start: 1,
+            page: Ok(page(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Second","year":2001}
                 ]}}"#,
-            ),
+            )),
         })));
 
         assert_eq!(labels(&app), ["First (2000)", "Second (2001)"]);
@@ -1217,12 +1238,13 @@ mod tests {
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: app.screen().unwrap().id,
-            page: page(
+            start: 1,
+            page: Ok(page(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"},
                     {"type":"movie","title":"Stalker","year":1979,"ratingKey":"5"}
                 ]}}"#,
-            ),
+            )),
         })));
 
         assert_eq!(app.screen().unwrap().paged, 3);
@@ -1326,6 +1348,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_filtered_list_keeps_its_page_while_covered_and_resumes_on_return() {
+        let server = MockServer::start().await;
+        let (mut app, mut rx) = app_against(&server);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        for (start, title) in [(1, "Solaris"), (2, "Stalker")] {
+            Mock::given(path("/library/sections/1/all"))
+                .and(wiremock::matchers::header(
+                    "X-Plex-Container-Start",
+                    start.to_string(),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "MediaContainer": {"Metadata": [{"title": title, "type": "movie"}]}
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "stalker");
+        press(&mut app, KeyCode::Enter);
+        app.open_quality();
+        app.status = Some("child".into());
+        settle(&mut app, &mut rx, "covered page", |app| app.pending == 0).await;
+        assert_eq!(app.stack[0].paged, 2);
+        assert!(!app.stack[0].loading_more);
+        assert_eq!(app.status.as_deref(), Some("child"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.pending, 1);
+        settle(&mut app, &mut rx, "last page", |app| app.pending == 0).await;
+        assert_eq!(labels(&app), ["# All Movies", "Stalker"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_page_only_releases_its_own_screen_for_retry() {
+        let server = MockServer::start().await;
+        let (mut app, mut rx) = app_against(&server);
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::End);
+        app.handle(shelf_load());
+        app.stack.last_mut().unwrap().loading_more = true;
+        let failure = rx.recv().await.unwrap();
+        app.handle(failure);
+        assert!(!app.stack[0].loading_more);
+        assert!(app.screen().unwrap().loading_more);
+        assert!(app.status.is_none());
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::End);
+        assert_eq!(app.pending, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_failure_cannot_release_an_in_flight_page() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        press(&mut app, KeyCode::End);
+        let id = app.screen().unwrap().id;
+        app.handle(Msg::Failed("another request".into()));
+        assert!(app.screen().unwrap().loading_more);
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: id,
+            start: 0,
+            page: Err("stale".into()),
+        })));
+        assert!(app.screen().unwrap().loading_more);
+        assert_eq!(app.status.as_deref(), Some("another request"));
+        app.handle(Msg::Loaded(Box::new(Load::Page {
+            screen: id,
+            start: 1,
+            page: Err("page failure".into()),
+        })));
+        assert!(!app.screen().unwrap().loading_more);
+        assert_eq!(app.status.as_deref(), Some("page failure"));
+    }
+
+    #[tokio::test]
     async fn a_page_that_outlives_the_screen_that_asked_for_it_is_dropped() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(library_load())));
@@ -1340,11 +1437,12 @@ mod tests {
 
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: stale,
-            page: page(
+            start: 1,
+            page: Ok(page(
                 r#"{"MediaContainer":{"Metadata":[
                     {"type":"movie","title":"Solaris","year":1972,"ratingKey":"4"}
                 ]}}"#,
-            ),
+            )),
         })));
 
         assert_eq!(labels(&app), rows, "a stale page must not append");
