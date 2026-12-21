@@ -383,10 +383,7 @@ mod tests {
 
         assert_eq!(keys(&before), ["c", "a"]);
         assert!(after.is_empty());
-        assert_eq!(
-            arrange(&test_server(), &list, "c", Some("playlistItem1")),
-            None
-        );
+        assert!(arrange(&test_server(), &list, "c", Some("playlistItem1")).is_none());
     }
 
     #[test]
@@ -425,9 +422,8 @@ mod tests {
     fn an_episode_from_another_season_does_not_get_a_playlist() {
         let season = vec![episode("101", 1), episode("102", 2)];
 
-        assert_eq!(
-            arrange(&test_server(), &season, "999", None),
-            None,
+        assert!(
+            arrange(&test_server(), &season, "999", None).is_none(),
             "better to play the one file we know about than to build the wrong playlist"
         );
     }
@@ -450,9 +446,8 @@ mod tests {
         let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
         playlist.entries.push(entry("102"));
 
-        assert_eq!(
-            playlist.move_to(0),
-            None,
+        assert!(
+            playlist.move_to(0).is_none(),
             "mpv repeats the current position when the property is first observed"
         );
 
@@ -465,8 +460,8 @@ mod tests {
     fn the_end_of_the_playlist_is_an_exit_rather_than_an_episode_change() {
         let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
 
-        assert_eq!(playlist.move_to(-1), None);
-        assert_eq!(playlist.move_to(7), None);
+        assert!(playlist.move_to(-1).is_none());
+        assert!(playlist.move_to(7).is_none());
         assert_eq!(playlist.current().item.id, "101");
     }
 

@@ -12,7 +12,7 @@ use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 use crate::server::Server;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Entry {
     pub file: Option<String>,
     pub title: String,
@@ -97,7 +97,7 @@ impl Entry {
             tracks: self.tracks.as_ref(),
             kind: self.kind,
             headers: &playable.headers,
-            sidecar: playable.sidecar.as_deref(),
+            sidecar: playable.sidecar.as_ref().and_then(|sub| sub.location()),
             converted: playable.method != Method::Direct,
         })
     }

@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::io::Write;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use reqwest::{Method as Verb, Url};
@@ -10,7 +12,7 @@ use super::profile;
 use super::wire::{self, ticks, MediaSource, PlaybackInfo, QueryResult};
 use crate::media::progress::{Playing, Report, State};
 use crate::media::{
-    Follow, Item, Kind, Marker, Method, Pick, Playable, Queue, Queued, Session, Wanted,
+    Follow, Item, Kind, Marker, Method, Pick, Playable, Queue, Queued, Session, Sidecar, Wanted,
 };
 
 const QUEUE_BEFORE: usize = 100;
@@ -61,18 +63,15 @@ impl Server {
             .with_context(|| format!("the server offered no way to play {}", wanted.id))?;
         let mut playable = self.settle(wanted, source);
         playable.session = answer.play_session_id.map(|id| Session::new(id, ""));
-        Ok(playable)
+        self.prepare(playable).await
     }
 
     pub async fn follower(&self, wanted: &Wanted<'_>) -> Result<Playable> {
         if wanted.quality.converts() {
             return self.resolve(wanted).await;
         }
-        Ok(self.fetched(
-            wanted,
-            self.static_url(wanted, wanted.source),
-            wanted.source,
-        ))
+        let url = self.static_url(wanted, wanted.source);
+        self.prepare(self.fetched(wanted, url, wanted.source)).await
     }
 
     fn settle(&self, wanted: &Wanted<'_>, source: MediaSource) -> Playable {
@@ -86,7 +85,7 @@ impl Server {
                 let mut playable = self.fetched(wanted, format!("{}{path}", self.base), None);
                 if playable.sidecar.is_none() {
                     playable.sidecar = handed_over(&source, wanted.subtitle.as_deref())
-                        .map(|path| format!("{}{path}", self.base));
+                        .map(|path| Sidecar::Url(format!("{}{path}", self.base)));
                 }
                 playable.method = method;
                 playable.reasons = reasons;
@@ -114,47 +113,34 @@ impl Server {
         url
     }
 
-    /// A subtitle can live on another server, which must not be handed our token: such
-    /// files are fetched with no header, the key in our own url instead.
     fn fetched(&self, wanted: &Wanted<'_>, url: String, source: Option<&str>) -> Playable {
-        let sidecar = wanted.sidecar.map(str::to_string);
-        let (url, headers) = match sidecar.as_deref().is_some_and(|s| !self.ours(s)) {
-            true => (self.keyed(url), Vec::new()),
-            false => (url, vec![self.authorization()]),
-        };
         Playable {
             url,
-            headers: headers
-                .into_iter()
-                .map(|value| format!("Authorization: {value}"))
-                .collect(),
+            headers: vec![format!("Authorization: {}", self.authorization())],
             session: None,
             method: Method::Direct,
             source: source.map(str::to_string),
-            sidecar,
+            sidecar: wanted.sidecar.map(|url| Sidecar::Url(url.into())),
             reasons: Vec::new(),
         }
     }
 
-    fn ours(&self, url: &str) -> bool {
-        match (Url::parse(url), Url::parse(&self.base)) {
-            (Ok(url), Ok(base)) => url.origin() == base.origin(),
-            _ => false,
+    async fn prepare(&self, mut playable: Playable) -> Result<Playable> {
+        let url = media_url(&playable.url)?;
+        if url.origin() != Url::parse(&self.base)?.origin() {
+            bail!("refusing cross-origin Jellyfin media");
         }
-    }
-
-    fn keyed(&self, url: String) -> String {
-        let Ok(mut parsed) = Url::parse(&url) else {
-            return url;
-        };
-        if parsed
-            .query_pairs()
-            .any(|(key, _)| key.eq_ignore_ascii_case("ApiKey"))
-        {
-            return url;
+        if let Some(Sidecar::Url(sub)) = &playable.sidecar {
+            playable.sidecar = match subtitle(sub, &url).await {
+                Ok(subtitle) => Some(subtitle),
+                Err(_) => {
+                    tracing::warn!("could not load the external subtitle");
+                    None
+                }
+            };
         }
-        parsed.query_pairs_mut().append_pair("ApiKey", &self.token);
-        parsed.into()
+        playable.url = url.into();
+        Ok(playable)
     }
 
     /// The stopped report is what makes the server stop converting; nothing to end here.
@@ -327,6 +313,61 @@ fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
         body.insert("SubtitleStreamIndex".into(), json!(-1));
     }
     Value::Object(body)
+}
+
+fn media_url(raw: &str) -> Result<Url> {
+    let mut url = Url::parse(raw)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("invalid Jellyfin media URL");
+    }
+    let is_key =
+        |key: &str| key.eq_ignore_ascii_case("ApiKey") || key.eq_ignore_ascii_case("api_key");
+    if url.query_pairs().any(|(key, _)| is_key(&key)) {
+        let keep: Vec<_> = url
+            .query_pairs()
+            .into_owned()
+            .filter(|(key, _)| !is_key(key))
+            .collect();
+        url.set_query(None);
+        if !keep.is_empty() {
+            url.query_pairs_mut().extend_pairs(keep);
+        }
+    }
+    Ok(url)
+}
+
+// mpv applies the media headers to subtitle requests too. Fetch other origins separately.
+async fn subtitle(raw: &str, media: &Url) -> Result<Sidecar> {
+    let url = media_url(raw)?;
+    if url.origin() == media.origin() {
+        return Ok(Sidecar::Url(url.into()));
+    }
+    let mut response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?
+        .get(url)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        bail!("subtitle request failed");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            bail!("subtitle exceeds 8 MiB");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(&bytes)?;
+        Ok(Sidecar::Local(file.into_temp_path().into()))
+    })
+    .await?
 }
 
 /// Only an in-file subtitle gets here, so the path is the server's own; a whole url is
@@ -695,13 +736,13 @@ mod tests {
 
         let handed = somewhere().settle(&asked, converted("External"));
         assert_eq!(
-            handed.sidecar.as_deref(),
+            handed.sidecar.as_ref().and_then(Sidecar::location),
             Some("https://jf.example/Videos/m1/src/Subtitles/4/0/Stream.subrip"),
             "the one asked for, not the first on offer"
         );
 
         let burned = somewhere().settle(&asked, converted("Encode"));
-        assert_eq!(burned.sidecar, None, "in the picture already");
+        assert!(burned.sidecar.is_none(), "in the picture already");
 
         let none = somewhere().settle(
             &Wanted {
@@ -710,51 +751,21 @@ mod tests {
             },
             converted("External"),
         );
-        assert_eq!(none.sidecar, None, "none was asked for");
+        assert!(none.sidecar.is_none(), "none was asked for");
     }
 
-    #[test]
-    fn a_subtitle_from_elsewhere_keeps_our_token_out_of_the_header() {
-        let server = somewhere();
-        let url = "https://jf.example/Videos/m1/stream?static=true".to_string();
-        let cases = [
-            (None, true, false),
-            (
-                Some("https://jf.example/Videos/m1/src/Subtitles/3/0/Stream.srt"),
-                true,
-                false,
-            ),
-            (
-                Some("https://jf.example:443/Videos/m1/Subtitles/3/0/Stream.srt"),
-                true,
-                false,
-            ),
-            (Some("http://jf.example/subs.srt"), false, true),
-            (Some("https://subs.example/one.srt"), false, true),
-            (Some("https://jf.example:8920/one.srt"), false, true),
-        ];
-        for (sidecar, header, keyed) in cases {
-            let playable = server.fetched(
-                &Wanted {
-                    sidecar,
-                    ..wanted()
-                },
-                url.clone(),
-                Some("src"),
-            );
-            assert_eq!(!playable.headers.is_empty(), header, "{sidecar:?}");
-            assert_eq!(playable.url.contains("ApiKey=TOKEN"), keyed, "{sidecar:?}");
-            if !header {
-                assert!(playable.headers.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn a_url_that_already_carries_the_key_is_not_given_it_twice() {
-        let server = somewhere();
-        let url = "https://jf.example/v/main.m3u8?ApiKey=TOKEN&x=1".to_string();
-        assert_eq!(server.keyed(url.clone()), url);
+    #[tokio::test]
+    async fn a_local_subtitle_needs_no_download_or_query_key() {
+        let media = Url::parse("https://jf.example/movie").unwrap();
+        let sub = subtitle(
+            "https://jf.example:443/a.srt?ApiKey=token&x=1&api_key=token",
+            &media,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sub.location(), Some("https://jf.example/a.srt?x=1"));
+        assert!(subtitle("not a url", &media).await.is_err());
+        assert!(subtitle("file:///a.srt", &media).await.is_err());
     }
 
     #[test]

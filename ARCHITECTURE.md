@@ -667,10 +667,11 @@ own headers to the user's: a single header uses `http-header-fields-append` so
 Jellyfin's commas survive, while a Plex conversion uses `http-header-fields-add`
 for both its token and the agreed profile. Neither carries into the next file.
 
-The one exception on Jellyfin is a file whose
-subtitle lives on somebody else's server. mpv sends the header with everything it opens
-for the file, so rather than hand that server our token, such a file is fetched with no
-header at all and the key in our own url instead, where it only ever goes back to us.
+Jellyfin media and subtitle URLs have their API keys removed. mpv applies the media
+headers to subtitles too, so shelfmpv fetches a subtitle on another origin itself,
+without credentials or redirects. The download is limited to 8 MiB and five seconds.
+The playable entry owns a private temporary file until its last copy is dropped.
+If the download fails, playback continues without the subtitle.
 
 A conversion is also read from 6 seconds ahead of wherever it is sent
 (`--hr-seek-demuxer-offset`). It reaches mpv as HLS, and ffmpeg's HLS reader, sent to a

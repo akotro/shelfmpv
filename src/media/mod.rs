@@ -97,14 +97,29 @@ pub struct Wanted<'a> {
     pub sidecar: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+pub enum Sidecar {
+    Url(String),
+    Local(std::sync::Arc<tempfile::TempPath>),
+}
+
+impl Sidecar {
+    pub fn location(&self) -> Option<&str> {
+        match self {
+            Self::Url(url) => Some(url),
+            Self::Local(path) => path.to_str(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Playable {
     pub url: String,
     pub headers: Vec<String>,
     pub session: Option<Session>,
     pub method: Method,
     pub source: Option<String>,
-    pub sidecar: Option<String>,
+    pub sidecar: Option<Sidecar>,
     pub reasons: Vec<String>,
 }
 

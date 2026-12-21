@@ -847,9 +847,70 @@ async fn a_conversion_is_played_from_the_url_the_server_handed_back() {
     assert_eq!(sent["SubtitleStreamIndex"], -1);
     assert!(sent.get("MediaSourceId").is_none(), "{sent}");
 
-    assert_eq!(playable.url, format!("{}{path}", stub.uri()));
+    assert_eq!(
+        playable.url,
+        format!("{}{}", stub.uri(), path.trim_end_matches("&ApiKey=TOKEN"))
+    );
+    assert!(playable.headers[0].contains("Token=\"TOKEN\""));
     assert_eq!(playable.method, Method::Transcode);
     assert_eq!(playable.reasons, ["ContainerBitrateExceedsLimit"]);
+}
+
+#[tokio::test]
+async fn a_foreign_subtitle_never_gets_the_media_credentials() {
+    let jf = MockServer::start().await;
+    let subs = MockServer::start().await;
+    let text = "1\n00:00:00,000 --> 00:00:02,000\nHello\n";
+    Mock::given(path("/film.srt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(text))
+        .mount(&subs)
+        .await;
+    let url = format!("{}/film.srt?ApiKey=TOKEN", subs.uri());
+    let playable = server(&jf)
+        .follower(&Wanted {
+            sidecar: Some(&url),
+            ..wanted("m1")
+        })
+        .await
+        .unwrap();
+    assert!(!playable.url.contains("TOKEN"));
+    assert!(playable.headers[0].contains("Token=\"TOKEN\""));
+    let request = only_request(&subs).await;
+    assert!(!request.headers.contains_key("authorization"));
+    assert!(request.url.query().is_none());
+    let file = std::path::PathBuf::from(playable.sidecar.as_ref().unwrap().location().unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let copy = playable.clone();
+    drop(playable);
+    assert!(file.exists());
+    drop(copy);
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn a_subtitle_redirect_is_not_followed_and_does_not_stop_playback() {
+    let jf = MockServer::start().await;
+    let subs = MockServer::start().await;
+    Mock::given(path("/redirect"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/elsewhere"))
+        .mount(&subs)
+        .await;
+    let url = format!("{}/redirect", subs.uri());
+    let playable = server(&jf)
+        .follower(&Wanted {
+            sidecar: Some(&url),
+            ..wanted("m1")
+        })
+        .await
+        .unwrap();
+    assert!(playable.sidecar.is_none());
+    assert!(playable.headers[0].contains("Token=\"TOKEN\""));
+    only_request(&subs).await;
 }
 
 #[tokio::test]

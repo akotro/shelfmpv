@@ -612,7 +612,9 @@ impl Server {
                 bail!("refusing cross-origin Plex subtitle");
             }
         }
-        let sidecar = wanted.sidecar.map(str::to_string);
+        let sidecar = wanted
+            .sidecar
+            .map(|url| crate::media::Sidecar::Url(url.into()));
         if !wanted.quality.converts() {
             let file = wanted
                 .file
