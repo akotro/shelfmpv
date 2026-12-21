@@ -19,11 +19,14 @@ with subtest("a controller can play a film"):
     server.play(film)
 
     launched = mpv_cmdline(player)
+    assert not any(
+        marker in launched for marker in ("--http-header-fields", "http://", "https://")
+    ), "mpv received a URL or HTTP headers on its command line"
     for argument in ["--vo=null", "--ao=null", "--no-config"]:
         assert argument in launched, f"mpv never got {argument}: {launched}"
 
 with subtest("a film is handed to mpv on its own"):
-    playlist = mpv_playlist(player)
+    playlist = await_mpv_playlist(player, 1, 0)
     assert len(playlist) == 1, playlist
 
 if server.real:

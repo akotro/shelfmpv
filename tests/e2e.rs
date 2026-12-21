@@ -634,8 +634,9 @@ async fn the_player_and_its_arguments_come_from_the_command_line() {
         "our own arguments should still be there: {argv:?}"
     );
     assert!(
-        argv.last().is_some_and(|a| a.starts_with("http")),
-        "the url has to stay last: {argv:?}"
+        argv.iter()
+            .all(|arg| !arg.contains("SERVER_TOKEN") && !arg.contains("http://")),
+        "the media URL and credentials must travel over IPC"
     );
 }
 
@@ -697,8 +698,8 @@ async fn headless_plays_what_a_controller_sends_it() {
 
     let argv = wait_for_file(&record);
     assert!(
-        argv.contains("/library/parts/901/file.mkv"),
-        "the controller's choice never reached the player: {argv}"
+        !argv.contains("/library/parts/") && !argv.contains("SERVER_TOKEN"),
+        "neither the media URL nor the token belongs in the command line"
     );
     assert!(
         argv.contains("--force-media-title=Stalker"),

@@ -659,14 +659,15 @@ apart.
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
 watch.
 
-Options are handed to mpv at launch: `--start`, `--aid`, `--sid`, `--sub-file`, and the
-auth header all go on the command line (`mpv::Open`, `src/mpv.rs`). The server's token
-travels as `--http-header-fields-append` so it stays out of mpv's playlist menu, window
-title and log; it is *appended* after the user's own arguments so a user-set
-`--http-header-fields` cannot silently break authentication. A Plex conversion appends a
-second header naming the profile it was agreed as, because mpv fetches the playlist and
-every segment itself; a file played as it is appends nothing, since claiming a profile
-would be claiming limits mpv does not have. The one exception on Jellyfin is a file whose
+mpv starts with `--idle=once`, the title, resume point and track options. It waits
+for the initial `loadfile` over IPC and exits when the playlist finishes. Media and
+subtitle URLs and server headers never go on the command line. The first request
+has a bounded reply wait that preserves interleaved events. Each file appends its
+own headers to the user's: a single header uses `http-header-fields-append` so
+Jellyfin's commas survive, while a Plex conversion uses `http-header-fields-add`
+for both its token and the agreed profile. Neither carries into the next file.
+
+The one exception on Jellyfin is a file whose
 subtitle lives on somebody else's server. mpv sends the header with everything it opens
 for the file, so rather than hand that server our token, such a file is fetched with no
 header at all and the key in our own url instead, where it only ever goes back to us.
@@ -680,12 +681,8 @@ frame, at the price of the server converting a segment or two nobody watches. Li
 `--start`, it is said again for every file mpv is handed afterwards, so it never carries
 over from a conversion to a file played as it is.
 
-A sidecar cannot be said again that way: mpv's option for it is a list, which a later file
-could only add to. So the first file's goes in mpv's per-file group (`--{ --sub-file=...
-url --}`) and ends with that file, and every later one appends its own as a single item
-(`sub-files-append`) - given as the list itself, a url is split at its colons and none of
-it loads. Each file opens with its own subtitle and nobody else's, which is also what lets
-a conversion swapped in on other tracks show the subtitle it was asked for.
+Each file appends its own subtitle as a single `sub-files-append` item. Setting
+the list instead would split a URL at its colons.
 
 ### Skipping intros and credits
 
@@ -958,7 +955,7 @@ the session and for `App.writes`.
   the reports alone, which no mock could have said.
 
 Test names are sentences describing the behaviour, not the function
-(`the_token_goes_in_a_header_the_user_cannot_clobber`).
+(`the_first_file_and_its_headers_are_sent_over_ipc_only`).
 
 Run them with `just test`, which runs `cargo nextest run`. `just check`
 (`nix-fast-build`) and `nix flake check` are the full gate: they build every check, the

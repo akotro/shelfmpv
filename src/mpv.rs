@@ -17,6 +17,7 @@ const PLAYLIST_POS: u64 = 4;
 const AID: u64 = 5;
 const SID: u64 = 6;
 const PLAYING_REQUEST: u64 = 7;
+const OPEN_REQUEST: u64 = 8;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
@@ -61,7 +62,6 @@ impl Track {
 pub struct Ipc {
     lines: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
     writer: Box<dyn AsyncWrite + Unpin + Send>,
-    headers: Vec<String>,
     held: VecDeque<Event>,
 }
 
@@ -71,7 +71,6 @@ impl Ipc {
         Self {
             lines: BufReader::new(Box::new(reader) as Box<_>).lines(),
             writer: Box::new(writer),
-            headers: Vec::new(),
             held: VecDeque::new(),
         }
     }
@@ -104,7 +103,11 @@ impl Ipc {
     }
 
     pub async fn send(&mut self, command: Value) -> Result<()> {
-        let mut line = serde_json::to_vec(&json!({ "command": command }))?;
+        self.write(json!({ "command": command })).await
+    }
+
+    async fn write(&mut self, message: Value) -> Result<()> {
+        let mut line = serde_json::to_vec(&message)?;
         line.push(b'\n');
         self.writer.write_all(&line).await?;
         self.writer.flush().await?;
@@ -132,13 +135,12 @@ impl Ipc {
             title,
             start_secs,
             tracks,
-            headers,
             sidecar,
             converted,
-            kind: _,
+            ..
         } = open;
         // Set even at zero: the launch `--start` is global, so queued episodes would seek to the first's resume point.
-        let mut options = serde_json::Map::new();
+        let mut options = open.file_options();
         options.insert("force-media-title".into(), json!(title));
         options.insert("start".into(), json!(start_secs.to_string()));
         // --aid/--sid are global too, so a queued episode has to state its own tracks.
@@ -152,13 +154,6 @@ impl Ipc {
             "hr-seek-demuxer-offset".into(),
             json!(if converted { CONVERSION_SEEK_LEAD } else { "0" }),
         );
-        // `sub-files` is split at every colon, which would take a url apart at its scheme; append as one item.
-        if let Some(url) = sidecar {
-            options.insert("sub-files-append".into(), json!(url));
-        }
-        if let Some((option, value)) = per_file(&self.headers, headers) {
-            options.insert(option.into(), json!(value));
-        }
         let (flag, index) = match index {
             Some(index) => ("insert-at", index as i64),
             None => ("append", -1),
@@ -211,29 +206,37 @@ impl Ipc {
     }
 
     pub async fn playing(&mut self) -> Result<Option<i64>> {
-        let ask = json!({
-            "command": ["get_property", "playlist-playing-pos"],
-            "request_id": PLAYING_REQUEST,
-        });
-        let mut line = serde_json::to_vec(&ask)?;
-        line.push(b'\n');
-        self.writer.write_all(&line).await?;
-        self.writer.flush().await?;
-        while let Some(line) = self.lines.next_line().await? {
-            let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if value.get("request_id").and_then(Value::as_u64) == Some(PLAYING_REQUEST) {
-                return Ok(value
-                    .get("data")
-                    .and_then(Value::as_i64)
-                    .filter(|at| *at >= 0));
+        let data = self
+            .request(
+                PLAYING_REQUEST,
+                json!(["get_property", "playlist-playing-pos"]),
+            )
+            .await?;
+        Ok(data.as_i64().filter(|at| *at >= 0))
+    }
+
+    async fn request(&mut self, id: u64, command: Value) -> Result<Value> {
+        tokio::time::timeout(SETTLE_TIMEOUT, async {
+            self.write(json!({ "command": command, "request_id": id }))
+                .await?;
+            while let Some(line) = self.lines.next_line().await? {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if value.get("request_id").and_then(Value::as_u64) == Some(id) {
+                    if value["error"] != "success" {
+                        bail!("mpv rejected the command: {}", value["error"]);
+                    }
+                    return Ok(value["data"].clone());
+                }
+                if let Some(event) = parse(&value) {
+                    self.held.push_back(event);
+                }
             }
-            if let Some(event) = parse(&value) {
-                self.held.push_back(event);
-            }
-        }
-        bail!("mpv closed its socket before saying what it was playing")
+            bail!("mpv closed its socket before replying")
+        })
+        .await
+        .context("mpv did not answer the IPC request in time")?
     }
 
     /// Until mpv has started on its launched file it takes the first playlist entry, so a file inserted ahead in that moment is played instead.
@@ -359,7 +362,9 @@ impl Mpv {
                 Err(e) => return Err(e).context("could not wait on mpv"),
             },
         };
-        ipc.headers = open.headers.to_vec();
+        ipc.request(OPEN_REQUEST, open.first_file())
+            .await
+            .context("opening the first file in mpv")?;
         Ok((mpv, ipc))
     }
 
@@ -400,27 +405,35 @@ pub struct Open<'a> {
     pub converted: bool,
 }
 
-/// Launch headers go with every file mpv opens; a file that must not carry them (a Jellyfin subtitle living elsewhere) clears them for itself.
-fn per_file(launched: &[String], wanted: &[String]) -> Option<(&'static str, String)> {
-    if wanted == launched {
-        return None;
+impl Open<'_> {
+    fn first_file(self) -> Value {
+        json!(["loadfile", self.url, "replace", -1, self.file_options()])
     }
-    if wanted.is_empty() {
-        return Some(("http-header-fields", String::new()));
-    }
-    match wanted.strip_prefix(launched) {
-        // Set would split at every comma, and a Jellyfin header is made of them; append takes the value whole.
-        Some([extra]) => Some(("http-header-fields-append", extra.clone())),
-        _ => {
-            tracing::warn!("mpv cannot be told these headers for one file alone");
-            None
+
+    fn file_options(self) -> serde_json::Map<String, Value> {
+        let mut options = serde_json::Map::new();
+        if let Some(url) = self.sidecar {
+            options.insert("sub-files-append".into(), json!(url));
         }
+        match self.headers {
+            [] => {}
+            [one] => {
+                options.insert("http-header-fields-append".into(), json!(one));
+            }
+            many => {
+                let fields = many
+                    .iter()
+                    .map(|s| s.replace(',', r"\,"))
+                    .collect::<Vec<_>>();
+                options.insert("http-header-fields-add".into(), json!(fields.join(",")));
+            }
+        }
+        options
     }
 }
 
 fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<String> {
     let mut args = vec![
-        format!("--input-ipc-server={}", socket.display()),
         format!("--force-media-title={}", open.title),
         "--no-terminal".into(),
     ];
@@ -444,22 +457,9 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
         args.push(format!("--aid={aid}"));
         args.push(format!("--sid={sid}"));
     }
-    // After ours (they win) and before the url, which mpv takes as the file rather than as an option.
     args.extend(settings.args.iter().cloned());
-    // Appended, not set: the token must not be clobberable by the user's own header option; mpv fetches files and every segment itself.
-    for header in open.headers {
-        args.push(format!("--http-header-fields-append={header}"));
-    }
-    // `--sub-file` is global; the `--{ }` group scopes it to this one url.
-    match open.sidecar {
-        Some(sidecar) => args.extend([
-            "--{".into(),
-            format!("--sub-file={sidecar}"),
-            open.url.into(),
-            "--}".into(),
-        ]),
-        None => args.push(open.url.into()),
-    }
+    args.push(format!("--input-ipc-server={}", socket.display()));
+    args.push("--idle=once".into());
     args
 }
 
@@ -467,28 +467,18 @@ fn args(settings: &Settings, socket: &std::path::Path, open: Open<'_>) -> Vec<St
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_file_says_only_how_its_headers_differ_from_the_launch() {
-        let token = || vec!["Authorization: MediaBrowser Client=\"p\", Token=\"T\"".to_string()];
-        let none: Vec<String> = Vec::new();
-        let profile = "X-Plex-Client-Profile-Name: Plex Home Theater".to_string();
-        let both = [token(), vec![profile.clone()]].concat();
-
-        assert_eq!(per_file(&token(), &token()), None);
-        assert_eq!(per_file(&none, &none), None);
-        assert_eq!(
-            per_file(&token(), &none),
-            Some(("http-header-fields", String::new()))
-        );
-        assert_eq!(
-            per_file(&none, &token()),
-            Some(("http-header-fields-append", token()[0].clone()))
-        );
-        assert_eq!(
-            per_file(&token(), &both),
-            Some(("http-header-fields-append", profile))
-        );
-        assert_eq!(per_file(&both, &token()), None);
+    #[tokio::test]
+    async fn a_rejected_first_file_does_not_leave_an_idle_player_waiting() {
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let mut ipc = Ipc::new(ours);
+        theirs
+            .write_all(b"{\"request_id\":8,\"error\":\"invalid parameter\"}\n")
+            .await
+            .unwrap();
+        assert!(ipc
+            .request(OPEN_REQUEST, json!(["loadfile"]))
+            .await
+            .is_err());
     }
 
     fn event(line: &str) -> Option<Event> {
@@ -631,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn extra_arguments_land_after_our_own_and_before_the_url() {
+    fn extra_arguments_can_override_the_music_defaults() {
         let settings = Settings {
             binary: "mpv".into(),
             args: vec!["--vo=gpu".into(), "--force-window=no".into()],
@@ -661,46 +651,38 @@ mod tests {
             .position(|a| a == "--force-window=no")
             .expect("the extra argument is passed on");
         assert!(theirs > ours, "the user's argument has to win: {args:?}");
-        assert_eq!(
-            args.last().map(String::as_str),
-            Some("http://server:32400/album.flac")
-        );
     }
 
     #[test]
-    fn the_token_goes_in_a_header_the_user_cannot_clobber() {
+    fn the_first_file_and_its_headers_are_sent_over_ipc_only() {
         let settings = Settings {
             binary: "mpv".into(),
             args: vec!["--http-header-fields=User-Agent: mine".into()],
         };
-
-        let args = args(
-            &settings,
-            std::path::Path::new("/tmp/shelfmpv.sock"),
-            Open {
-                headers: &["X-Plex-Token: SECRET".to_string()],
-                sidecar: None,
-                url: "http://server:32400/file.mkv",
-                title: "Stalker",
-                start_secs: 0.0,
-                tracks: None,
-                kind: Kind::Video,
-                converted: false,
-            },
-        );
-
-        let ours = args
+        let open = Open {
+            headers: &[
+                "X-Plex-Token: SECRET".into(),
+                "X-Plex-Client-Profile-Name: Plex Home Theater".into(),
+            ],
+            sidecar: Some("https://server/subs.srt?key=SECRET"),
+            url: "https://server/stream?session=SECRET",
+            title: "Stalker",
+            start_secs: 0.0,
+            tracks: None,
+            kind: Kind::Video,
+            converted: true,
+        };
+        let args = args(&settings, Path::new("/tmp/mpv.sock"), open);
+        assert!(args.contains(&settings.args[0]));
+        assert!(!args
             .iter()
-            .position(|a| a == "--http-header-fields-append=X-Plex-Token: SECRET")
-            .expect("the token is passed to mpv");
-        let theirs = args
-            .iter()
-            .position(|a| a == "--http-header-fields=User-Agent: mine")
-            .expect("the extra argument is passed on");
-        assert!(ours > theirs, "the token has to survive: {args:?}");
-        assert!(
-            !args.iter().any(|a| a.contains("X-Plex-Token=")),
-            "the token must not reach mpv in a url: {args:?}"
+            .any(|a| a.contains("SECRET") || a.contains("https://")));
+        assert_eq!(
+            open.first_file(),
+            json!(["loadfile", open.url, "replace", -1, {
+                "http-header-fields-add": "X-Plex-Token: SECRET,X-Plex-Client-Profile-Name: Plex Home Theater",
+                "sub-files-append": open.sidecar,
+            }])
         );
     }
 
@@ -722,44 +704,12 @@ mod tests {
     }
 
     #[test]
-    fn mpv_is_told_where_to_listen_what_to_call_it_and_what_to_open() {
+    fn mpv_waits_for_the_first_file_and_exits_after_the_playlist() {
         let args = launched(Kind::Video);
         assert!(args.contains(&"--input-ipc-server=/tmp/shelfmpv.sock".into()));
         assert!(args.contains(&"--force-media-title=Stalker".into()));
         assert!(args.contains(&"--no-terminal".into()));
-        assert_eq!(args.last().unwrap(), "http://server:32400/file.mkv");
-    }
-
-    #[test]
-    fn a_converted_stream_is_fetched_under_the_profile_it_was_agreed_as() {
-        let args = args(
-            &Settings::default(),
-            std::path::Path::new("/tmp/shelfmpv.sock"),
-            Open {
-                headers: &[
-                    "X-Plex-Token: SECRET".to_string(),
-                    "X-Plex-Client-Profile-Name: Plex Home Theater".to_string(),
-                ],
-                sidecar: None,
-                url: "http://server:32400/video/:/transcode/universal/start.m3u8?session=abc",
-                title: "Stalker",
-                start_secs: 0.0,
-                tracks: None,
-                kind: Kind::Video,
-                converted: true,
-            },
-        );
-
-        assert!(
-            args.contains(
-                &"--http-header-fields-append=X-Plex-Client-Profile-Name: Plex Home Theater".into()
-            ),
-            "{args:?}"
-        );
-        assert!(
-            args.contains(&"--http-header-fields-append=X-Plex-Token: SECRET".into()),
-            "{args:?}"
-        );
+        assert!(args.contains(&"--idle=once".into()));
     }
 
     #[test]
@@ -889,39 +839,5 @@ mod tests {
         );
         assert!(args.contains(&"--aid=auto".into()), "{args:?}");
         assert!(args.contains(&"--sid=no".into()), "{args:?}");
-    }
-
-    #[test]
-    fn a_subtitle_that_is_its_own_file_is_handed_to_mpv_as_a_url() {
-        let args = args(
-            &Settings::default(),
-            std::path::Path::new("/tmp/shelfmpv.sock"),
-            Open {
-                headers: &["X-Plex-Token: SECRET".to_string()],
-                sidecar: Some("http://server:32400/subs.srt"),
-                url: "http://server:32400/file.mkv",
-                title: "Stalker",
-                start_secs: 0.0,
-                tracks: Some(&Tracks {
-                    audio: Some(1),
-                    subtitle: crate::playback::Subtitle::External(
-                        "http://server:32400/subs.srt".into(),
-                    ),
-                    ids: Default::default(),
-                }),
-                kind: Kind::Video,
-                converted: false,
-            },
-        );
-        assert_eq!(
-            args[args.len() - 4..],
-            [
-                "--{",
-                "--sub-file=http://server:32400/subs.srt",
-                "http://server:32400/file.mkv",
-                "--}",
-            ],
-            "for this file only, not every one after it"
-        );
     }
 }
