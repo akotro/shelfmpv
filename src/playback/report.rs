@@ -69,7 +69,7 @@ impl Reporter {
                 Some(self.post(now))
             }
             mpv::Event::Pause(_)
-            | mpv::Event::PlaylistPos(_)
+            | mpv::Event::Began(_)
             | mpv::Event::Aid(_)
             | mpv::Event::Sid(_)
             | mpv::Event::Loaded

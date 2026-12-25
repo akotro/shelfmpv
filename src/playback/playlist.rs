@@ -66,11 +66,9 @@ impl Playlist {
         self.entries.push(entry);
     }
 
-    /// mpv reports -1 once nothing is playing: an exit, not a switch.
-    pub(super) fn move_to(&mut self, pos: i64) -> Option<Entry> {
-        let pos = usize::try_from(pos)
-            .ok()
-            .filter(|&p| p < self.entries.len())?;
+    /// By mpv's id and not its position, which every file put in ahead shifts.
+    pub(super) fn move_to(&mut self, id: i64) -> Option<Entry> {
+        let pos = self.entries.iter().position(|e| e.mpv_id == Some(id))?;
         if pos == self.pos {
             return None;
         }
@@ -119,10 +117,13 @@ impl Playlist {
         let Some(open) = entry.opened() else {
             return false;
         };
-        if let Err(e) = ipc.swap(open, self.pos).await {
-            tracing::warn!("could not change the tracks of {}: {e:#}", entry.title);
-            return false;
-        }
+        entry.mpv_id = match ipc.swap(open, self.pos).await {
+            Ok(id) => Some(id),
+            Err(e) => {
+                tracing::warn!("could not change the tracks of {}: {e:#}", entry.title);
+                return false;
+            }
+        };
         entry.log_how();
 
         let old = std::mem::replace(&mut self.entries[self.pos], entry);
@@ -161,8 +162,8 @@ impl Playlist {
                 .and_then(|item| item.queue_id.clone())
         });
 
-        // Only what mpv was handed is kept, so a position in mpv's playlist still names
-        // the entry it names in ours. It is kept as it goes, because a stop can end this
+        // Only what mpv was handed is kept, so that both playlists are in the same order.
+        // It is kept as it goes, because a stop can end this
         // at any await and every conversion handed over has to be ended.
         for mut entry in before {
             match self.send(server, ipc, &mut entry, Some(self.pos)).await {
@@ -270,8 +271,12 @@ impl Playlist {
             return Sent::Skipped;
         };
 
-        let Err(e) = ipc.load(open, index).await else {
-            return Sent::Loaded;
+        let e = match ipc.load(open, index).await {
+            Ok(id) => {
+                entry.mpv_id = Some(id);
+                return Sent::Loaded;
+            }
+            Err(e) => e,
         };
 
         if gone(&e) {
@@ -442,24 +447,27 @@ mod tests {
 
     #[test]
     fn only_a_real_move_closes_off_the_previous_episode() {
-        let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
-        playlist.entries.push(entry("102"));
+        let named = |id: &str, mpv_id| Entry {
+            mpv_id: Some(mpv_id),
+            ..entry(id)
+        };
+        let mut playlist = Playlist::new(named("101", 1), None, Quality::Original);
+        playlist.entries.push(named("102", 2));
 
         assert!(
-            playlist.move_to(0).is_none(),
-            "mpv repeats the current position when the property is first observed"
+            playlist.move_to(1).is_none(),
+            "mpv opens the file it was started on"
         );
 
-        let previous = playlist.move_to(1).expect("a real change");
+        let previous = playlist.move_to(2).expect("a real change");
         assert_eq!(previous.item.id, "101");
         assert_eq!(playlist.current().item.id, "102");
     }
 
     #[test]
-    fn the_end_of_the_playlist_is_an_exit_rather_than_an_episode_change() {
+    fn a_file_we_did_not_queue_is_not_an_episode_change() {
         let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
 
-        assert!(playlist.move_to(-1).is_none());
         assert!(playlist.move_to(7).is_none());
         assert_eq!(playlist.current().item.id, "101");
     }
@@ -527,6 +535,8 @@ mod tests {
             "102",
             "the entry that was already playing stays the one playing"
         );
+        let previous = playlist.move_to(1).expect("the third is another file");
+        assert_eq!((previous.item.id.as_str(), playlist.pos), ("102", 2));
     }
 
     #[tokio::test]
@@ -726,7 +736,7 @@ mod tests {
         };
         let mut playlist = Playlist::new(converted("w", 1), None, Quality::Original);
         playlist.push_for_test(converted("x", 2));
-        playlist.move_to(1);
+        playlist.pos = 1;
         playlist
     }
 

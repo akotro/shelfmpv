@@ -44,7 +44,11 @@ pub(crate) fn answering(
         while let Ok(Some(line)) = lines.next_line().await {
             let mut asked: Value = serde_json::from_str(&line).expect("json");
             let command = asked["command"].take();
-            let reply = json!({ "request_id": asked["request_id"], "error": answer(&command) });
+            let reply = json!({
+                "request_id": asked["request_id"],
+                "error": answer(&command),
+                "data": { "playlist_entry_id": heard.len() },
+            });
             heard.push(command);
             let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;
         }
@@ -85,6 +89,7 @@ pub(crate) fn playing(tracks: Option<Tracks>) -> Entry {
         segments: Vec::new(),
         queue_item_id: None,
         playable: None,
+        mpv_id: None,
     }
 }
 

@@ -597,8 +597,8 @@ is `handed_over` in `src/jellyfin/play.rs`. Sidecars are untouched.
 Changing tracks mid-conversion is therefore another conversion. `Playlist::retrack` asks for
 one on the new tracks from where the viewer is - telling Plex's file first, since Plex
 converts whichever sound track the file remembers - and `Ipc::swap` puts it in place of
-the old one: loaded straight after it, then the old one removed, so mpv's playlist position
-never moves and the session does not read the change as moving on. The old conversion is
+the old one: loaded straight after it, then the old one removed. The entry takes the new
+file's mpv id, so the session does not read the change as moving on. The old conversion is
 ended only after that, so a server that will not make the new one leaves the old one
 playing. Plex ends it the usual way; Jellyfin, which ends a conversion on the stopped
 report, is told by `DELETE /Videos/ActiveEncodings` instead, since no stopped report is
@@ -609,8 +609,9 @@ file it is. That is decided per entry rather than at the menu, so a queue holdin
 converts its video and leaves its music alone.
 
 `session` then launches mpv, and loads what follows into **mpv's own playlist** so there is
-no restart between episodes. `Playlist` mirrors mpv's playlist so a `playlist-pos` can be
-mapped back to an item worth reporting.
+no restart between episodes. `Playlist` mirrors mpv's playlist, and each
+`Entry` keeps the id mpv answers its `loadfile` with, so the id in `start-file` can be mapped
+back to an item worth reporting. Positions would not do: every file put in ahead shifts them.
 
 What follows is not worked out here. On Plex, `Playlist::fill` asks the server to build a
 play queue (`POST /playQueues`, `src/plex/client.rs`), which is the same queue any Plex

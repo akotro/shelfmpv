@@ -13,9 +13,8 @@ use crate::playback::{Kind, Tracks};
 const TIME_POS: u64 = 1;
 const PAUSE: u64 = 2;
 const DURATION: u64 = 3;
-const PLAYLIST_POS: u64 = 4;
-const AID: u64 = 5;
-const SID: u64 = 6;
+const AID: u64 = 4;
+const SID: u64 = 5;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
@@ -32,13 +31,14 @@ pub enum Event {
     TimePos(f64),
     Pause(bool),
     Duration(f64),
-    PlaylistPos(i64),
+    /// mpv has turned to this playlist entry, by the id it gave when it was handed the file.
+    Began(i64),
     Aid(Track),
     Sid(Track),
     Seek,
     /// mpv follows this with a seek to the file's start that nobody asked for.
     Loaded,
-    /// Said before the playlist position moves on, so the entry still current is the one that failed.
+    /// Said before the next file begins, so the entry still current is the one that failed.
     Failed(String),
     Ended,
 }
@@ -127,13 +127,11 @@ impl Ipc {
         Ok(())
     }
 
-    /// Call only once the playlist is built: the replies report current values, and entries inserted ahead shift the playing index.
     pub async fn observe(&mut self) -> Result<()> {
         for (id, name) in [
             (TIME_POS, "time-pos"),
             (PAUSE, "pause"),
             (DURATION, "duration"),
-            (PLAYLIST_POS, "playlist-pos"),
             (AID, "aid"),
             (SID, "sid"),
         ] {
@@ -142,7 +140,7 @@ impl Ipc {
         Ok(())
     }
 
-    pub async fn load(&mut self, open: Open<'_>, index: Option<usize>) -> Result<()> {
+    pub async fn load(&mut self, open: Open<'_>, index: Option<usize>) -> Result<i64> {
         let Open {
             url,
             title,
@@ -171,16 +169,20 @@ impl Ipc {
             Some(index) => ("insert-at", index as i64),
             None => ("append", -1),
         };
-        self.request(json!(["loadfile", url, flag, index, options]))
-            .await?;
-        Ok(())
+        self.open_file(json!(["loadfile", url, flag, index, options]))
+            .await
     }
 
-    /// The new file goes in just after the old, so removing the old plays the new: mpv's playlist position never moves.
-    pub async fn swap(&mut self, open: Open<'_>, pos: usize) -> Result<()> {
-        self.load(open, Some(pos + 1)).await?;
+    async fn open_file(&mut self, loadfile: Value) -> Result<i64> {
+        let reply = self.request(loadfile).await?;
+        entry_id(&reply).context("mpv did not name the file it was handed")
+    }
+
+    /// The new file goes in just after the old, so removing the old plays the new, in its place.
+    pub async fn swap(&mut self, open: Open<'_>, pos: usize) -> Result<i64> {
+        let id = self.load(open, Some(pos + 1)).await?;
         self.request(json!(["playlist-remove", pos])).await?;
-        Ok(())
+        Ok(id)
     }
 
     pub async fn set_pause(&mut self, paused: bool) -> Result<()> {
@@ -293,6 +295,7 @@ fn parse(value: &Value) -> Option<Event> {
     match value.get("event")?.as_str()? {
         "seek" => Some(Event::Seek),
         "file-loaded" => Some(Event::Loaded),
+        "start-file" => Some(Event::Began(entry_id(value)?)),
         "end-file" => match value.get("reason")?.as_str()? {
             "error" => Some(Event::Failed(
                 value
@@ -310,7 +313,6 @@ fn parse(value: &Value) -> Option<Event> {
                 TIME_POS => Some(Event::TimePos(data.as_f64()?)),
                 PAUSE => Some(Event::Pause(data.as_bool()?)),
                 DURATION => Some(Event::Duration(data.as_f64()?)),
-                PLAYLIST_POS => Some(Event::PlaylistPos(data.as_i64()?)),
                 AID => Some(Event::Aid(track(data)?)),
                 SID => Some(Event::Sid(track(data)?)),
                 _ => None,
@@ -318,6 +320,10 @@ fn parse(value: &Value) -> Option<Event> {
         }
         _ => None,
     }
+}
+
+fn entry_id(value: &Value) -> Option<i64> {
+    value.get("playlist_entry_id")?.as_i64()
 }
 
 fn track(data: &Value) -> Option<Track> {
@@ -346,7 +352,8 @@ fn ipc_dir() -> Result<tempfile::TempDir> {
 }
 
 impl Mpv {
-    pub async fn spawn(settings: &Settings, open: Open<'_>) -> Result<(Self, Ipc)> {
+    /// The id is mpv's for the file it is opened on.
+    pub async fn spawn(settings: &Settings, open: Open<'_>) -> Result<(Self, Ipc, i64)> {
         #[cfg(unix)]
         let dir = ipc_dir()?;
         #[cfg(unix)]
@@ -378,10 +385,11 @@ impl Mpv {
                 Err(e) => return Err(e).context("could not wait on mpv"),
             },
         };
-        ipc.request(open.first_file())
+        let id = ipc
+            .open_file(open.first_file())
             .await
             .context("opening the first file in mpv")?;
-        Ok((mpv, ipc))
+        Ok((mpv, ipc, id))
     }
 
     pub async fn wait(&mut self) -> Result<Option<i32>> {
@@ -638,7 +646,7 @@ mod tests {
             event(r#"{"request_id":1,"error":"success","data":null}"#),
             None
         );
-        assert_eq!(event(r#"{"event":"start-file"}"#), None);
+        assert_eq!(event(r#"{"event":"playback-restart"}"#), None);
         assert_eq!(
             event(r#"{"event":"end-file","reason":"eof"}"#),
             Some(Event::Ended)

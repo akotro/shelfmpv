@@ -201,7 +201,7 @@ async fn session(
         _ = &mut stop => Ok(None),
         spawned = Mpv::spawn(&how.mpv, open) => spawned.map(Some),
     };
-    let (mut mpv, mut ipc) = match spawned {
+    let (mut mpv, mut ipc, id) = match spawned {
         Ok(Some(running)) => running,
         unopened => {
             // mpv may already have fetched the stream, and with no play reported there is
@@ -215,6 +215,7 @@ async fn session(
         }
     };
 
+    entry.mpv_id = Some(id);
     let (writes, writer) = spawn_writes(server.clone());
     let heartbeat = server.heartbeat();
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms, heartbeat);
@@ -298,8 +299,8 @@ async fn session(
             continue;
         }
 
-        if let mpv::Event::PlaylistPos(pos) = event {
-            let Some(previous) = playlist.move_to(pos) else {
+        if let mpv::Event::Began(id) = event {
+            let Some(previous) = playlist.move_to(id) else {
                 continue;
             };
 

@@ -24,7 +24,9 @@ async fn fake_mpv(
         };
         let asked: serde_json::Value = serde_json::from_str(&line).expect("json");
         let id = asked["request_id"].as_u64().unwrap_or(0);
-        let reply = format!(r#"{{"request_id":{id},"error":"success"}}"#);
+        let reply = format!(
+            r#"{{"request_id":{id},"error":"success","data":{{"playlist_entry_id":{id}}}}}"#
+        );
         received.push(line);
         writer
             .write_all(format!("{reply}\n").as_bytes())
@@ -48,14 +50,14 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
     let mpv = tokio::spawn(async move {
         fake_mpv(
             theirs,
-            6,
+            5,
             &[
                 r#"{"event":"file-loaded"}"#,
                 r#"{"event":"property-change","id":3,"name":"duration","data":9660.0}"#,
                 r#"{"event":"property-change","id":2,"name":"pause","data":false}"#,
-                r#"{"event":"property-change","id":5,"name":"aid","data":"auto"}"#,
-                r#"{"event":"property-change","id":5,"name":"aid","data":2}"#,
-                r#"{"event":"property-change","id":6,"name":"sid","data":false}"#,
+                r#"{"event":"property-change","id":4,"name":"aid","data":"auto"}"#,
+                r#"{"event":"property-change","id":4,"name":"aid","data":2}"#,
+                r#"{"event":"property-change","id":5,"name":"sid","data":false}"#,
                 r#"{"event":"property-change","id":1,"name":"time-pos","data":null}"#,
                 r#"{"event":"property-change","id":1,"name":"time-pos","data":120.5}"#,
                 r#"{"event":"seek"}"#,
@@ -91,27 +93,25 @@ async fn observed_properties_arrive_as_events_and_replies_are_ignored() {
     );
 
     let sent = mpv.await.expect("fake mpv");
-    assert_eq!(sent.len(), 6, "one observe_property per property");
+    assert_eq!(sent.len(), 5, "one observe_property per property");
     assert!(sent[0].contains("observe_property"), "{:?}", sent[0]);
     assert!(sent[0].contains("time-pos"), "{:?}", sent[0]);
     assert!(sent[1].contains("pause"), "{:?}", sent[1]);
     assert!(sent[2].contains("duration"), "{:?}", sent[2]);
-    assert!(sent[3].contains("playlist-pos"), "{:?}", sent[3]);
-    assert!(sent[4].contains("aid"), "{:?}", sent[4]);
-    assert!(sent[5].contains("sid"), "{:?}", sent[5]);
+    assert!(sent[3].contains("aid"), "{:?}", sent[3]);
+    assert!(sent[4].contains("sid"), "{:?}", sent[4]);
 }
 
 #[tokio::test]
-async fn a_playlist_position_names_the_episode_that_took_over() {
+async fn a_file_starting_names_the_episode_that_took_over() {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let mpv = tokio::spawn(async move {
         fake_mpv(
             theirs,
             0,
             &[
-                r#"{"event":"property-change","id":4,"name":"playlist-pos","data":2}"#,
-                r#"{"event":"property-change","id":4,"name":"playlist-pos","data":-1}"#,
-                r#"{"event":"property-change","id":4,"name":"playlist-pos","data":null}"#,
+                r#"{"event":"end-file","reason":"stop","playlist_entry_id":1}"#,
+                r#"{"event":"start-file","playlist_entry_id":4}"#,
             ],
         )
         .await
@@ -123,11 +123,7 @@ async fn a_playlist_position_names_the_episode_that_took_over() {
         events.push(event);
     }
 
-    assert_eq!(
-        events,
-        vec![Event::PlaylistPos(2), Event::PlaylistPos(-1)],
-        "-1 is a real report that nothing is playing; null is not"
-    );
+    assert_eq!(events, vec![Event::Began(4)]);
     mpv.await.expect("fake mpv");
 }
 

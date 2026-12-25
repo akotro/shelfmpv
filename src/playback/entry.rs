@@ -27,6 +27,7 @@ pub struct Entry {
     pub segments: Vec<Segment>,
     pub queue_item_id: Option<String>,
     pub playable: Option<Playable>,
+    pub mpv_id: Option<i64>,
 }
 
 impl Entry {
@@ -67,6 +68,7 @@ impl Entry {
             segments: Skipper::segments_of(item),
             queue_item_id: item.queue_id.clone(),
             playable: None,
+            mpv_id: None,
         })
     }
 
