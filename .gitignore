@@ -8,6 +8,7 @@ target/
 .env
 
 result*
+__pycache__/
 
 .memory/
 

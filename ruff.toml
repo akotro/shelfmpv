@@ -1,0 +1,5 @@
+# `suite.nix` joins these into one script, so a name used in one can come from another.
+# basedpyright checks them instead, through `nix/__builtins__.pyi`. Nothing in a test
+# catches what it raises, so a plain Exception will do.
+[lint.per-file-ignores]
+"nix/{lib,backends}/*.py" = ["F821", "TRY002"]
