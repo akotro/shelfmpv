@@ -65,6 +65,7 @@ pub struct App {
     plex_target: Option<cast::plex::Cast>,
     epoch: Epoch,
     asked: u64,
+    switches: u64,
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
     events: Option<tokio::task::AbortHandle>,
@@ -102,6 +103,7 @@ impl App {
             how: playback::How::default(),
             epoch: 0,
             asked: 0,
+            switches: 0,
             events: None,
             server_name: None,
         }
@@ -188,6 +190,15 @@ impl App {
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
             Msg::Input(Event::Mouse(mouse)) => self.on_mouse(mouse),
             Msg::Input(_) => {}
+            // Only a switch is still wanted from a server left behind: the config names it.
+            Msg::From(switches, load) => {
+                let switched =
+                    matches!(&*load, Msg::Loaded(load) if matches!(**load, Load::Switched { .. }));
+                if switches == self.switches || switched {
+                    return self.handle(*load);
+                }
+                self.pending = self.pending.saturating_sub(1);
+            }
             Msg::Loaded(load) => {
                 self.pending = self.pending.saturating_sub(1);
                 if !matches!(*load, Load::Page { .. }) {
@@ -202,8 +213,16 @@ impl App {
             Msg::Marked { id, task, error } => self.marked(id, task, error),
             Msg::Playback(epoch, playback) => self.on_playback(epoch, playback),
             Msg::Cast(remote) => self.on_cast(remote),
-            Msg::Poster(key, image) => self.posters.insert(key, *image),
-            Msg::Details(detail) => self.details.insert(detail.key.clone(), *detail),
+            Msg::Poster { round, .. } if round != self.posters.round() => {}
+            Msg::Poster { key, image, .. } => match image {
+                Some(image) => self.posters.insert(key, *image),
+                None => self.posters.failed(&key),
+            },
+            Msg::Details { round, .. } if round != self.details.round() => {}
+            Msg::Details { key, detail, .. } => match detail {
+                Some(detail) => self.details.insert(key, *detail),
+                None => self.details.failed(&key),
+            },
         }
         if self.stack.len() < depth && self.screen().is_some_and(|screen| screen.filter.is_some()) {
             self.load_more();
@@ -239,13 +258,20 @@ impl App {
         }
 
         let (server, tx) = (self.server.clone(), self.tx.clone());
+        let round = self.details.round();
         tokio::spawn(async move {
-            let item = match server.metadata(&key).await {
-                Ok(container) => container.items.into_iter().next(),
-                Err(e) => return tracing::warn!(key, "details: {e:#}"),
-            };
-            let Some(item) = item else {
-                return tracing::warn!(key, "details: the server returned no item");
+            let item = server.metadata(&key).await.and_then(|container| {
+                let item = container.items.into_iter().next();
+                item.context("the server returned no item")
+            });
+            let item = match item {
+                Ok(item) => item,
+                Err(e) => {
+                    tracing::warn!(key, "details: {e:#}");
+                    let detail = None;
+                    let _ = tx.send(Msg::Details { round, key, detail }).await;
+                    return;
+                }
             };
 
             // Children leave the streams out unless asked for, and an item with no file
@@ -264,12 +290,12 @@ impl App {
                 false => Vec::new(),
             };
 
-            let detail = Detail {
-                key,
+            let detail = Some(Box::new(Detail {
+                key: key.clone(),
                 item,
                 contents,
-            };
-            let _ = tx.send(Msg::Details(Box::new(detail))).await;
+            }));
+            let _ = tx.send(Msg::Details { round, key, detail }).await;
         });
     }
 
@@ -285,17 +311,17 @@ impl App {
         }
 
         let (server, tx) = (self.server.clone(), self.tx.clone());
+        let round = self.posters.round();
         tokio::spawn(async move {
             let decoded = server
                 .photo(&art, poster::WIDTH, poster::HEIGHT)
                 .await
                 .and_then(|bytes| Ok(image::load_from_memory(&bytes)?));
-            match decoded {
-                Ok(image) => {
-                    let _ = tx.send(Msg::Poster(key, Box::new(image))).await;
-                }
-                Err(e) => tracing::warn!(key, "poster: {e:#}"),
-            }
+            let image = decoded
+                .inspect_err(|e| tracing::warn!(key, "poster: {e:#}"))
+                .ok()
+                .map(Box::new);
+            let _ = tx.send(Msg::Poster { round, key, image }).await;
         });
     }
 
@@ -459,12 +485,13 @@ impl App {
         self.pending += 1;
         let server = self.server.clone();
         let tx = self.tx.clone();
+        let switches = self.switches;
         tokio::spawn(async move {
             let msg = match build(server).await {
                 Ok(load) => Msg::Loaded(Box::new(load)),
                 Err(e) => Msg::Failed(format!("{e:#}")),
             };
-            let _ = tx.send(msg).await;
+            let _ = tx.send(Msg::From(switches, Box::new(msg))).await;
         });
     }
 
@@ -589,7 +616,7 @@ impl App {
                 cast,
             } => {
                 self.server = *server;
-                self.asked += 1;
+                self.switches += 1;
                 self.server_name = Some(name.clone());
                 if self.events.is_some() {
                     self.watch_server();
@@ -1405,9 +1432,10 @@ mod tests {
         press(&mut app, KeyCode::End);
         app.handle(shelf_load());
         app.stack.last_mut().unwrap().loading_more = true;
-        let failure = rx.recv().await.unwrap();
-        app.handle(failure);
-        assert!(!app.stack[0].loading_more);
+        settle(&mut app, &mut rx, "the failed page", |app| {
+            !app.stack[0].loading_more
+        })
+        .await;
         assert!(app.screen().unwrap().loading_more);
         assert!(app.status.is_none());
         press(&mut app, KeyCode::Esc);
@@ -2102,6 +2130,58 @@ mod tests {
             app.details.claim("230"),
             "a track whose streams the listing carried has nothing left to ask"
         );
+    }
+
+    #[tokio::test]
+    async fn answers_from_the_server_left_behind_are_not_shown_on_the_next() {
+        let slow = MockServer::start().await;
+        let delay = std::time::Duration::from_millis(150);
+        let movie = r#"{"MediaContainer":{"Metadata":[
+            {"type":"movie","title":"From the first","ratingKey":"1"}]}}"#;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(movie)
+                    .set_delay(delay),
+            )
+            .mount(&slow)
+            .await;
+        let next = MockServer::start().await;
+        Mock::given(path("/library/metadata/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"From the second","ratingKey":"1"}]}}"#,
+            ))
+            .mount(&next)
+            .await;
+
+        let (mut app, mut rx) = app_against(&slow);
+        app.open("Film".into(), Source::Children("1".into()));
+        app.open("Broken".into(), Source::Listing(Listing::new("bad path")));
+        let row = |title: &str| {
+            Msg::Loaded(Box::new(Load::Screen {
+                title: title.into(),
+                source: Source::Children("9".into()),
+                page: page(
+                    r#"{"MediaContainer":{"Metadata":[
+                        {"type":"movie","title":"Listed","ratingKey":"1"}]}}"#,
+                ),
+            }))
+        };
+        app.handle(row("first"));
+        app.handle(switched_to("poemu", "p-1", &next.uri()));
+        app.handle(row("second"));
+
+        while let Ok(Some(msg)) = tokio::time::timeout(delay * 3, rx.recv()).await {
+            app.handle(msg);
+        }
+        assert_eq!(app.pending, 0);
+        assert!(
+            app.stack.iter().all(|screen| screen.title != "Film"),
+            "a listing of the first server"
+        );
+        let told = app.details.get("1").and_then(|d| d.item.title.as_deref());
+        assert_eq!(told, Some("From the second"));
     }
 
     #[tokio::test]

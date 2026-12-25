@@ -513,7 +513,11 @@ async fn a_poster_fills_its_slot_once_it_arrives() {
     fill_home(&mut app);
 
     let waiting = detail_pane(&mut app);
-    app.handle(Msg::Poster("1".into(), Box::new(swatch())));
+    app.handle(Msg::Poster {
+        round: 0,
+        key: "1".into(),
+        image: Some(Box::new(swatch())),
+    });
     let arrived = detail_pane(&mut app);
 
     assert_ne!(

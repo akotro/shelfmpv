@@ -59,6 +59,14 @@ impl Posters {
         self.picker.is_some() && self.ready.claim(key)
     }
 
+    pub fn round(&self) -> u64 {
+        self.ready.round()
+    }
+
+    pub fn failed(&mut self, key: &str) {
+        self.ready.failed(key);
+    }
+
     pub fn insert(&mut self, key: String, image: DynamicImage) {
         let Some(picker) = &self.picker else { return };
 

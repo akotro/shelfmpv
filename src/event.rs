@@ -16,6 +16,8 @@ const TICK: Duration = Duration::from_millis(250);
 
 pub enum Msg {
     Input(Event),
+    /// A load or its failure, from the server that was in use this many switches in.
+    From(u64, Box<Msg>),
     Loaded(Box<Load>),
     Failed(String),
     Marked {
@@ -25,8 +27,16 @@ pub enum Msg {
     },
     Playback(Epoch, Playback),
     Cast(cast::Remote),
-    Poster(String, Box<image::DynamicImage>),
-    Details(Box<Detail>),
+    Poster {
+        round: u64,
+        key: String,
+        image: Option<Box<image::DynamicImage>>,
+    },
+    Details {
+        round: u64,
+        key: String,
+        detail: Option<Box<Detail>>,
+    },
     Named {
         base: String,
         name: String,

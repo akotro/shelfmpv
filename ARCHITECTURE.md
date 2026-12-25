@@ -347,7 +347,8 @@ counted - claims the key so repeated redraws fire one request, and stays out of 
 because the listing's own description is already on screen and this only adds to it. What
 comes back lands in `details` (`src/details.rs`), a bounded cache holding the last
 sixty-four items, evicted oldest-fetched first. `draw::described` prefers the fetched item
-when it has arrived and the listed one otherwise, so the panel never waits.
+when it has arrived and the listed one otherwise, so the panel never waits. A fetch that
+fails is tried twice more, seconds apart. Posters are held the same way.
 
 A session is the one row where preferring the fuller answer would be wrong. Its position is
 the watcher's, not the asking account's, and the library's copy of the same item knows
@@ -493,7 +494,9 @@ exactly as it was.
 
 Everything keyed by the old server then has to go: the nav stack, `HomeRows`, and the
 poster and detail caches, whose rating keys only mean something on the server they came
-from. Casting follows the switch. Between Plex servers the cast `Target` is swapped, so a
+from. What was asked of it may still be on its way: `spawn` tags each load with the number
+of switches so far (`Msg::From`), the caches count their clearings, and an answer from
+before is dropped. Casting follows the switch. Between Plex servers the cast `Target` is swapped, so a
 remote controller looks the next item up where it now lives. Switching to Jellyfin shuts
 the Plex cast target down, since Plex controllers would send items we can no longer play,
 and the new server's event socket offers us instead. Switching back to Plex starts a target
