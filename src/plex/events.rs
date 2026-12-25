@@ -40,7 +40,7 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
         .context("opening the event stream")?
         .error_for_status()?;
 
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     let mut debounce = Debounce::default();
 
     loop {
@@ -48,10 +48,9 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
             .await
             .context("the event stream went quiet")??;
         let Some(chunk) = chunk else { return Ok(()) };
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        buffer.extend_from_slice(&chunk);
 
-        while let Some(end) = buffer.find("\n\n") {
-            let frame: String = buffer.drain(..end + 2).collect();
+        while let Some(frame) = next_frame(&mut buffer) {
             let Some(news) = changed(&frame) else {
                 continue;
             };
@@ -71,6 +70,18 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
             bail!("an event frame never ended");
         }
     }
+}
+
+/// Read as text only once it is whole: a chunk can end in the middle of a character.
+fn next_frame(buffer: &mut Vec<u8>) -> Option<String> {
+    let end = (0..buffer.len()).find_map(|at| {
+        ["\n\n", "\n\r\n"]
+            .into_iter()
+            .find(|blank| buffer[at..].starts_with(blank.as_bytes()))
+            .map(|blank| at + blank.len())
+    })?;
+    let frame: Vec<u8> = buffer.drain(..end).collect();
+    Some(String::from_utf8_lossy(&frame).into_owned())
 }
 
 fn changed(frame: &str) -> Option<News> {
@@ -131,6 +142,25 @@ mod tests {
     }
 
     const US: &str = "256c6f02-6662-4734-8c57-62b1249f2ee8";
+
+    #[test]
+    fn a_frame_is_whole_however_its_lines_end_and_its_bytes_arrive() {
+        let stopped = playing("un-téléphone", "stopped");
+        for stream in [stopped.repeat(2), stopped.repeat(2).replace('\n', "\r\n")] {
+            let mut buffer = Vec::new();
+            let mut frames = Vec::new();
+            for byte in stream.bytes() {
+                buffer.push(byte);
+                frames.extend(next_frame(&mut buffer));
+            }
+            assert_eq!(frames.len(), 2);
+            for frame in frames {
+                assert_eq!(changed(&frame), Some(News::Settled));
+                assert!(frame.contains("un-téléphone"), "{frame}");
+            }
+            assert!(buffer.is_empty());
+        }
+    }
 
     #[test]
     fn anyone_finishing_with_something_is_news_everywhere() {

@@ -161,12 +161,14 @@ fn read(text: &str) -> Heard {
     tracing::trace!(kind, "the event socket says");
     match kind {
         // `Data` is how long the server waits before giving up on us, in seconds; half
-        // of it leaves room for one keepalive to be late.
+        // of it leaves room for one keepalive to be late. Never longer than our own, or the
+        // silence between two would be taken for a dead socket.
         "ForceKeepAlive" => {
             let timeout = message["Data"]
                 .as_f64()
                 .unwrap_or(KEEPALIVE.as_secs_f64() * 2.0);
-            Heard::KeepAlive(Duration::from_secs_f64((timeout / 2.0).max(1.0)))
+            let every = (timeout / 2.0).clamp(1.0, KEEPALIVE.as_secs_f64());
+            Heard::KeepAlive(Duration::from_secs_f64(every))
         }
         "UserDataChanged" => Heard::News(News::Settled),
         "LibraryChanged" => Heard::News(News::Settled),
@@ -200,6 +202,12 @@ mod tests {
         assert_eq!(heard, Heard::KeepAlive(Duration::from_secs(30)));
         let heard = read(r#"{"MessageType":"ForceKeepAlive","Data":0}"#);
         assert_eq!(heard, Heard::KeepAlive(Duration::from_secs(1)));
+        for wait in ["3600", "1e300", "null"] {
+            let heard = read(&format!(
+                r#"{{"MessageType":"ForceKeepAlive","Data":{wait}}}"#
+            ));
+            assert_eq!(heard, Heard::KeepAlive(KEEPALIVE), "{wait}");
+        }
     }
 
     #[test]
