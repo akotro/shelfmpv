@@ -12,7 +12,7 @@ use axum::Router;
 use tokio::sync::mpsc;
 
 use super::xml::Element;
-use super::{Nav, Remote, Shared, POLL_WAIT};
+use super::{Nav, Remote, Shared, BUSY_WAIT, POLL_WAIT};
 use crate::cast::{Chosen, STEP_MS};
 use crate::event::Msg;
 use crate::playback::{Command, Pick};
@@ -173,8 +173,12 @@ fn note(ctx: &Ctx, headers: &HeaderMap, params: &Params) {
 }
 
 async fn ask(ctx: &Ctx, remote: Remote) -> Response {
-    if ctx.tx.try_send(Msg::Cast(remote)).is_err() {
-        tracing::debug!("dropped a cast command: the app is not keeping up");
+    if let Err(e) = ctx.tx.send_timeout(Msg::Cast(remote), BUSY_WAIT).await {
+        tracing::warn!("dropped a cast command: the app is not keeping up ({e})");
+        return xml(Element::new("Response")
+            .attr("code", 503)
+            .attr("status", "Player is busy")
+            .document());
     }
     ack()
 }
@@ -436,6 +440,21 @@ mod tests {
         assert_eq!(response.status(), 200);
         assert!(response.text().await.unwrap().contains("code=\"200\""));
         assert_eq!(harness.asked(), Remote::Player(Command::TogglePause));
+    }
+
+    #[tokio::test]
+    async fn a_command_there_is_no_room_for_is_not_acknowledged() {
+        let mut harness = Harness::start().await;
+        for _ in 0..harness.rx.max_capacity() {
+            harness.get("/player/playback/pause").await;
+        }
+        let refused = harness.body("/player/playback/play").await;
+        assert!(refused.contains("code=\"503\""), "{refused}");
+
+        while harness.rx.try_recv().is_ok() {}
+        let taken = harness.body("/player/playback/play").await;
+        assert!(taken.contains("code=\"200\""), "{taken}");
+        assert_eq!(harness.asked(), Remote::Player(Command::Play));
     }
 
     #[tokio::test]

@@ -821,6 +821,12 @@ State flows the other way through `cast::plex::Shared`. Controllers either subsc
 push) or long-poll `/player/timeline/poll`. Polling waits on a `watch::Sender<u64>` revision
 counter, so a poll returns the instant something changes rather than on a timer.
 
+A subscriber is sent one push at a time. What changes while one is on its way is said once,
+in the push after it, so a slow controller hears less but ends on how things stand. One
+that cannot be reached for a minute loses its subscription and can subscribe again. A
+command waits a second for room in the app's channel, and is then answered `503` rather
+than acknowledged and lost.
+
 Each announcement goes to the multicast group *and* straight at the server we are pointed
 at, because multicast is the part that breaks. A server running in a container's own
 network namespace never receives the group, and neither does one behind an access point

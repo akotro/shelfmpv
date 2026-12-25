@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 
 use super::{Nav, Remote};
 use crate::event::Msg;
@@ -30,6 +31,10 @@ fn nearby(ip: IpAddr) -> bool {
 const POLL_WAIT: Duration = Duration::from_secs(25);
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+const UNREACHABLE: Duration = Duration::from_secs(60);
+
+const BUSY_WAIT: Duration = Duration::from_secs(1);
 
 const RECENT: Duration = Duration::from_secs(60);
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -238,6 +243,23 @@ impl Shared {
         }
     }
 
+    fn pushed_to(&self, id: &str) -> Option<(String, i64)> {
+        let controllers = self.controllers.lock().unwrap();
+        let controller = controllers.get(id)?;
+        Some((controller.url.clone()?, controller.command_id))
+    }
+
+    /// One that has since subscribed from elsewhere is kept, and so is one that only polls.
+    fn lose(&self, id: &str, url: &str) {
+        let mut controllers = self.controllers.lock().unwrap();
+        if let Some(controller) = controllers.get_mut(id) {
+            if controller.url.as_deref() == Some(url) {
+                tracing::info!("{} can no longer be reached", controller.name);
+                controller.url = None;
+            }
+        }
+    }
+
     pub fn controllers(&self) -> Vec<String> {
         let mut names: Vec<_> = self
             .controllers
@@ -396,37 +418,92 @@ pub async fn try_start(
     }
 }
 
+struct Pushed {
+    id: String,
+    url: String,
+    arrived: bool,
+}
+
+struct Failing {
+    url: String,
+    since: Instant,
+    times: u32,
+}
+
+/// One push at a time to each controller. What changes meanwhile is said once it is through,
+/// so a slow one hears less often but always ends on how things stand.
 async fn push(shared: Arc<Shared>, http: Http) {
     let mut revision = shared.revision.subscribe();
-    while revision.changed().await.is_ok() {
-        let targets: Vec<_> = shared
-            .controllers
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(|controller| {
-                let url = controller.url.clone()?;
-                Some((url, controller.command_id))
-            })
-            .collect();
-        if targets.is_empty() {
-            continue;
-        }
-        for (target, command_id) in targets {
-            let body = shared.timeline(Some(command_id));
-            let url = format!("{target}/:/timeline");
+    let mut pushes: JoinSet<Pushed> = JoinSet::new();
+    let mut behind: HashMap<String, bool> = HashMap::new();
+    let mut failing: HashMap<String, Failing> = HashMap::new();
+    loop {
+        let due: Vec<_> = tokio::select! {
+            changed = revision.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                shared.controllers.lock().unwrap().keys().cloned().collect()
+            }
+            Some(Ok(pushed)) = pushes.join_next() => {
+                let again = behind.remove(&pushed.id) == Some(true);
+                let id = pushed.id.clone();
+                if lost(&mut failing, pushed, Instant::now()) {
+                    shared.lose(&id, &failing.remove(&id).expect("it was failing").url);
+                }
+                again.then_some(id).into_iter().collect()
+            }
+        };
+        for id in due {
+            if let Some(behind) = behind.get_mut(&id) {
+                *behind = true;
+                continue;
+            }
+            let Some((url, command_id)) = shared.pushed_to(&id) else {
+                continue;
+            };
+            behind.insert(id.clone(), false);
+            let timeline = format!("{url}/:/timeline");
             let request = http
-                .request(reqwest::Method::POST, &url)
+                .request(reqwest::Method::POST, &timeline)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .timeout(PUSH_TIMEOUT)
-                .body(body);
-            tokio::spawn(async move {
-                if let Err(e) = request.send().await {
-                    tracing::debug!("could not push a timeline to {url}: {e}");
+                .body(shared.timeline(Some(command_id)));
+            pushes.spawn(async move {
+                let sent = request.send().await;
+                if let Err(e) = &sent {
+                    tracing::debug!("could not push a timeline to {timeline}: {e}");
                 }
+                let arrived = sent.is_ok();
+                Pushed { id, url, arrived }
             });
         }
     }
+}
+
+/// Whether a controller has been out of reach long enough to be taken for gone.
+fn lost(failing: &mut HashMap<String, Failing>, pushed: Pushed, now: Instant) -> bool {
+    let Pushed { id, url, arrived } = pushed;
+    if arrived {
+        failing.remove(&id);
+        return false;
+    }
+    let failing = failing
+        .entry(id)
+        .and_modify(|failing| failing.times += 1)
+        .or_insert_with(|| Failing {
+            url: url.clone(),
+            since: now,
+            times: 1,
+        });
+    if failing.url != url {
+        *failing = Failing {
+            url,
+            since: now,
+            times: 1,
+        };
+    }
+    failing.times >= 3 && now.duration_since(failing.since) >= UNREACHABLE
 }
 
 #[cfg(test)]
@@ -438,6 +515,67 @@ mod tests {
             Player::new("player-1", "workshop", 3005),
             Target::new("server-1", "https://pms.example.com:32400"),
         )
+    }
+
+    #[tokio::test]
+    async fn a_slow_controller_gets_one_push_at_a_time_and_ends_on_the_last_word() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let phone = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/:/timeline"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(200)))
+            .mount(&phone)
+            .await;
+        let shared = shared();
+        shared.subscribe("phone".into(), "Phone".into(), phone.uri(), 1);
+        let pushing = tokio::spawn(push(shared.clone(), Http::new("test").unwrap()));
+
+        shared.started(snapshot(Kind::Video));
+        for second in 0..50 {
+            shared.progress(second * 1_000, 0, false);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        shared.stopped();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        pushing.abort();
+
+        let heard = phone.received_requests().await.unwrap();
+        assert!((2..=3).contains(&heard.len()), "{} pushes", heard.len());
+        let last = String::from_utf8(heard.last().unwrap().body.clone()).unwrap();
+        assert!(!last.contains("state=\"playing\""), "{last}");
+    }
+
+    #[test]
+    fn a_controller_is_lost_only_after_a_while_out_of_reach() {
+        let start = Instant::now();
+        let mut failing = HashMap::new();
+        let mut push = |url: &str, arrived, secs| {
+            let pushed = Pushed {
+                id: "phone".into(),
+                url: url.into(),
+                arrived,
+            };
+            lost(&mut failing, pushed, start + Duration::from_secs(secs))
+        };
+        assert!(!push("a", false, 0));
+        assert!(!push("a", false, 1));
+        assert!(!push("a", false, 2), "a moment out of reach");
+        assert!(!push("a", true, 50), "it came back");
+        assert!(!push("a", false, 100));
+        assert!(!push("a", false, 170), "not on the second try");
+        assert!(!push("b", false, 180), "it moved");
+        assert!(!push("b", false, 200));
+        assert!(push("b", false, 240));
+    }
+
+    #[test]
+    fn losing_a_controller_leaves_one_that_moved() {
+        let shared = shared();
+        shared.subscribe("phone".into(), "Phone".into(), "http://new".into(), 1);
+        shared.lose("phone", "http://old");
+        assert!(shared.pushed_to("phone").is_some());
+        shared.lose("phone", "http://new");
+        assert!(shared.pushed_to("phone").is_none());
     }
 
     fn snapshot(kind: Kind) -> Snapshot {
