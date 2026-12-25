@@ -93,7 +93,8 @@ pub fn play(
     let join = tokio::spawn(async move {
         let (report, item) =
             match session(server, how, request, &tx, epoch, stop_rx, command_rx).await {
-                Ok(finished) => finished,
+                Ok(Some(finished)) => finished,
+                Ok(None) => return,
                 Err(e) => {
                     let _ = tx
                         .send(Msg::Playback(epoch, Playback::Failed(format!("{e:#}"))))
@@ -184,17 +185,33 @@ async fn session(
     epoch: Epoch,
     mut stop: oneshot::Receiver<()>,
     mut commands: mpsc::UnboundedReceiver<Command>,
-) -> Result<(Report, Playing)> {
+) -> Result<Option<(Report, Playing)>> {
     let Request { mut entry, follow } = request;
-    with_tracks(&server, &mut entry).await;
-    with_markers(&server, &mut entry).await;
-    let playable = server.resolve(&entry.wanted(how.quality)).await?;
-    entry.settle(playable);
+    tokio::select! {
+        _ = &mut stop => return Ok(None),
+        settled = settle(&server, how.quality, &mut entry) => settled?,
+    }
     entry.log_how();
     let open = entry
         .opened()
         .context("the server settled nothing to open")?;
-    let (mut mpv, mut ipc) = Mpv::spawn(&how.mpv, open).await?;
+    let spawned = tokio::select! {
+        _ = &mut stop => Ok(None),
+        spawned = Mpv::spawn(&how.mpv, open) => spawned.map(Some),
+    };
+    let (mut mpv, mut ipc) = match spawned {
+        Ok(Some(running)) => running,
+        unopened => {
+            // mpv may already have fetched the stream, and with no play reported there is
+            // no stopped report to end a conversion by.
+            if let Some(session) = entry.playable.as_ref().and_then(|p| p.session.as_ref()) {
+                if let Err(e) = server.abandon(session).await {
+                    tracing::warn!("could not stop converting {}: {e:#}", entry.title);
+                }
+            }
+            return unopened.map(|_| None);
+        }
+    };
 
     let (writes, writer) = spawn_writes(server.clone());
     let heartbeat = server.heartbeat();
@@ -205,13 +222,20 @@ async fn session(
 
     let mut selection = Selection::new(playlist.current());
     let mut sought = Sought::default();
-    ipc.settled().await;
-    playlist.fill(&server, &mut ipc).await;
-
-    let _ = tx
-        .send(Msg::Playback(epoch, Playback::Queued(playlist.queued())))
-        .await;
-    ipc.observe().await?;
+    let mut stopped = tokio::select! {
+        _ = &mut stop => true,
+        _ = async {
+            ipc.settled().await;
+            playlist.fill(&server, &mut ipc).await;
+            let _ = tx
+                .send(Msg::Playback(epoch, Playback::Queued(playlist.queued())))
+                .await;
+            // Fails only once mpv is gone, which the loop finds out for itself.
+            if let Err(e) = ipc.observe().await {
+                tracing::debug!("mpv closed before it could be followed: {e:#}");
+            }
+        } => false,
+    };
 
     let mut clock = tokio::time::interval(CLOCK);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -219,7 +243,7 @@ async fn session(
     let mut exited = None;
     let mut failed = false;
 
-    loop {
+    while !stopped {
         let event = tokio::select! {
             event = ipc.next() => match event {
                 Ok(Some(event)) => event,
@@ -229,7 +253,10 @@ async fn session(
                 exited = code.ok().flatten();
                 break;
             }
-            _ = &mut stop => break,
+            _ = &mut stop => {
+                stopped = true;
+                continue;
+            }
             _ = clock.tick() => {
                 if let Some(report) = reporter.tick(Instant::now()) {
                     let item = reported(&playlist.current().item, &selection);
@@ -373,7 +400,15 @@ async fn session(
     let _ = writes.send(Write::Timeline(item.clone(), report));
     drop(writes);
     let _ = writer.await;
-    Ok((report, item))
+    Ok(Some((report, item)))
+}
+
+async fn settle(server: &Server, quality: Quality, entry: &mut Entry) -> Result<()> {
+    with_tracks(server, entry).await;
+    with_markers(server, entry).await;
+    let playable = server.resolve(&entry.wanted(quality)).await?;
+    entry.settle(playable);
+    Ok(())
 }
 
 fn converted(entry: &Entry) -> bool {
@@ -475,6 +510,104 @@ mod tests {
         )
         .await;
         assert_eq!(sent, Vec::<String>::new());
+    }
+
+    fn starting(server: &Server, binary: &str, quality: &str) -> (Handle, mpsc::Receiver<Msg>) {
+        let how = How {
+            mpv: mpv::Settings {
+                binary: binary.into(),
+                args: Vec::new(),
+            },
+            quality: quality.parse().expect("a rung"),
+            ..How::default()
+        };
+        let request = Request {
+            entry: fixtures::playing(Some(fixtures::tracks(None, Subtitle::Off))),
+            follow: None,
+        };
+        let (tx, rx) = mpsc::channel(8);
+        (play(server.clone(), how, request, tx, 1), rx)
+    }
+
+    #[tokio::test]
+    async fn stopping_does_not_wait_for_a_server_that_has_not_answered() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(20)))
+            .mount(&plex)
+            .await;
+        let server = fixtures::stub_server(&plex);
+        let (handle, mut rx) = starting(&server, "shelfmpv-no-such-player", "original");
+        while plex
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        tokio::time::timeout(Duration::from_secs(2), handle.shutdown())
+            .await
+            .expect("the lookup is dropped");
+        assert!(
+            rx.recv().await.is_none(),
+            "nothing played, so nothing ended"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_before_mpv_is_ready_ends_it_and_its_conversion() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let plex = MockServer::start().await;
+        Mock::given(path("/video/:/transcode/universal/stop"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&plex)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (script, pid) = (dir.path().join("mpv"), dir.path().join("pid"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho $$ > {}\nexec sleep 300\n", pid.display()),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+
+        let server = fixtures::stub_server(&plex);
+        let (handle, mut rx) = starting(&server, script.to_str().unwrap(), "4 Mbps");
+        let child = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match std::fs::read_to_string(&pid) {
+                    Ok(pid) if pid.ends_with('\n') => break pid.trim().to_string(),
+                    _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            }
+        })
+        .await
+        .expect("the player starts");
+
+        tokio::time::timeout(Duration::from_secs(2), handle.shutdown())
+            .await
+            .expect("the connection is not waited out");
+        assert!(
+            rx.recv().await.is_none(),
+            "nothing played, so nothing ended"
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while std::process::Command::new("sh")
+                .args(["-c", &format!("kill -0 {child}")])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("no player is left behind");
     }
 
     #[tokio::test]

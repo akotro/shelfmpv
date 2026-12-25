@@ -162,31 +162,25 @@ impl Playlist {
         });
 
         // Only what mpv was handed is kept, so a position in mpv's playlist still names
-        // the entry it names in ours.
-        let mut loaded = Vec::new();
-        let mut open = true;
+        // the entry it names in ours. It is kept as it goes, because a stop can end this
+        // at any await and every conversion handed over has to be ended.
         for mut entry in before {
-            match self.send(server, ipc, &mut entry, Some(loaded.len())).await {
-                Sent::Loaded => loaded.push(entry),
+            match self.send(server, ipc, &mut entry, Some(self.pos)).await {
+                Sent::Loaded => {
+                    self.entries.insert(self.pos, entry);
+                    self.pos += 1;
+                }
                 Sent::Skipped => {}
-                Sent::Gone => {
-                    open = false;
-                    break;
-                }
+                Sent::Gone => return self.place(),
             }
         }
-        self.pos = loaded.len();
-        loaded.append(&mut self.entries);
-        if open {
-            for mut entry in after {
-                match self.send(server, ipc, &mut entry, None).await {
-                    Sent::Loaded => loaded.push(entry),
-                    Sent::Skipped => {}
-                    Sent::Gone => break,
-                }
+        for mut entry in after {
+            match self.send(server, ipc, &mut entry, None).await {
+                Sent::Loaded => self.entries.push(entry),
+                Sent::Skipped => {}
+                Sent::Gone => break,
             }
         }
-        self.entries = loaded;
         self.place();
     }
 
@@ -529,6 +523,64 @@ mod tests {
             "102",
             "the entry that was already playing stays the one playing"
         );
+    }
+
+    #[tokio::test]
+    async fn a_fill_cut_short_keeps_what_mpv_already_has() {
+        let jellyfin = MockServer::start().await;
+        let items = ["a", "b", "c", "d"].map(|id| json!({ "Id": id, "Type": "Episode" }));
+        Mock::given(path("/Shows/show/Episodes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
+            .mount(&jellyfin)
+            .await;
+        Mock::given(path("/Items"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
+            .mount(&jellyfin)
+            .await;
+        for id in ["a", "c", "d"] {
+            let answer = ResponseTemplate::new(200).set_body_json(json!({
+                "PlaySessionId": id,
+                "MediaSources": [{ "Id": id, "TranscodingUrl": format!("/videos/{id}/master.m3u8") }],
+            }));
+            Mock::given(path(format!("/Items/{id}/PlaybackInfo")))
+                .respond_with(match id {
+                    "d" => answer.set_delay(std::time::Duration::from_secs(60)),
+                    _ => answer,
+                })
+                .mount(&jellyfin)
+                .await;
+        }
+
+        let (ours, _mpv) = tokio::io::duplex(1 << 20);
+        let mut ipc = Ipc::new(ours);
+        let mut playlist = Playlist::new(
+            entry("b"),
+            Some(Follow::Siblings {
+                id: "show".into(),
+                queue: Queue::Video,
+            }),
+            "4 Mbps".parse().unwrap(),
+        );
+        let server = jellyfin_at(&jellyfin);
+        let reached_d = async {
+            loop {
+                let asked = jellyfin.received_requests().await.unwrap_or_default();
+                if asked
+                    .iter()
+                    .any(|r| r.url.path() == "/Items/d/PlaybackInfo")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = playlist.fill(&server, &mut ipc) => panic!("d is never answered"),
+            _ = reached_d => {}
+        }
+
+        assert_eq!(keys(&playlist.entries), ["a", "b", "c"]);
+        assert_eq!(playlist.current().item.id, "b");
     }
 
     #[tokio::test]

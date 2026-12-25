@@ -663,7 +663,9 @@ is dropped.
 
 `Handle` is what `App` keeps. It carries a command channel, a stop signal, and the task's
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
-watch.
+watch. A stop also cuts short everything before the event loop: looking up the file,
+starting mpv, filling the playlist. Stopped before mpv is ready, a playback ends mpv and
+its conversion and sends nothing, since nothing played.
 
 mpv starts with `--idle=once`, the title, resume point and track options. It waits
 for the initial `loadfile` over IPC and exits when the playlist finishes. Media and
