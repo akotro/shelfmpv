@@ -161,8 +161,10 @@ impl Skipper {
         Self::segments(&item.markers)
     }
 
+    /// In order, and one of a kind at a time: markers of the same kind that overlap are one
+    /// stretch marked twice. Different kinds may overlap, and are kept apart.
     pub fn segments(markers: &[Marker]) -> Vec<Segment> {
-        markers
+        let mut marked: Vec<Segment> = markers
             .iter()
             .filter_map(|marker| {
                 let stretch = match marker.kind.as_deref()? {
@@ -179,7 +181,22 @@ impl Skipper {
                     end_ms: marker.end_ms?,
                 })
             })
-            .collect()
+            .filter(|segment| 0 <= segment.start_ms && segment.start_ms < segment.end_ms)
+            .collect();
+        marked.sort_by_key(|segment| segment.start_ms);
+
+        let mut segments: Vec<Segment> = Vec::new();
+        for segment in marked {
+            let twice = segments
+                .iter_mut()
+                .rfind(|before| before.stretch == segment.stretch)
+                .filter(|before| segment.start_ms < before.end_ms);
+            match twice {
+                Some(before) => before.end_ms = before.end_ms.max(segment.end_ms),
+                None => segments.push(segment),
+            }
+        }
+        segments
     }
 
     pub fn at(&mut self, position_ms: i64, moved: Moved, now: Instant) -> Option<Action> {
@@ -238,10 +255,10 @@ impl Skipper {
                     }
                     return None;
                 }
+                // Turned down, so another stretch under it gets its turn.
                 Offer::Standing { .. } => part.offer = Offer::Lapsed,
                 Offer::Lapsed => {}
             }
-            return None;
         }
         None
     }
@@ -571,7 +588,73 @@ mod tests {
                 end_ms: Some(30_000),
             },
         ];
-        assert_eq!(Skipper::segments_of(&item), vec![CREDITS, INTRO]);
+        assert_eq!(Skipper::segments_of(&item), vec![INTRO, CREDITS]);
+    }
+
+    fn segments(marked: &[(&str, i64, i64)]) -> Vec<(Stretch, i64, i64)> {
+        let markers: Vec<Marker> = marked
+            .iter()
+            .map(|&(kind, start_ms, end_ms)| Marker {
+                kind: Some(kind.into()),
+                start_ms: Some(start_ms),
+                end_ms: Some(end_ms),
+            })
+            .collect();
+        Skipper::segments(&markers)
+            .into_iter()
+            .map(|s| (s.stretch, s.start_ms, s.end_ms))
+            .collect()
+    }
+
+    #[test]
+    fn a_range_that_is_no_range_is_dropped() {
+        let broken = [("intro", -5, 10), ("intro", 10, 10), ("intro", 20, 10)];
+        assert_eq!(segments(&broken), []);
+    }
+
+    #[test]
+    fn a_stretch_marked_twice_is_one_and_neighbours_stay_apart() {
+        use Stretch::{Commercial, Intro, Recap};
+        assert_eq!(
+            segments(&[
+                ("intro", 25, 40),
+                ("commercial", 60, 70),
+                ("intro", 10, 30),
+                ("recap", 0, 20),
+                ("intro", 10, 30),
+                ("commercial", 50, 60),
+            ]),
+            [
+                (Recap, 0, 20),
+                (Intro, 10, 40),
+                (Commercial, 50, 60),
+                (Commercial, 60, 70)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stretch_turned_down_gives_way_to_the_one_under_it() {
+        let recap = Segment {
+            stretch: Stretch::Recap,
+            start_ms: 0,
+            end_ms: 60_000,
+        };
+        let mut skipper = Skipper::new(vec![recap, INTRO], Skip::default());
+        assert_eq!(
+            skipper.at(6_000, Moved::Onward, now()),
+            offer(Stretch::Recap)
+        );
+        let lapsed = now() + OFFER;
+        assert_eq!(
+            skipper.at(16_000, Moved::Onward, lapsed),
+            offer(Stretch::Intro)
+        );
+        assert_eq!(
+            skipper.at(18_000, Moved::Forward, lapsed),
+            skip(Stretch::Intro, 30_000)
+        );
+        assert_eq!(skipper.at(30_000, Moved::Onward, lapsed), None);
     }
 
     #[test]

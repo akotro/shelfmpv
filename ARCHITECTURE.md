@@ -716,6 +716,9 @@ each entry's as mpv reaches it. That happens beside the event loop too, so late 
 offered from wherever the viewer is by then, and failing to get them costs the skip rather
 than the play. `Skipper` (`src/playback/markers.rs`) holds one episode's
 markers and answers what a given position calls for - say so, step over it, or nothing.
+`Skipper::segments` drops ranges that are negative, empty or backwards and joins markers of
+one kind that overlap. Where two kinds overlap, the earlier is offered first and the other
+once that offer has run out.
 
 Jellyfin also marks recaps, previews and advertisements. They have no settings of their
 own; each goes with the one it sits like. A recap is the same kind of thing to be past as

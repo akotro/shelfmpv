@@ -259,6 +259,34 @@ pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn markers_that_mean_nothing_are_asked_for_again() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let plex = MockServer::start().await;
+        Mock::given(path("/library/metadata/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": { "Metadata": [{
+                    "ratingKey": "1",
+                    "Marker": [{ "type": "intro", "startTimeOffset": 0, "endTimeOffset": 9 }],
+                }] },
+            })))
+            .expect(1)
+            .mount(&plex)
+            .await;
+        let mut item = playable();
+        item.id = Some("1".into());
+        item.markers = vec![crate::media::Marker {
+            kind: Some("intro".into()),
+            start_ms: Some(9),
+            end_ms: Some(0),
+        }];
+        let server = stub_server(&plex);
+        let mut entry = Entry::from_metadata(&server, &item).expect("playable");
+        with_markers(&server, &mut entry).await;
+        assert_eq!(entry.segments.len(), 1);
+    }
+
     use crate::playback::fixtures::*;
 
     #[test]
