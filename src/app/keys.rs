@@ -182,7 +182,7 @@ impl App {
             }
             Some(Row::Section { key, title, .. }) => {
                 let (key, title) = (key.clone(), title.clone());
-                self.open_library(title, key);
+                self.open_library(title, key, PAGE_SIZE);
             }
             Some(Row::Server {
                 kind,

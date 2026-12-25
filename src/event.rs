@@ -199,6 +199,11 @@ pub enum Load {
         shelves: Vec<Shelf>,
         page: PageItems,
     },
+    /// What refreshing this screen brought back.
+    Again {
+        screen: u64,
+        load: Box<Load>,
+    },
     Page {
         screen: u64,
         start: i64,

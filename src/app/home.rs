@@ -10,6 +10,14 @@ pub(super) struct HomeRows {
     pub(super) continue_watching: Vec<Row>,
     pub(super) shelves: Vec<Shelf>,
     pub(super) libraries: Vec<Row>,
+    pub(super) arrived: std::collections::HashSet<Part>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub(super) enum Part {
+    ContinueWatching,
+    Shelves,
+    Libraries,
 }
 
 pub(super) enum Shelf {
@@ -33,7 +41,11 @@ impl App {
             .collect()
     }
 
-    pub(super) fn rebuild_home(&mut self) {
+    pub(super) fn rebuild_home(&mut self, arrived: Part) {
+        // While the first parts are still coming the cursor keeps its place on the screen,
+        // which is the top; after that it keeps to its row.
+        let whole = self.home.arrived.len() == 3;
+        self.home.arrived.insert(arrived);
         let mut rows: Vec<Row> = vec![Row::Header {
             title: "Now Playing".into(),
             key: Some(self.server.sessions_listing()),
@@ -57,8 +69,11 @@ impl App {
         });
 
         let mut home = Screen::new("shelfmpv".into(), Source::Home, rows, 0);
-        if let Some(position) = self.stack.first().and_then(|old| old.state.selected()) {
-            home.select_near(position);
+        if let Some(old) = self.stack.first() {
+            home.succeed(old);
+            if let (false, Some(position)) = (whole, old.state.selected()) {
+                home.select_near(position);
+            }
         }
         match self.stack.first_mut() {
             Some(bottom) => *bottom = home,

@@ -101,6 +101,35 @@ impl Row {
     fn lands(&self) -> bool {
         !matches!(self, Row::Header { key: None, .. })
     }
+
+    fn is_same(&self, other: &Row) -> bool {
+        match (self, other) {
+            (Row::Item(a), Row::Item(b)) if a.id.is_some() => a.id == b.id,
+            (Row::Section { key: a, .. }, Row::Section { key: b, .. }) => a == b,
+            (Row::Server { id: a, .. }, Row::Server { id: b, .. }) => a == b,
+            (Row::Choice { pick: a, .. }, Row::Choice { pick: b, .. }) => a == b,
+            _ => {
+                std::mem::discriminant(self) == std::mem::discriminant(other)
+                    && self.label() == other.label()
+            }
+        }
+    }
+}
+
+/// Every row under this heading that is the same thing as `wanted`: a playlist can hold one
+/// twice, and home can list one on several shelves.
+fn places(rows: &[Row], heading: Option<&str>, wanted: &Row) -> Vec<usize> {
+    let mut under = None;
+    let mut found = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if under == heading && row.is_same(wanted) {
+            found.push(index);
+        }
+        if let Row::Header { title, .. } = row {
+            under = Some(title.as_str());
+        }
+    }
+    found
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -207,6 +236,36 @@ impl Screen {
         }
     }
 
+    /// Take the place of an older copy: its filter, and the row it was on wherever that has
+    /// gone, or whatever is where it was.
+    pub(crate) fn succeed(&mut self, old: &Screen) {
+        self.id = old.id;
+        self.filter = old.filter.clone();
+        self.refresh_view();
+        let Some(position) = old.state.selected() else {
+            return;
+        };
+        let moved = old.view.get(position).and_then(|&row| self.find(old, row));
+        match moved {
+            Some(position) => {
+                self.state.select(Some(position));
+                self.reveal_heading();
+            }
+            None => self.select_near(position),
+        }
+    }
+
+    fn find(&self, old: &Screen, row: usize) -> Option<usize> {
+        let heading = old.rows[..row].iter().rev().find_map(|row| match row {
+            Row::Header { title, .. } => Some(title.as_str()),
+            _ => None,
+        });
+        let nth = places(&old.rows[..row], heading, &old.rows[row]).len();
+        let now = places(&self.rows, heading, &old.rows[row]);
+        let row = now.get(nth).or(now.last())?;
+        self.view.iter().position(|index| index == row)
+    }
+
     pub(crate) fn select_first(&mut self) {
         self.state
             .select((0..self.view.len()).find(|&i| !self.is_header(i)));
@@ -214,7 +273,8 @@ impl Screen {
     }
 
     pub(crate) fn select_near(&mut self, position: usize) {
-        match (position..self.view.len()).find(|&i| self.lands(i)) {
+        let after = (position..self.view.len()).find(|&i| self.lands(i));
+        match after.or_else(|| (0..self.view.len()).rfind(|&i| self.lands(i))) {
             Some(i) => {
                 self.state.select(Some(i));
                 self.reveal_heading();
@@ -278,6 +338,65 @@ mod tests {
             item("Mirror"),
         ];
         Screen::new("Movies".into(), Source::Section("1".into()), rows, 4)
+    }
+
+    fn listed(ids: &[&str]) -> Screen {
+        let rows = ids
+            .iter()
+            .map(|id| {
+                Row::Item(Item {
+                    id: Some((*id).into()),
+                    title: Some(format!("Film {id}")),
+                    ..Item::default()
+                })
+            })
+            .collect();
+        Screen::new("Mix".into(), Source::Playlist("7".into()), rows, 0)
+    }
+
+    fn after(old: &Screen, ids: &[&str]) -> Option<usize> {
+        let mut new = listed(ids);
+        new.succeed(old);
+        new.state.selected()
+    }
+
+    #[test]
+    fn a_refresh_follows_the_row_the_viewer_was_on() {
+        let mut old = listed(&["a", "b", "c", "b"]);
+        old.select_near(1);
+        assert_eq!(after(&old, &["c", "a", "b", "b"]), Some(2), "it moved");
+        assert_eq!(after(&old, &["a", "c", "d"]), Some(1), "it went");
+        old.select_near(3);
+        assert_eq!(after(&old, &["b", "a", "c", "b"]), Some(3), "the second b");
+        assert_eq!(after(&old, &["b", "a", "c"]), Some(0), "the only b left");
+        assert_eq!(after(&old, &["a", "c"]), Some(1), "the end, not the top");
+        assert_eq!(after(&old, &[]), None);
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_filter() {
+        let mut old = listed(&["a1", "b1", "a2"]);
+        old.set_filter(Some("a".into()));
+        old.select_last();
+        let mut new = listed(&["b1", "b2", "a0", "a1", "a2"]);
+        new.succeed(&old);
+        assert_eq!(new.view, [2, 3, 4]);
+        assert_eq!(new.state.selected(), Some(2));
+    }
+
+    #[test]
+    fn a_row_is_looked_for_under_its_own_heading() {
+        let mut old = shelved();
+        old.select_near(1);
+        let mut new = shelved();
+        new.rows.remove(1);
+        let Row::Item(item) = &mut new.rows[4] else {
+            panic!("a film");
+        };
+        item.title = Some("Solaris".into());
+        new.refresh_view();
+        new.succeed(&old);
+        assert_eq!(new.state.selected(), Some(1), "not the other shelf's copy");
     }
 
     #[test]

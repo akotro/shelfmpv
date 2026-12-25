@@ -66,6 +66,7 @@ pub struct App {
     epoch: Epoch,
     asked: u64,
     switches: u64,
+    again: Option<u64>,
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
     events: Option<tokio::task::AbortHandle>,
@@ -104,6 +105,7 @@ impl App {
             epoch: 0,
             asked: 0,
             switches: 0,
+            again: None,
             events: None,
             server_name: None,
         }
@@ -421,11 +423,14 @@ impl App {
         // drawing, so keeping it would hide the very correction being fetched.
         self.details.clear();
         let title = screen.title.clone();
+        // As much as was paged in, or the row the viewer is on may not come back.
+        let size = PAGE_SIZE.max(screen.paged as i64);
+        self.again = Some(screen.id);
         match screen.source.clone() {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
-            Source::Section(section) => self.open_library(title, section),
+            Source::Section(section) => self.open_library(title, section, size),
             source @ (Source::Children(_)
             | Source::Search(_)
             | Source::Listing(_)
@@ -435,30 +440,36 @@ impl App {
             | Source::Filters(_)
             | Source::Letters(_)
             | Source::Values { .. }
-            | Source::Sessions) => self.open(title, source),
+            | Source::Sessions) => self.open_sized(title, source, size),
         }
+        self.again = None;
     }
 
     fn place(&mut self, screen: Screen) {
-        match self.stack.last_mut() {
-            Some(top) if top.source == screen.source => {
-                let position = top.state.selected();
-                *top = screen;
-                if let Some(position) = position {
-                    top.select_near(position);
-                }
+        let old = match self.again {
+            Some(id) => self.stack.iter_mut().find(|old| old.id == id),
+            None => self
+                .stack
+                .last_mut()
+                .filter(|top| top.source == screen.source),
+        };
+        match old {
+            Some(old) => {
+                let mut screen = screen;
+                screen.succeed(old);
+                *old = screen;
             }
-            _ => self.stack.push(screen),
+            None => self.stack.push(screen),
+        }
+        if self.screen().is_some_and(|screen| screen.filter.is_some()) {
+            self.load_more();
         }
     }
 
-    fn open_library(&mut self, title: String, section: String) {
+    fn open_library(&mut self, title: String, section: String, size: i64) {
         self.status = None;
         self.spawn(move |server| async move {
-            let page = Page {
-                start: 0,
-                size: PAGE_SIZE,
-            };
+            let page = Page { start: 0, size };
             let (shelves, page) = tokio::try_join!(
                 server.section_hubs(&section),
                 server.section_items(&section, page),
@@ -473,8 +484,12 @@ impl App {
     }
 
     fn open(&mut self, title: String, source: Source) {
+        self.open_sized(title, source, PAGE_SIZE);
+    }
+
+    fn open_sized(&mut self, title: String, source: Source, size: i64) {
         self.status = None;
-        self.spawn(move |server| async move { fetch(&server, title, source).await });
+        self.spawn(move |server| async move { fetch(&server, title, source, size).await });
     }
 
     fn spawn<F, Fut>(&mut self, build: F)
@@ -485,10 +500,16 @@ impl App {
         self.pending += 1;
         let server = self.server.clone();
         let tx = self.tx.clone();
-        let switches = self.switches;
+        let (switches, again) = (self.switches, self.again);
         tokio::spawn(async move {
             let msg = match build(server).await {
-                Ok(load) => Msg::Loaded(Box::new(load)),
+                Ok(load) => Msg::Loaded(Box::new(match again {
+                    Some(screen) => Load::Again {
+                        screen,
+                        load: Box::new(load),
+                    },
+                    None => load,
+                })),
                 Err(e) => Msg::Failed(format!("{e:#}")),
             };
             let _ = tx.send(Msg::From(switches, Box::new(msg))).await;
@@ -499,11 +520,11 @@ impl App {
         match load {
             Load::ContinueWatching(page) => {
                 self.home.continue_watching = group("Continue Watching", None, page.items);
-                self.rebuild_home();
+                self.rebuild_home(home::Part::ContinueWatching);
             }
             Load::Promoted(shelves) => {
                 self.home.shelves = self.shelves_of(shelves);
-                self.rebuild_home();
+                self.rebuild_home(home::Part::Shelves);
             }
             Load::Libraries(sections) => {
                 self.home.libraries = if sections.is_empty() {
@@ -520,7 +541,7 @@ impl App {
                     }));
                     rows
                 };
-                self.rebuild_home();
+                self.rebuild_home(home::Part::Libraries);
             }
             Load::Screen {
                 title,
@@ -638,6 +659,13 @@ impl App {
                 self.status = Some(format!("on {name}"));
                 self.load_home();
             }
+            Load::Again { screen, load } => {
+                if self.stack.iter().any(|open| open.id == screen) {
+                    self.again = Some(screen);
+                    self.apply(*load);
+                    self.again = None;
+                }
+            }
             Load::Page {
                 screen: id,
                 start,
@@ -680,7 +708,7 @@ async fn page_of(server: &Server, source: &Source, page: Page) -> Result<PageIte
     }
 }
 
-async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
+async fn fetch(server: &Server, title: String, source: Source, size: i64) -> Result<Load> {
     let menu = match &source {
         Source::Sorts(refine) => Some(Menu::Sorts(server.sorts(&refine.section).await?)),
         Source::Filters(refine) => Some(Menu::Facets(server.filters(&refine.section).await?)),
@@ -706,17 +734,7 @@ async fn fetch(server: &Server, title: String, source: Source) -> Result<Load> {
     }
 
     let page = match &source {
-        source if source.is_paged() => {
-            page_of(
-                server,
-                source,
-                Page {
-                    start: 0,
-                    size: PAGE_SIZE,
-                },
-            )
-            .await
-        }
+        source if source.is_paged() => page_of(server, source, Page { start: 0, size }).await,
         Source::Children(rating_key) => server.children(rating_key).await,
         Source::Sessions => server.sessions().await,
         Source::Home => bail!("home is not fetched through this path"),
@@ -1332,6 +1350,55 @@ mod tests {
             cursor,
             "a refresh must leave the viewer where they were"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_brings_back_every_page_to_the_screen_that_asked() {
+        let plex = MockServer::start().await;
+        let film = |n: i64| serde_json::json!({"ratingKey": n.to_string(), "title": n.to_string()});
+        Mock::given(path("/playlists/7/items"))
+            .and(wiremock::matchers::header("X-Plex-Container-Size", "60"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": {
+                    "totalSize": 60,
+                    "Metadata": (0..60).rev().map(film).collect::<Vec<_>>(),
+                }
+            })))
+            .expect(2)
+            .mount(&plex)
+            .await;
+        let (mut app, mut rx) = app_against(&plex);
+        let rows = (0..60)
+            .map(|n| {
+                Row::Item(Item {
+                    id: Some(n.to_string()),
+                    title: Some(n.to_string()),
+                    ..Item::default()
+                })
+            })
+            .collect();
+        let mix = Source::Playlist("7".into());
+        app.stack.push(Screen::new("Mix".into(), mix, rows, 60));
+        app.stack[0].select_near(55);
+
+        press(&mut app, KeyCode::Char('r'));
+        app.handle(children_load());
+        settle(&mut app, &mut rx, "the refresh", |app| {
+            app.stack[0].rows[0].label() == "59"
+        })
+        .await;
+
+        assert_eq!(app.stack.len(), 2, "it went under the screen opened since");
+        press(&mut app, KeyCode::Esc);
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("a film");
+        };
+        assert_eq!(item.id.as_deref(), Some("55"));
+
+        press(&mut app, KeyCode::Char('r'));
+        app.stack.clear();
+        settle(&mut app, &mut rx, "the refresh", |app| app.pending == 0).await;
+        assert!(app.stack.is_empty(), "a screen that was left stays left");
     }
 
     #[tokio::test]

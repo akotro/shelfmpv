@@ -224,10 +224,13 @@ filter, and its cursor, so going back restores exactly what you left.
 
 `r` refreshes by re-issuing the very call that opened the screen, so a refreshed screen is
 built exactly like a fresh one — a library keeps its shelves because it is fetched the same
-way twice. `App::place` then decides where the result goes: a screen carrying the source
-already on top is a refresh and takes that screen's place and its cursor, anything else is
-somewhere new and gets pushed. Home is the exception, refreshing through `load_home` and
-`rebuild_home` because it is three fetches composed into the bottom of the stack.
+way twice, asking for as many rows as had been paged in. The answer names the screen that
+asked (`Load::Again`), so it lands there even if another has been opened since, and nowhere
+if that screen is gone. `App::place` hands it the old one's filter and cursor
+(`Screen::succeed`): the cursor stays on the same row under the same heading, or on the
+nearest where that row has gone. Anything else is somewhere new and gets pushed. Home is
+the exception, refreshing through `load_home` and `rebuild_home` because it is three
+fetches composed into the bottom of the stack.
 
 A page carries the requesting screen's ID and offset, even on failure. A covered
 screen keeps its result without disturbing the current one. Filtering resumes when
@@ -496,14 +499,13 @@ Everything keyed by the old server then has to go: the nav stack, `HomeRows`, an
 poster and detail caches, whose rating keys only mean something on the server they came
 from. What was asked of it may still be on its way: `spawn` tags each load with the number
 of switches so far (`Msg::From`), the caches count their clearings, and an answer from
-before is dropped. Casting follows the switch. Between Plex servers the cast `Target` is swapped, so a
-remote controller looks the next item up where it now lives. Switching to Jellyfin shuts
-the Plex cast target down, since Plex controllers would send items we can no longer play,
-and the new server's event socket offers us instead. Switching back to Plex starts a target
-again from the `Setup` the app kept at launch, which is why `App` rather than `ui::run` owns
-the running `Cast`.
-Switching is refused outright while anything is playing, rather than stranding an mpv
-process pointed at a server the app has forgotten.
+before is dropped. Casting follows the switch. Between Plex servers the cast `Target` is
+swapped, so a remote controller looks the next item up where it now lives. Switching to
+Jellyfin shuts the Plex cast target down, since Plex controllers would send items we can no
+longer play, and the new server's event socket offers us instead. Switching back to Plex
+starts a target again from the `Setup` the app kept at launch, which is why `App` rather
+than `ui::run` owns the running `Cast`. Switching is refused outright while anything is
+playing, rather than stranding an mpv process pointed at a server the app has forgotten.
 
 ### Playing something
 
