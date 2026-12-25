@@ -629,29 +629,17 @@ async fn use_server(needle: &str) -> Result<()> {
 }
 
 fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
-    let configured = Config::load().ok();
+    let configured = Config::load()?;
 
     let general = [
         ("default", settings::Options::defaults()),
-        (
-            "config file",
-            configured
-                .as_ref()
-                .map(|cfg| cfg.settings.clone())
-                .unwrap_or_default(),
-        ),
+        ("config file", configured.settings.clone()),
         ("environment", settings::Options::from_env()?),
         ("command line", asked.into()),
     ];
     let casting = [
         ("default", cast::Options::defaults()),
-        (
-            "config file",
-            configured
-                .as_ref()
-                .map(|cfg| cfg.cast.clone())
-                .unwrap_or_default(),
-        ),
+        ("config file", configured.cast.clone()),
         ("environment", cast::Options::from_env()?),
         ("command line", cast_asked.into()),
     ];
@@ -677,16 +665,11 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
             }),
     );
 
-    match Config::path() {
-        Ok(path) => println!("config file  {}", path.display()),
-        Err(e) => println!("config file  not known: {e:#}"),
-    }
-    let in_use = configured
-        .as_ref()
-        .and_then(|cfg| match cfg.chosen_jellyfin() {
-            Some(known) => Some(known.base.as_str()),
-            None => cfg.plex.server_uri.as_deref(),
-        });
+    println!("config file  {}", Config::path()?.display());
+    let in_use = match configured.chosen_jellyfin() {
+        Some(known) => Some(known.base.as_str()),
+        None => configured.plex.server_uri.as_deref(),
+    };
     match in_use {
         Some(uri) => println!("server       {uri}"),
         None => println!("server       none chosen yet"),
@@ -705,10 +688,8 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
 }
 
 fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Settings> {
-    let configured = Config::load().map(|cfg| cfg.settings).unwrap_or_default();
-
     Ok(floor
-        .overridden_by(configured)
+        .overridden_by(Config::load()?.settings)
         .overridden_by(settings::Options::from_env()?)
         .overridden_by(asked.into())
         .settle())

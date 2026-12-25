@@ -471,3 +471,44 @@ fn signing_out_of_plex_leaves_a_jellyfin_choice_alone() {
     assert_eq!(config.plex, PlexAccount::default());
     assert_eq!(config.server, Some(Chosen::Jellyfin("f00d".into())));
 }
+
+#[test]
+fn every_command_says_what_is_wrong_with_the_config() {
+    let run = |config: &std::path::Path, command: &str| {
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"));
+        for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SHELFMPV_")) {
+            run.env_remove(name);
+        }
+        let ran = run
+            .args(["--quality", "4 Mbps", command])
+            .env("SHELFMPV_CONFIG", config)
+            .output()
+            .expect("shelfmpv runs");
+        let said = |bytes| String::from_utf8(bytes).expect("text");
+        (ran.status.success(), said(ran.stdout), said(ran.stderr))
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let malformed = dir.path().join("malformed.json");
+    std::fs::write(&malformed, "{ not json").expect("written");
+    for (config, why) in [(malformed.as_path(), "parsing"), (dir.path(), "reading")] {
+        for command in ["config", "servers"] {
+            let (ok, stdout, stderr) = run(config, command);
+            assert!(!ok, "{command} went on with {}", config.display());
+            assert_eq!(stdout, "", "{command}");
+            assert!(
+                stderr.contains(&format!("{why} {}", config.display())),
+                "{stderr}"
+            );
+        }
+    }
+
+    let absent = dir.path().join("absent.json");
+    let (ok, stdout, stderr) = run(&absent, "config");
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("command line"), "{stdout}");
+    assert!(absent.exists(), "a first run writes one");
+
+    std::fs::write(&malformed, std::fs::read(&absent).expect("read")).expect("written");
+    assert!(run(&malformed, "config").0, "mended");
+}
