@@ -7,7 +7,8 @@ pub struct Reporter {
     position_ms: i64,
     duration_ms: i64,
     paused: bool,
-    last_post: Option<Instant>,
+    last_post: Option<(Instant, State)>,
+    sought_from: Option<i64>,
     heartbeat: Duration,
 }
 
@@ -18,7 +19,16 @@ impl Reporter {
             duration_ms,
             paused: false,
             last_post: None,
+            sought_from: None,
             heartbeat,
+        }
+    }
+
+    /// mpv stays paused from one file to the next and does not say so again.
+    pub fn followed_by(&self, position_ms: i64, duration_ms: i64) -> Self {
+        Self {
+            paused: self.paused,
+            ..Self::new(position_ms, duration_ms, self.heartbeat)
         }
     }
 
@@ -42,21 +52,21 @@ impl Reporter {
             }
             mpv::Event::TimePos(secs) => {
                 self.position_ms = to_ms(secs);
+                // mpv can repeat the old position before a seek lands.
+                let landed = self
+                    .sought_from
+                    .take_if(|from| *from != self.position_ms)
+                    .is_some();
                 let due = match self.last_post {
-                    Some(last) => now.duration_since(last) >= self.heartbeat,
+                    Some((last, _)) => !self.paused && now.duration_since(last) >= self.heartbeat,
                     None => true,
                 };
-                (!self.paused && due).then(|| self.post(State::Playing, now))
+                (landed || due || self.pause_unsaid()).then(|| self.post(now))
             }
             // mpv repeats the current pause state on observe, so only edges report.
             mpv::Event::Pause(paused) if paused != self.paused => {
                 self.paused = paused;
-                let state = if paused {
-                    State::Paused
-                } else {
-                    State::Playing
-                };
-                Some(self.post(state, now))
+                Some(self.post(now))
             }
             mpv::Event::Pause(_)
             | mpv::Event::PlaylistPos(_)
@@ -65,15 +75,25 @@ impl Reporter {
             | mpv::Event::Loaded
             | mpv::Event::Failed(_)
             | mpv::Event::Ended => None,
-            mpv::Event::Seek => Some(self.post(self.state(), now)),
+            // The seek a file opens with says it started; any other is said once it lands.
+            mpv::Event::Seek if self.last_post.is_none() => Some(self.post(now)),
+            mpv::Event::Seek => {
+                self.sought_from = Some(self.position_ms);
+                None
+            }
         }
     }
 
     /// The server takes a play it has not heard from in a while to be over, so a paused
     /// play still reports on the heartbeat; mpv itself says nothing while paused.
     pub fn tick(&mut self, now: Instant) -> Option<Report> {
-        let last = self.last_post?;
-        (now.duration_since(last) >= self.heartbeat).then(|| self.post(self.state(), now))
+        let (last, _) = self.last_post?;
+        let due = now.duration_since(last) >= self.heartbeat || self.pause_unsaid();
+        due.then(|| self.post(now))
+    }
+
+    fn pause_unsaid(&self) -> bool {
+        self.paused && matches!(self.last_post, Some((_, State::Started)))
     }
 
     pub fn stopped(&self) -> Report {
@@ -84,19 +104,14 @@ impl Reporter {
         }
     }
 
-    fn state(&self) -> State {
-        if self.paused {
-            State::Paused
-        } else {
-            State::Playing
-        }
-    }
-
-    fn post(&mut self, state: State, now: Instant) -> Report {
-        let state = match (self.last_post.replace(now), state) {
-            (None, State::Playing) => State::Started,
-            (_, state) => state,
+    /// A play the server was never told had started is not one it can be told is paused.
+    fn post(&mut self, now: Instant) -> Report {
+        let state = match self.last_post {
+            None => State::Started,
+            Some(_) if self.paused => State::Paused,
+            Some(_) => State::Playing,
         };
+        self.last_post = Some((now, state));
         Report {
             state,
             time_ms: self.position_ms,
@@ -245,20 +260,58 @@ mod tests {
     }
 
     #[test]
-    fn a_seek_reports_at_once_and_keeps_the_current_state() {
+    fn a_seek_reports_where_it_landed_not_where_it_left_from() {
         let base = Instant::now();
         let mut reporter = Reporter::new(0, 0, HEARTBEAT);
         reporter.on_event(mpv::Event::TimePos(5.0), base);
 
-        let seeked = reporter.on_event(mpv::Event::TimePos(600.0), at(base, 1));
-        assert_eq!(seeked, None, "a bare position update is still throttled");
-
-        let report = reporter.on_event(mpv::Event::Seek, at(base, 1));
-        assert_eq!(report.map(|r| r.time_ms), Some(600_000));
+        assert_eq!(reporter.on_event(mpv::Event::Seek, at(base, 1)), None);
+        let repeated = reporter.on_event(mpv::Event::TimePos(5.0), at(base, 1));
+        assert_eq!(repeated, None, "the seek has not landed yet");
+        let landed = reporter.on_event(mpv::Event::TimePos(600.0), at(base, 1));
+        assert_eq!(
+            landed.map(|r| (r.state, r.time_ms)),
+            Some((State::Playing, 600_000))
+        );
+        let onward = reporter.on_event(mpv::Event::TimePos(601.0), at(base, 2));
+        assert_eq!(onward, None, "it is said once");
 
         reporter.on_event(mpv::Event::Pause(true), at(base, 2));
-        let while_paused = reporter.on_event(mpv::Event::Seek, at(base, 3));
-        assert_eq!(while_paused.map(|r| r.state), Some(State::Paused));
+        reporter.on_event(mpv::Event::Seek, at(base, 3));
+        let landed = reporter.on_event(mpv::Event::TimePos(40.0), at(base, 3));
+        assert_eq!(
+            landed.map(|r| (r.state, r.time_ms)),
+            Some((State::Paused, 40_000))
+        );
+    }
+
+    #[test]
+    fn a_pause_carries_into_the_next_file_which_still_says_it_started() {
+        let base = Instant::now();
+        let mut before = Reporter::new(0, 0, HEARTBEAT);
+        before.on_event(mpv::Event::TimePos(5.0), base);
+        before.on_event(mpv::Event::Pause(true), base);
+
+        let mut reporter = before.followed_by(0, 1_000);
+        assert!(reporter.paused());
+        let states: Vec<_> = [
+            mpv::Event::Seek,
+            mpv::Event::TimePos(0.0),
+            mpv::Event::TimePos(0.0),
+            mpv::Event::Pause(false),
+        ]
+        .into_iter()
+        .map(|event| reporter.on_event(event, base).map(|r| r.state))
+        .collect();
+        assert_eq!(
+            states,
+            [
+                Some(State::Started),
+                Some(State::Paused),
+                None,
+                Some(State::Playing)
+            ]
+        );
     }
 
     #[test]

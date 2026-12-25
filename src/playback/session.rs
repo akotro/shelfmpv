@@ -123,11 +123,11 @@ pub fn play(
     }
 }
 
-async fn obey(ipc: &mut Ipc, command: Command, paused: bool, current: &Entry) {
+async fn obey(ipc: &mut Ipc, command: Command, current: &Entry) {
     let result = match &command {
         Command::Play => ipc.set_pause(false).await,
         Command::Pause => ipc.set_pause(true).await,
-        Command::TogglePause => ipc.set_pause(!paused).await,
+        Command::TogglePause => ipc.send(json!(["cycle", "pause"])).await,
         Command::SeekTo(ms) => ipc.seek_to(*ms as f64 / 1000.0).await,
         Command::SeekBy(ms) => ipc.seek_by(*ms as f64 / 1000.0).await,
         Command::Next => ipc.playlist_next().await,
@@ -280,7 +280,7 @@ async fn session(
                             selection = Selection::new(playlist.current());
                         }
                     }
-                    command => obey(&mut ipc, command, reporter.paused(), playlist.current()).await,
+                    command => obey(&mut ipc, command, playlist.current()).await,
                 }
                 continue;
             }
@@ -326,7 +326,7 @@ async fn session(
             }
             playlist.find_markers(&server).await;
             let current = playlist.current();
-            reporter = Reporter::new(current.start_ms, current.duration_ms, heartbeat);
+            reporter = reporter.followed_by(current.start_ms, current.duration_ms);
             skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
             current.log_how();
@@ -467,7 +467,7 @@ mod tests {
     async fn obeyed(command: Command, current: &Entry) -> Vec<String> {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let mut ipc = Ipc::new(ours);
-        obey(&mut ipc, command, false, current).await;
+        obey(&mut ipc, command, current).await;
         drop(ipc);
         let mut sent = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(theirs), &mut sent)

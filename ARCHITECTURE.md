@@ -740,7 +740,8 @@ would skip the programme.
 in milliseconds and a state (`src/media/progress.rs`), which is all either server wants -
 rate-limited and state-aware. While nothing changes it reports on the server's heartbeat,
 paused included: mpv says nothing while paused, but a server takes a play it has not heard
-from in a while to be over. Each backend sends a report its own way. Plex takes one
+from in a while to be over. A seek is reported from where it lands, not where it left, and
+a pause carries over to the next file, since mpv does not repeat it. Each backend sends a report its own way. Plex takes one
 parameterised `/:/timeline` request. Jellyfin takes one of three routes by state
 (`/Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped`), each
 with a body naming the play session, the tracks mpv is on now and the queue, because that
