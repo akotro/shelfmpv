@@ -18,12 +18,14 @@ async fn fake_mpv(
     let mut lines = BufReader::new(reader).lines();
 
     let mut received = Vec::new();
-    for id in 0..commands {
-        match lines.next_line().await.expect("read command") {
-            Some(line) => received.push(line),
-            None => break,
-        }
+    for _ in 0..commands {
+        let Some(line) = lines.next_line().await.expect("read command") else {
+            break;
+        };
+        let asked: serde_json::Value = serde_json::from_str(&line).expect("json");
+        let id = asked["request_id"].as_u64().unwrap_or(0);
         let reply = format!(r#"{{"request_id":{id},"error":"success"}}"#);
+        received.push(line);
         writer
             .write_all(format!("{reply}\n").as_bytes())
             .await

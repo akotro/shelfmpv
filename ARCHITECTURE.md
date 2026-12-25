@@ -667,6 +667,11 @@ watch. A stop also cuts short everything before the event loop: looking up the f
 starting mpv, filling the playlist. Stopped before mpv is ready, a playback ends mpv and
 its conversion and sends nothing, since nothing played.
 
+Loading a file and removing one wait for mpv's answer (`Ipc::request`), so an entry mpv
+refuses is left out of `Playlist` too, and a refused track change leaves the old file
+playing. Events that arrive meanwhile are held for the loop. When mpv exits, the loop reads
+what is left in the socket before it ends: that is where the last file's ending is.
+
 mpv starts with `--idle=once`, the title, resume point and track options. It waits
 for the initial `loadfile` over IPC and exits when the playlist finishes. Media and
 subtitle URLs and server headers never go on the command line. The first request

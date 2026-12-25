@@ -16,13 +16,12 @@ const DURATION: u64 = 3;
 const PLAYLIST_POS: u64 = 4;
 const AID: u64 = 5;
 const SID: u64 = 6;
-const PLAYING_REQUEST: u64 = 7;
-const OPEN_REQUEST: u64 = 8;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const SETTLE_RETRY: Duration = Duration::from_millis(10);
 
 /// ffmpeg's HLS reader lands a sent-to-a-moment seek on the first keyframe at or after it, and a converted stream has one only per segment start (3s on Jellyfin), so read this far ahead and decode forward.
@@ -59,10 +58,23 @@ impl Track {
     }
 }
 
+/// mpv answered, and the answer was no. Anything else that goes wrong is the socket's doing.
+#[derive(Debug)]
+pub struct Rejected(String);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "mpv rejected the command: {}", self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
 pub struct Ipc {
     lines: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
     writer: Box<dyn AsyncWrite + Unpin + Send>,
     held: VecDeque<Event>,
+    requests: u64,
 }
 
 impl Ipc {
@@ -72,6 +84,7 @@ impl Ipc {
             lines: BufReader::new(Box::new(reader) as Box<_>).lines(),
             writer: Box::new(writer),
             held: VecDeque::new(),
+            requests: 0,
         }
     }
 
@@ -158,14 +171,16 @@ impl Ipc {
             Some(index) => ("insert-at", index as i64),
             None => ("append", -1),
         };
-        self.send(json!(["loadfile", url, flag, index, options]))
-            .await
+        self.request(json!(["loadfile", url, flag, index, options]))
+            .await?;
+        Ok(())
     }
 
     /// The new file goes in just after the old, so removing the old plays the new: mpv's playlist position never moves.
     pub async fn swap(&mut self, open: Open<'_>, pos: usize) -> Result<()> {
         self.load(open, Some(pos + 1)).await?;
-        self.send(json!(["playlist-remove", pos])).await
+        self.request(json!(["playlist-remove", pos])).await?;
+        Ok(())
     }
 
     pub async fn set_pause(&mut self, paused: bool) -> Result<()> {
@@ -207,16 +222,16 @@ impl Ipc {
 
     pub async fn playing(&mut self) -> Result<Option<i64>> {
         let data = self
-            .request(
-                PLAYING_REQUEST,
-                json!(["get_property", "playlist-playing-pos"]),
-            )
+            .request(json!(["get_property", "playlist-playing-pos"]))
             .await?;
         Ok(data.as_i64().filter(|at| *at >= 0))
     }
 
-    async fn request(&mut self, id: u64, command: Value) -> Result<Value> {
-        tokio::time::timeout(SETTLE_TIMEOUT, async {
+    async fn request(&mut self, command: Value) -> Result<Value> {
+        // Never reused, so an answer that came too late is not taken for the next one's.
+        self.requests += 1;
+        let id = self.requests;
+        tokio::time::timeout(REPLY_TIMEOUT, async {
             self.write(json!({ "command": command, "request_id": id }))
                 .await?;
             while let Some(line) = self.lines.next_line().await? {
@@ -225,7 +240,8 @@ impl Ipc {
                 };
                 if value.get("request_id").and_then(Value::as_u64) == Some(id) {
                     if value["error"] != "success" {
-                        bail!("mpv rejected the command: {}", value["error"]);
+                        let why = value["error"].as_str().unwrap_or("no reason given");
+                        return Err(Rejected(why.into()).into());
                     }
                     return Ok(value["data"].clone());
                 }
@@ -233,7 +249,7 @@ impl Ipc {
                     self.held.push_back(event);
                 }
             }
-            bail!("mpv closed its socket before replying")
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
         })
         .await
         .context("mpv did not answer the IPC request in time")?
@@ -362,7 +378,7 @@ impl Mpv {
                 Err(e) => return Err(e).context("could not wait on mpv"),
             },
         };
-        ipc.request(OPEN_REQUEST, open.first_file())
+        ipc.request(open.first_file())
             .await
             .context("opening the first file in mpv")?;
         Ok((mpv, ipc))
@@ -370,6 +386,15 @@ impl Mpv {
 
     pub async fn wait(&mut self) -> Result<Option<i32>> {
         Ok(self.child.wait().await?.code())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stand_in(program: &str) -> Self {
+        Self {
+            child: Command::new(program).spawn().expect("a stand-in for mpv"),
+            #[cfg(unix)]
+            _ipc_dir: ipc_dir().expect("a directory"),
+        }
     }
 
     /// `kill_on_drop` sends the signal but reaps on a queue the runtime drains later, and until then mpv is still in the process table.
@@ -472,13 +497,32 @@ mod tests {
         let (ours, mut theirs) = tokio::io::duplex(1024);
         let mut ipc = Ipc::new(ours);
         theirs
-            .write_all(b"{\"request_id\":8,\"error\":\"invalid parameter\"}\n")
+            .write_all(b"{\"request_id\":1,\"error\":\"invalid parameter\"}\n")
             .await
             .unwrap();
-        assert!(ipc
-            .request(OPEN_REQUEST, json!(["loadfile"]))
+        let refused = ipc.request(json!(["loadfile"])).await.unwrap_err();
+        assert!(refused.is::<Rejected>(), "{refused:#}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_came_too_late_is_not_taken_for_the_next_one() {
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let mut ipc = Ipc::new(ours);
+        let given_up = Duration::from_millis(10);
+        tokio::time::timeout(given_up, ipc.request(json!(["loadfile"])))
             .await
-            .is_err());
+            .expect_err("nothing answers");
+
+        theirs
+            .write_all(
+                b"{\"request_id\":1,\"error\":\"success\",\"data\":1}\n\
+                  {\"event\":\"seek\"}\n\
+                  {\"request_id\":2,\"error\":\"success\",\"data\":2}\n",
+            )
+            .await
+            .unwrap();
+        assert_eq!(ipc.request(json!(["next"])).await.unwrap(), json!(2));
+        assert_eq!(ipc.next().await.unwrap(), Some(Event::Seek));
     }
 
     fn event(line: &str) -> Option<Event> {
@@ -569,8 +613,8 @@ mod tests {
             let (reader, mut writer) = tokio::io::split(theirs);
             let mut asked = BufReader::new(reader).lines();
             let answers = [
-                "{\"event\":\"seek\"}\n{\"request_id\":7,\"error\":\"success\",\"data\":-1}\n",
-                "{\"request_id\":7,\"error\":\"success\",\"data\":0}\n",
+                "{\"event\":\"seek\"}\n{\"request_id\":1,\"error\":\"success\",\"data\":-1}\n",
+                "{\"request_id\":2,\"error\":\"success\",\"data\":0}\n",
             ];
             for answer in answers {
                 asked.next_line().await.expect("read").expect("a question");

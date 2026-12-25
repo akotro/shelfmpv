@@ -8,6 +8,8 @@ use crate::media::progress::Playing;
 use crate::plex::{self, Http};
 use crate::server::Server;
 
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use wiremock::MockServer;
 
 pub(crate) fn stub_server(mock: &MockServer) -> Server {
@@ -28,6 +30,27 @@ pub(crate) fn jellyfin_at(stub: &MockServer) -> Server {
         "token".into(),
     )
     .into()
+}
+
+/// mpv's end of the socket: it answers every request and hands back what it was asked.
+pub(crate) fn answering(
+    answer: impl Fn(&Value) -> &'static str + Send + 'static,
+) -> (mpv::Ipc, tokio::task::JoinHandle<Vec<Value>>) {
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let heard = tokio::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(theirs);
+        let mut lines = BufReader::new(reader).lines();
+        let mut heard = Vec::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut asked: Value = serde_json::from_str(&line).expect("json");
+            let command = asked["command"].take();
+            let reply = json!({ "request_id": asked["request_id"], "error": answer(&command) });
+            heard.push(command);
+            let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;
+        }
+        heard
+    });
+    (mpv::Ipc::new(ours), heard)
 }
 
 pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::media::progress::Placed;
 use crate::media::{Built, Change, Follow, Item, Pick};
-use crate::mpv::Ipc;
+use crate::mpv::{Ipc, Rejected};
 use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 
@@ -276,10 +276,14 @@ impl Playlist {
 
         if gone(&e) {
             tracing::debug!("mpv closed before the playlist was filled");
-        } else {
-            tracing::warn!("could not add {} to the playlist: {e:#}", entry.title);
+            return Sent::Gone;
         }
-        Sent::Gone
+        tracing::warn!("could not add {} to the playlist: {e:#}", entry.title);
+        if e.is::<Rejected>() {
+            Sent::Skipped
+        } else {
+            Sent::Gone
+        }
     }
 }
 
@@ -327,6 +331,7 @@ mod tests {
 
     use crate::media::Queue;
     use serde_json::json;
+    use tokio::task::JoinHandle;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -496,8 +501,7 @@ mod tests {
             .mount(&plex)
             .await;
 
-        let (ours, _mpv) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, _mpv) = answering(|_| "success");
 
         let mut playlist = Playlist::new(
             entry("102"),
@@ -551,8 +555,7 @@ mod tests {
                 .await;
         }
 
-        let (ours, _mpv) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, _mpv) = answering(|_| "success");
         let mut playlist = Playlist::new(
             entry("b"),
             Some(Follow::Siblings {
@@ -610,8 +613,7 @@ mod tests {
             .await;
         let server = jellyfin_at(&jellyfin);
 
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, mpv) = answering(|_| "success");
         let mut playlist = Playlist::new(
             Entry::from_metadata(&server, &episode("c", 3)).expect("playable"),
             Some(Follow::Given {
@@ -625,20 +627,17 @@ mod tests {
 
         assert_eq!(keys(&playlist.entries), ["b", "c", "d"]);
         assert_eq!(playlist.current().item.id, "c");
-        let loaded = loaded(theirs).await;
+        let loaded = loaded(mpv).await;
         assert_eq!(loaded.len(), 2, "{loaded:?}");
         assert!(loaded[0].0.contains("/Videos/b/"), "{loaded:?}");
         assert_eq!(loaded[0].1, 0, "b is first, where a would have been");
         assert!(loaded[1].0.contains("/Videos/d/"), "{loaded:?}");
     }
 
-    async fn loaded(mpv: tokio::io::DuplexStream) -> Vec<(String, serde_json::Value)> {
-        let mut sent = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(mpv), &mut sent)
+    async fn loaded(mpv: JoinHandle<Vec<serde_json::Value>>) -> Vec<(String, serde_json::Value)> {
+        commands(mpv)
             .await
-            .expect("readable");
-        sent.lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["command"].clone())
+            .into_iter()
             .map(|command| (command[1].as_str().unwrap().to_string(), command[3].clone()))
             .collect()
     }
@@ -675,8 +674,7 @@ mod tests {
         let mut playlist = Playlist::new(slotted("x", 0), None, Quality::Original);
         playlist.push_for_test(slotted("y", 1));
 
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, mpv) = answering(|_| "success");
         playlist
             .add(&server, &mut ipc, vec!["p".into(), "q".into()], true)
             .await;
@@ -687,7 +685,7 @@ mod tests {
 
         assert_eq!(keys(&playlist.entries), ["x", "p", "q", "y", "p", "q"]);
         assert_eq!(playlist.current().item.id, "x");
-        let places: Vec<_> = loaded(theirs)
+        let places: Vec<_> = loaded(mpv)
             .await
             .into_iter()
             .map(|(_, place)| place)
@@ -707,14 +705,8 @@ mod tests {
         assert_eq!(playlist.current().item.queue.len(), 6, "the queue is told");
     }
 
-    async fn commands(mpv: tokio::io::DuplexStream) -> Vec<serde_json::Value> {
-        let mut sent = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::BufReader::new(mpv), &mut sent)
-            .await
-            .expect("readable");
-        sent.lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["command"].clone())
-            .collect()
+    async fn commands(mpv: JoinHandle<Vec<serde_json::Value>>) -> Vec<serde_json::Value> {
+        mpv.await.expect("mpv hung up")
     }
 
     fn converting(server: &Server) -> Playlist {
@@ -782,13 +774,12 @@ mod tests {
         let wanted = playlist.current().tracks.as_ref().unwrap();
         let wanted = wanted.picking(Some("2"), Some(&Pick::Stream("3".into())));
 
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, mpv) = answering(|_| "success");
         let changed = playlist.retrack(&server, &mut ipc, wanted, 90_000).await;
         drop(ipc);
 
         assert!(changed);
-        let sent = commands(theirs).await;
+        let sent = commands(mpv).await;
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert_eq!(sent[0][0], "loadfile");
         assert!(
@@ -847,12 +838,11 @@ mod tests {
         let wanted = playlist.current().tracks.as_ref().unwrap();
         let wanted = wanted.picking(Some("102"), None);
 
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, mpv) = answering(|_| "success");
         assert!(playlist.retrack(&server, &mut ipc, wanted, 5_000).await);
         drop(ipc);
 
-        let sent = commands(theirs).await;
+        let sent = commands(mpv).await;
         let url = sent[0][1].as_str().unwrap();
         assert!(url.contains("/transcode/universal/start.m3u8"), "{url}");
         assert!(
@@ -860,6 +850,57 @@ mod tests {
             "a conversion of its own: {url}"
         );
         assert_eq!(sent[1], json!(["playlist-remove", 0]));
+    }
+
+    #[tokio::test]
+    async fn a_file_mpv_refuses_does_not_push_out_the_one_playing() {
+        let jellyfin = MockServer::start().await;
+        Mock::given(path("/Items/x/PlaybackInfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "PlaySessionId": "ps2",
+                "MediaSources": [{ "Id": "src", "TranscodingUrl": "/videos/x/master.m3u8" }],
+            })))
+            .mount(&jellyfin)
+            .await;
+        Mock::given(path("/Videos/ActiveEncodings"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&jellyfin)
+            .await;
+        let server = jellyfin_at(&jellyfin);
+        let mut playlist = converting(&server);
+        let wanted = playlist.current().tracks.as_ref().unwrap();
+        let wanted = wanted.picking(Some("2"), None);
+
+        let (mut ipc, mpv) = answering(|_| "invalid parameter");
+        assert!(!playlist.retrack(&server, &mut ipc, wanted, 90_000).await);
+        drop(ipc);
+
+        let sent = commands(mpv).await;
+        assert_eq!(sent.len(), 1, "nothing is removed: {sent:?}");
+        let settled = &playlist.current().item.settled;
+        assert_eq!(settled.play_session.as_deref(), Some("ps1"));
+    }
+
+    #[tokio::test]
+    async fn an_entry_mpv_refuses_leaves_no_gap_and_the_rest_still_follow() {
+        let jellyfin = MockServer::start().await;
+        episodes(&jellyfin, &["p", "q"]).await;
+        let server = jellyfin_at(&jellyfin);
+        let lone = Entry::from_metadata(&server, &episode("x", 1)).expect("playable");
+        let mut playlist = Playlist::new(lone, None, Quality::Original);
+
+        let (mut ipc, _mpv) = answering(|command| {
+            if command[1].as_str().unwrap().contains("/p/") {
+                "invalid parameter"
+            } else {
+                "success"
+            }
+        });
+        playlist
+            .add(&server, &mut ipc, vec!["p".into(), "q".into()], false)
+            .await;
+        assert_eq!(keys(&playlist.entries), ["x", "q"]);
     }
 
     #[tokio::test]
@@ -885,13 +926,12 @@ mod tests {
             .unwrap()
             .picking(Some("2"), None);
 
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, mpv) = answering(|_| "success");
         let changed = playlist.retrack(&server, &mut ipc, wanted, 90_000).await;
         drop(ipc);
 
         assert!(!changed);
-        assert_eq!(commands(theirs).await, Vec::<serde_json::Value>::new());
+        assert_eq!(commands(mpv).await, Vec::<serde_json::Value>::new());
         let current = playlist.current();
         assert_eq!(current.tracks.as_ref().unwrap().audio, Some(1));
         assert_eq!(current.item.settled.play_session.as_deref(), Some("ps1"));
@@ -905,8 +945,7 @@ mod tests {
         let lone = Entry::from_metadata(&server, &episode("x", 1)).expect("playable");
         let mut playlist = Playlist::new(lone, None, Quality::Original);
 
-        let (ours, _theirs) = tokio::io::duplex(1 << 20);
-        let mut ipc = Ipc::new(ours);
+        let (mut ipc, _mpv) = answering(|_| "success");
         playlist
             .add(&server, &mut ipc, vec!["p".into()], false)
             .await;

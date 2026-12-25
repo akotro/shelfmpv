@@ -24,6 +24,8 @@ const NOTICE_MS: i64 = 3_000;
 
 const CLOCK: Duration = Duration::from_secs(1);
 
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Play,
@@ -245,14 +247,10 @@ async fn session(
 
     while !stopped {
         let event = tokio::select! {
-            event = ipc.next() => match event {
-                Ok(Some(event)) => event,
-                _ => break,
+            event = heard(&mut ipc, &mut mpv, &mut exited) => match event {
+                Some(event) => event,
+                None => break,
             },
-            code = mpv.wait() => {
-                exited = code.ok().flatten();
-                break;
-            }
             _ = &mut stop => {
                 stopped = true;
                 continue;
@@ -388,7 +386,7 @@ async fn session(
 
     // mpv exits by itself once nothing it was handed will play, and that can reach this
     // loop before mpv's own word on which file it was.
-    if let (Some(code @ (2 | 3)), false) = (exited, failed) {
+    if let (Some(Some(code @ (2 | 3))), false) = (exited, failed) {
         tracing::warn!("mpv could not play what it was handed (exit code {code})");
     }
 
@@ -401,6 +399,23 @@ async fn session(
     drop(writes);
     let _ = writer.await;
     Ok(Some((report, item)))
+}
+
+/// mpv says how a file ended just before it exits, and that can still be on its way once the
+/// process is gone. A process that outlives it can hold the socket open, so this gives up.
+async fn heard(
+    ipc: &mut Ipc,
+    mpv: &mut Mpv,
+    exited: &mut Option<Option<i32>>,
+) -> Option<mpv::Event> {
+    if exited.is_none() {
+        tokio::select! {
+            event = ipc.next() => return event.ok().flatten(),
+            code = mpv.wait() => *exited = Some(code.ok().flatten()),
+        }
+    }
+    let last = tokio::time::timeout(LAST_WORDS, ipc.next()).await;
+    last.ok()?.ok().flatten()
 }
 
 async fn settle(server: &Server, quality: Quality, entry: &mut Entry) -> Result<()> {
@@ -510,6 +525,34 @@ mod tests {
         )
         .await;
         assert_eq!(sent, Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ending_mpv_reported_before_it_exited_is_still_heard() {
+        for _ in 0..20 {
+            let (ours, mut theirs) = tokio::io::duplex(1024);
+            let mut ipc = Ipc::new(ours);
+            let mut mpv = Mpv::stand_in("true");
+            mpv.wait().await.expect("exits");
+            tokio::io::AsyncWriteExt::write_all(
+                &mut theirs,
+                b"{\"event\":\"end-file\",\"reason\":\"eof\"}\n",
+            )
+            .await
+            .expect("written");
+
+            let mut exited = None;
+            let event = heard(&mut ipc, &mut mpv, &mut exited).await;
+            assert_eq!(event, Some(mpv::Event::Ended));
+        }
+
+        let (ours, _theirs) = tokio::io::duplex(1024);
+        let mut exited = None;
+        let mut mpv = Mpv::stand_in("true");
+        let event = heard(&mut Ipc::new(ours), &mut mpv, &mut exited).await;
+        assert_eq!(event, None, "a socket left open is not waited on");
+        assert_eq!(exited, Some(Some(0)));
     }
 
     fn starting(server: &Server, binary: &str, quality: &str) -> (Handle, mpsc::Receiver<Msg>) {
