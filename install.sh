@@ -4,6 +4,10 @@ set -eu
 
 repo=https://git.akotro.dev/akotro/shelfmpv
 bin_dir=${SHELFMPV_INSTALL_DIR:-$HOME/.local/bin}
+case $bin_dir in
+    /*) ;;
+    *) bin_dir=$PWD/$bin_dir ;;
+esac
 
 ask() {
     [ -r /dev/tty ] || return 1
