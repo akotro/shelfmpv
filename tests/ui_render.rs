@@ -18,14 +18,17 @@ use shelfmpv::ui::poster::Posters;
 use tracing::Level;
 
 fn started(title: &str) -> Msg {
-    Msg::Playback(Playback::Started {
-        title: title.into(),
-        id: "1".into(),
-        key: "/library/metadata/1".into(),
-        kind: Kind::Video,
-        duration_ms: 0,
-        queued: None,
-    })
+    Msg::Playback(
+        0,
+        Playback::Started {
+            title: title.into(),
+            id: "1".into(),
+            key: "/library/metadata/1".into(),
+            kind: Kind::Video,
+            duration_ms: 0,
+            queued: None,
+        },
+    )
 }
 
 fn page(json: &str) -> PageItems {
@@ -284,11 +287,14 @@ async fn the_status_bar_shows_the_position_while_mpv_plays() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(started("Stalker (1979)"));
-    app.handle(Msg::Playback(Playback::Progress {
-        position_ms: 3_723_000,
-        duration_ms: 9_660_000,
-        paused: false,
-    }));
+    app.handle(Msg::Playback(
+        0,
+        Playback::Progress {
+            position_ms: 3_723_000,
+            duration_ms: 9_660_000,
+            paused: false,
+        },
+    ));
 
     let screen = render(&mut app, 100, 8);
     let (transport, bar) = (screen[6].clone(), screen[7].clone());
@@ -313,11 +319,14 @@ async fn a_paused_player_looks_different_from_a_playing_one() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(started("Stalker"));
-    app.handle(Msg::Playback(Playback::Progress {
-        position_ms: 65_000,
-        duration_ms: 600_000,
-        paused: true,
-    }));
+    app.handle(Msg::Playback(
+        0,
+        Playback::Progress {
+            position_ms: 65_000,
+            duration_ms: 600_000,
+            paused: true,
+        },
+    ));
 
     let status = render(&mut app, 100, 8)[6].clone();
     assert!(status.starts_with(" \u{23f8} Stalker"), "{status:?}");

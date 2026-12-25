@@ -33,8 +33,13 @@ pub struct Playing {
 }
 
 impl App {
-    pub(super) fn on_playback(&mut self, playback: Playback) {
+    // The task behind a stopped or replaced playback finishes in its own time and reports as
+    // it goes. How far it got is still true; everything else would land on its successor.
+    pub(super) fn on_playback(&mut self, epoch: Epoch, playback: Playback) {
+        let current = epoch == self.epoch;
         match playback {
+            Playback::Started { .. } | Playback::Queued(_) | Playback::Progress { .. }
+                if !current => {}
             Playback::Started {
                 title,
                 id,
@@ -97,18 +102,17 @@ impl App {
                 id,
                 position_ms,
                 duration_ms,
-                epoch,
             } => {
                 self.mark_progress(&id, position_ms, duration_ms);
-                if self.is_current(epoch) {
+                if current {
                     self.player = None;
                     self.clear_playing();
                 }
                 self.catch_up();
             }
-            Playback::Failed { error, epoch } => {
+            Playback::Failed(error) => {
                 self.status = Some(error);
-                if self.is_current(epoch) {
+                if current {
                     self.player = None;
                     self.clear_playing();
                 }
@@ -279,7 +283,6 @@ impl App {
     pub(super) fn launch(&mut self, request: playback::Request) {
         self.status = Some(format!("starting {}", request.entry.title));
         self.stop_player();
-        self.epoch += 1;
         self.player = Some(playback::play(
             self.server.clone(),
             self.how.clone(),
@@ -289,13 +292,8 @@ impl App {
         ));
     }
 
-    // The task behind a replaced playback finishes in its own time and reports as it
-    // goes; taken at face value its ending would clear the playback that replaced it.
-    pub(super) fn is_current(&self, epoch: Epoch) -> bool {
-        epoch == self.epoch
-    }
-
     pub(super) fn stop_player(&mut self) {
+        self.epoch += 1;
         if let Some(player) = self.player.take() {
             self.writes.spawn(player.shutdown());
         }
@@ -322,11 +320,14 @@ mod tests {
         let (mut app, _rx) = test_app();
         assert!(app.cast.is_none());
         app.handle(started("Stalker"));
-        app.handle(Msg::Playback(Playback::Progress {
-            position_ms: 1_000,
-            duration_ms: 9_660_000,
-            paused: false,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Progress {
+                position_ms: 1_000,
+                duration_ms: 9_660_000,
+                paused: false,
+            },
+        ));
         app.handle(Msg::Cast(cast::Remote::Player(playback::Command::Volume(
             40,
         ))));
@@ -356,11 +357,14 @@ mod tests {
         app.handle(started("Stalker (1979)"));
         assert!(app.playing.is_some());
 
-        app.handle(Msg::Playback(Playback::Progress {
-            position_ms: 61_000,
-            duration_ms: 9_660_000,
-            paused: true,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Progress {
+                position_ms: 61_000,
+                duration_ms: 9_660_000,
+                paused: true,
+            },
+        ));
 
         let playing = app.playing.as_ref().expect("still playing");
         assert_eq!(playing.title, "Stalker (1979)");
@@ -374,11 +378,14 @@ mod tests {
         fill_home(&mut app);
         app.handle(started("Andor - S01E01"));
 
-        app.handle(Msg::Playback(Playback::Advanced {
-            id: "55".into(),
-            position_ms: 950,
-            duration_ms: 1000,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Advanced {
+                id: "55".into(),
+                position_ms: 950,
+                duration_ms: 1000,
+            },
+        ));
 
         assert!(
             app.playing.is_some(),
@@ -398,17 +405,22 @@ mod tests {
     async fn progress_updates_are_ignored_once_playback_has_ended() {
         let (mut app, _rx) = test_app();
 
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "55".into(),
-            position_ms: 1,
-            duration_ms: 2,
-            epoch: 0,
-        }));
-        app.handle(Msg::Playback(Playback::Progress {
-            position_ms: 61_000,
-            duration_ms: 9_660_000,
-            paused: false,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Ended {
+                id: "55".into(),
+                position_ms: 1,
+                duration_ms: 2,
+            },
+        ));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Progress {
+                position_ms: 61_000,
+                duration_ms: 9_660_000,
+                paused: false,
+            },
+        ));
 
         assert!(app.playing.is_none());
     }
@@ -418,12 +430,14 @@ mod tests {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "55".into(),
-            position_ms: 950,
-            duration_ms: 1000,
-            epoch: 0,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Ended {
+                id: "55".into(),
+                position_ms: 950,
+                duration_ms: 1000,
+            },
+        ));
 
         let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
             panic!("the movie should still be selected");
@@ -524,12 +538,14 @@ mod tests {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
 
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "55".into(),
-            position_ms: 300,
-            duration_ms: 1000,
-            epoch: 0,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Ended {
+                id: "55".into(),
+                position_ms: 300,
+                duration_ms: 1000,
+            },
+        ));
 
         let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
             panic!("the movie should still be selected");
@@ -543,10 +559,10 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.handle(started("Stalker"));
 
-        app.handle(Msg::Playback(Playback::Failed {
-            error: "could not start mpv".into(),
-            epoch: 0,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Failed("could not start mpv".into()),
+        ));
 
         assert!(app.playing.is_none());
         assert_eq!(app.status.as_deref(), Some("could not start mpv"));
@@ -590,25 +606,83 @@ mod tests {
         app.epoch += 1;
         app.handle(started("Andor"));
 
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "1".into(),
-            position_ms: 61_000,
-            duration_ms: 120_000,
-            epoch: replaced,
-        }));
+        app.handle(Msg::Playback(
+            replaced,
+            Playback::Ended {
+                id: "1".into(),
+                position_ms: 61_000,
+                duration_ms: 120_000,
+            },
+        ));
 
         assert!(
             app.playing.is_some(),
             "the old playback's ending is not the new one's"
         );
 
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "1".into(),
-            position_ms: 61_000,
-            duration_ms: 120_000,
-            epoch: app.epoch,
-        }));
+        app.handle(Msg::Playback(
+            app.epoch,
+            Playback::Ended {
+                id: "1".into(),
+                position_ms: 61_000,
+                duration_ms: 120_000,
+            },
+        ));
         assert!(app.playing.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_playbacks_late_news_only_records_how_far_it_got() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        fill_home(&mut app);
+        app.handle(started("Andor"));
+        let stopped = app.epoch;
+        app.handle(Msg::Cast(cast::Remote::Stop));
+
+        let progress = |position_ms| Playback::Progress {
+            position_ms,
+            duration_ms: 120_000,
+            paused: false,
+        };
+        app.handle(started("Andor"));
+        app.handle(Msg::Playback(stopped, progress(61_000)));
+        assert!(app.playing.is_none(), "stopped is stopped");
+
+        let Msg::Playback(_, next) = started("Stalker") else {
+            unreachable!()
+        };
+        app.handle(Msg::Playback(app.epoch, next));
+        app.handle(Msg::Playback(app.epoch, progress(5_000)));
+        app.handle(started("Andor"));
+        app.handle(Msg::Playback(stopped, progress(61_000)));
+        app.handle(Msg::Playback(
+            stopped,
+            Playback::Queued(Some(Slot {
+                queue_id: 1,
+                version: 1,
+                item_id: 1,
+            })),
+        ));
+        app.handle(Msg::Playback(
+            stopped,
+            Playback::Ended {
+                id: "55".into(),
+                position_ms: 300,
+                duration_ms: 1000,
+            },
+        ));
+
+        let playing = app.playing.as_ref().expect("the second title plays on");
+        assert_eq!(playing.title, "Stalker");
+        assert_eq!(playing.position_ms, 5_000);
+        assert_eq!(playing.queued, None);
+        let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
+        assert!(video.contains("time=\"5000\""), "{video}");
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("expected a movie");
+        };
+        assert_eq!(item.offset_ms, Some(300));
     }
 
     #[tokio::test]
@@ -620,10 +694,10 @@ mod tests {
         app.epoch += 1;
         app.handle(started("Andor"));
 
-        app.handle(Msg::Playback(Playback::Failed {
-            error: "the old one gave up".into(),
-            epoch: replaced,
-        }));
+        app.handle(Msg::Playback(
+            replaced,
+            Playback::Failed("the old one gave up".into()),
+        ));
 
         assert!(app.playing.is_some(), "still playing");
         assert_eq!(
@@ -675,11 +749,14 @@ mod tests {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(started("Andor"));
-        app.handle(Msg::Playback(Playback::Progress {
-            position_ms: 61_000,
-            duration_ms: 120_000,
-            paused: false,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Progress {
+                position_ms: 61_000,
+                duration_ms: 120_000,
+                paused: false,
+            },
+        ));
 
         press(&mut app, KeyCode::Char('Q'));
         press(&mut app, KeyCode::Down);

@@ -245,11 +245,14 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
-        app.handle(Msg::Playback(Playback::Progress {
-            position_ms: 61_000,
-            duration_ms: 9_660_000,
-            paused: true,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Progress {
+                position_ms: 61_000,
+                duration_ms: 9_660_000,
+                paused: true,
+            },
+        ));
 
         let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
         assert!(video.contains("state=\"paused\""), "{video}");
@@ -262,12 +265,14 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "1".into(),
-            position_ms: 9_660_000,
-            duration_ms: 9_660_000,
-            epoch: 0,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Ended {
+                id: "1".into(),
+                position_ms: 9_660_000,
+                duration_ms: 9_660_000,
+            },
+        ));
 
         assert!(
             line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("state=\"stopped\"")
@@ -279,10 +284,7 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
-        app.handle(Msg::Playback(Playback::Failed {
-            error: "no such file".into(),
-            epoch: 0,
-        }));
+        app.handle(Msg::Playback(0, Playback::Failed("no such file".into())));
 
         assert!(
             line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("state=\"stopped\"")

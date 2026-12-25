@@ -23,7 +23,7 @@ pub enum Msg {
         task: tokio::task::Id,
         error: Option<String>,
     },
-    Playback(Playback),
+    Playback(Epoch, Playback),
     Cast(cast::Remote),
     Poster(String, Box<image::DynamicImage>),
     Details(Box<Detail>),
@@ -70,12 +70,8 @@ pub enum Playback {
         id: String,
         position_ms: i64,
         duration_ms: i64,
-        epoch: Epoch,
     },
-    Failed {
-        error: String,
-        epoch: Epoch,
-    },
+    Failed(String),
 }
 
 pub type Epoch = u64;

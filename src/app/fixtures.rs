@@ -82,14 +82,17 @@ pub(crate) fn sessions_load() -> Load {
 }
 
 pub(crate) fn started(title: &str) -> Msg {
-    Msg::Playback(Playback::Started {
-        title: title.into(),
-        id: "1".into(),
-        key: "/library/metadata/1".into(),
-        kind: Kind::Video,
-        duration_ms: 0,
-        queued: None,
-    })
+    Msg::Playback(
+        0,
+        Playback::Started {
+            title: title.into(),
+            id: "1".into(),
+            key: "/library/metadata/1".into(),
+            kind: Kind::Video,
+            duration_ms: 0,
+            queued: None,
+        },
+    )
 }
 
 pub(crate) fn labels(app: &App) -> Vec<String> {

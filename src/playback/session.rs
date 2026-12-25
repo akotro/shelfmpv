@@ -91,25 +91,25 @@ pub fn play(
     let (stop_tx, stop_rx) = oneshot::channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let join = tokio::spawn(async move {
-        let (report, item) = match session(server, how, request, &tx, stop_rx, command_rx).await {
-            Ok(finished) => finished,
-            Err(e) => {
-                let _ = tx
-                    .send(Msg::Playback(Playback::Failed {
-                        error: format!("{e:#}"),
-                        epoch,
-                    }))
-                    .await;
-                return;
-            }
-        };
+        let (report, item) =
+            match session(server, how, request, &tx, epoch, stop_rx, command_rx).await {
+                Ok(finished) => finished,
+                Err(e) => {
+                    let _ = tx
+                        .send(Msg::Playback(epoch, Playback::Failed(format!("{e:#}"))))
+                        .await;
+                    return;
+                }
+            };
         let _ = tx
-            .send(Msg::Playback(Playback::Ended {
-                id: item.id,
-                position_ms: report.time_ms,
-                duration_ms: report.duration_ms,
+            .send(Msg::Playback(
                 epoch,
-            }))
+                Playback::Ended {
+                    id: item.id,
+                    position_ms: report.time_ms,
+                    duration_ms: report.duration_ms,
+                },
+            ))
             .await;
     });
 
@@ -181,6 +181,7 @@ async fn session(
     how: How,
     request: Request,
     tx: &mpsc::Sender<Msg>,
+    epoch: Epoch,
     mut stop: oneshot::Receiver<()>,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(Report, Playing)> {
@@ -200,7 +201,7 @@ async fn session(
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms, heartbeat);
     let mut skipper = Skipper::new(entry.segments.clone(), how.skip);
     let mut playlist = Playlist::new(entry, follow, how.quality);
-    let _ = tx.send(Msg::Playback(playlist.started())).await;
+    let _ = tx.send(Msg::Playback(epoch, playlist.started())).await;
 
     let mut selection = Selection::new(playlist.current());
     let mut sought = Sought::default();
@@ -208,7 +209,7 @@ async fn session(
     playlist.fill(&server, &mut ipc).await;
 
     let _ = tx
-        .send(Msg::Playback(Playback::Queued(playlist.queued())))
+        .send(Msg::Playback(epoch, Playback::Queued(playlist.queued())))
         .await;
     ipc.observe().await?;
 
@@ -285,11 +286,14 @@ async fn session(
                 report,
             ));
             let _ = tx
-                .send(Msg::Playback(Playback::Advanced {
-                    id: previous.item.id,
-                    position_ms: report.time_ms,
-                    duration_ms: report.duration_ms,
-                }))
+                .send(Msg::Playback(
+                    epoch,
+                    Playback::Advanced {
+                        id: previous.item.id,
+                        position_ms: report.time_ms,
+                        duration_ms: report.duration_ms,
+                    },
+                ))
                 .await;
 
             if skipper.offering(Instant::now()) {
@@ -301,7 +305,7 @@ async fn session(
             skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
             current.log_how();
-            let _ = tx.send(Msg::Playback(playlist.started())).await;
+            let _ = tx.send(Msg::Playback(epoch, playlist.started())).await;
             continue;
         }
 
@@ -345,11 +349,14 @@ async fn session(
             let _ = writes.send(Write::Timeline(item, report));
         }
 
-        let _ = tx.try_send(Msg::Playback(Playback::Progress {
-            position_ms: reporter.position_ms(),
-            duration_ms: reporter.duration_ms(),
-            paused: reporter.paused(),
-        }));
+        let _ = tx.try_send(Msg::Playback(
+            epoch,
+            Playback::Progress {
+                position_ms: reporter.position_ms(),
+                duration_ms: reporter.duration_ms(),
+                paused: reporter.paused(),
+            },
+        ));
     }
 
     // mpv exits by itself once nothing it was handed will play, and that can reach this

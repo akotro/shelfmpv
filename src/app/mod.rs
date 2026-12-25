@@ -198,7 +198,7 @@ impl App {
                 self.status = Some(error);
             }
             Msg::Marked { id, task, error } => self.marked(id, task, error),
-            Msg::Playback(playback) => self.on_playback(playback),
+            Msg::Playback(epoch, playback) => self.on_playback(epoch, playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster(key, image) => self.posters.insert(key, *image),
             Msg::Details(detail) => self.details.insert(detail.key.clone(), *detail),
@@ -879,17 +879,23 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Kassa"));
-        app.handle(Msg::Playback(Playback::Progress {
-            position_ms: 61_000,
-            duration_ms: 9_660_000,
-            paused: false,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Progress {
+                position_ms: 61_000,
+                duration_ms: 9_660_000,
+                paused: false,
+            },
+        ));
 
-        app.handle(Msg::Playback(Playback::Queued(Some(Slot {
-            queue_id: 1684,
-            version: 1,
-            item_id: 22_277,
-        }))));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Queued(Some(Slot {
+                queue_id: 1684,
+                version: 1,
+                item_id: 22_277,
+            })),
+        ));
 
         let playing = app.playing.as_ref().expect("still playing");
         assert_eq!(playing.position_ms, 61_000);
@@ -1054,12 +1060,14 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(library_load())));
         let browsing = app.screen().expect("a library screen").title.clone();
 
-        app.handle(Msg::Playback(Playback::Ended {
-            id: "55".into(),
-            position_ms: 300,
-            duration_ms: 1000,
-            epoch: 0,
-        }));
+        app.handle(Msg::Playback(
+            0,
+            Playback::Ended {
+                id: "55".into(),
+                position_ms: 300,
+                duration_ms: 1000,
+            },
+        ));
 
         fill_home(&mut app);
 
@@ -1140,12 +1148,14 @@ mod tests {
         let tx = app.tx.clone();
         app.writes.spawn(async move {
             let _ = tx
-                .send(Msg::Playback(Playback::Ended {
-                    id: "55".into(),
-                    position_ms: 500,
-                    duration_ms: 1000,
-                    epoch: 0,
-                }))
+                .send(Msg::Playback(
+                    0,
+                    Playback::Ended {
+                        id: "55".into(),
+                        position_ms: 500,
+                        duration_ms: 1000,
+                    },
+                ))
                 .await;
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), app.shutdown(rx))

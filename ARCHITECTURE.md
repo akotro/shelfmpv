@@ -652,10 +652,10 @@ time and reports as it goes, so its ending arrives *after* its successor has sta
 at face value it clears the playback that replaced it, and clearing `player` drops the new
 `Handle`, whose dropped stop-signal is exactly what tells that session to shut mpv down -
 so the symptom is a new playback dying a moment after it starts. Every playback therefore
-carries an `Epoch` (`src/event.rs`), handed out when it is started and echoed back in its
-ending, and only the current one's ending clears anything. Naming the item cannot do this
-job: restarting the same item at a different quality is the case that most needs telling
-apart.
+has an `Epoch` (`src/event.rs`), carried by each `Msg::Playback` it sends. Stopping or
+replacing a playback moves the epoch on, and from then on the old one can only record how
+far it got. Naming the item cannot do this job: restarting the same item at a different
+quality is the case that most needs telling apart.
 
 `Handle` is what `App` keeps. It carries a command channel, a stop signal, and the task's
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
