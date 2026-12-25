@@ -7,28 +7,28 @@ use crate::mpv::{Ipc, Rejected};
 use crate::plex::timeline::Slot;
 use crate::quality::Quality;
 
-use super::entry::with_markers;
-use super::{gone, Entry, Tracks};
+use super::{gone, Entry, Segment, Tracks};
 use crate::server::Server;
+use tokio::sync::mpsc;
 
 pub(super) struct Playlist {
     entries: Vec<Entry>,
     pos: usize,
-    follow: Option<Follow>,
     built: Option<Built>,
     quality: Quality,
     named: usize,
+    before: usize,
 }
 
 impl Playlist {
-    pub(super) fn new(entry: Entry, follow: Option<Follow>, quality: Quality) -> Self {
+    pub(super) fn new(entry: Entry, quality: Quality) -> Self {
         Self {
             entries: vec![entry],
             pos: 0,
-            follow,
             built: None,
             quality,
             named: 0,
+            before: 0,
         }
     }
 
@@ -51,10 +51,6 @@ impl Playlist {
 
     pub(super) fn current(&self) -> &Entry {
         &self.entries[self.pos]
-    }
-
-    pub(super) async fn find_markers(&mut self, server: &Server) {
-        with_markers(server, &mut self.entries[self.pos]).await;
     }
 
     pub(super) fn entries(&self) -> &[Entry] {
@@ -135,54 +131,47 @@ impl Playlist {
         true
     }
 
-    pub(super) async fn fill(&mut self, server: &Server, ipc: &mut Ipc) {
-        let Some(follow) = self.follow.clone() else {
-            return;
-        };
-        let playing = self.entries[0].item.id.clone();
-
-        let queue = match server.queue(&follow, &playing).await {
-            Ok(queue) => queue,
-            Err(e) => {
-                tracing::warn!("could not build a play queue: {e:#}");
-                return;
+    /// Take what `follow_up` worked out, one step at a time, until mpv is gone. Only what mpv
+    /// was handed is kept, so that both playlists are in the same order.
+    pub(super) async fn take(&mut self, ipc: &mut Ipc, step: Step) -> bool {
+        let (mut entry, index) = match step {
+            Step::Named { built, slot } => {
+                self.built = built;
+                self.entries[self.pos].queue_item_id = slot;
+                return true;
             }
+            Step::Before(entry) => (entry, Some(self.before)),
+            Step::After(entry) => (entry, None),
         };
-        let chosen = queue.chosen.as_deref();
-        let Some((before, after)) = arrange(server, &queue.items, &playing, chosen) else {
-            return;
-        };
-
-        self.built = queue.named;
-        self.entries[0].queue_item_id = chosen.map(str::to_string).or_else(|| {
-            queue
-                .items
-                .iter()
-                .find(|item| item.id.as_deref() == Some(playing.as_str()))
-                .and_then(|item| item.queue_id.clone())
-        });
-
-        // Only what mpv was handed is kept, so that both playlists are in the same order.
-        // It is kept as it goes, because a stop can end this
-        // at any await and every conversion handed over has to be ended.
-        for mut entry in before {
-            match self.send(server, ipc, &mut entry, Some(self.pos)).await {
-                Sent::Loaded => {
-                    self.entries.insert(self.pos, entry);
+        match load(ipc, &mut entry, index).await {
+            Sent::Loaded => {}
+            Sent::Skipped => return true,
+            Sent::Gone => return false,
+        }
+        match index {
+            Some(index) => {
+                self.entries.insert(index, *entry);
+                self.before += 1;
+                if index <= self.pos {
                     self.pos += 1;
                 }
-                Sent::Skipped => {}
-                Sent::Gone => return self.place(),
+            }
+            None => self.entries.push(*entry),
+        }
+        true
+    }
+
+    /// The markers of one entry, looked up while it was already playing. Says whether they
+    /// are news about the entry playing now.
+    pub(super) fn learn(&mut self, id: &str, segments: &[Segment]) -> bool {
+        let current = self.current();
+        let news = current.item.id == id && current.segments.is_empty() && !segments.is_empty();
+        for entry in &mut self.entries {
+            if entry.item.id == id && entry.segments.is_empty() {
+                entry.segments = segments.to_vec();
             }
         }
-        for mut entry in after {
-            match self.send(server, ipc, &mut entry, None).await {
-                Sent::Loaded => self.entries.push(entry),
-                Sent::Skipped => {}
-                Sent::Gone => break,
-            }
-        }
-        self.place();
+        news
     }
 
     pub(super) async fn add(
@@ -214,7 +203,10 @@ impl Playlist {
                 continue;
             };
             let index = next.then_some(at);
-            match self.send(server, ipc, &mut entry, index).await {
+            if !resolve(server, self.quality, &mut entry).await {
+                continue;
+            }
+            match load(ipc, &mut entry, index).await {
                 Sent::Loaded => {}
                 Sent::Skipped => continue,
                 Sent::Gone => break,
@@ -236,7 +228,7 @@ impl Playlist {
         format!("added{}", self.named)
     }
 
-    fn place(&mut self) {
+    pub(super) fn place(&mut self) {
         let queue: Arc<[Placed]> = self
             .entries
             .iter()
@@ -252,43 +244,100 @@ impl Playlist {
             entry.item.queue = queue.clone();
         }
     }
+}
 
-    async fn send(
-        &self,
-        server: &Server,
-        ipc: &mut Ipc,
-        entry: &mut Entry,
-        index: Option<usize>,
-    ) -> Sent {
-        match server.follower(&entry.wanted(self.quality)).await {
-            Ok(playable) => entry.settle(playable),
-            Err(e) => {
-                tracing::warn!("could not work out how to play {}: {e:#}", entry.title);
-                return Sent::Skipped;
-            }
+pub(super) enum Step {
+    Named {
+        built: Option<Built>,
+        slot: Option<String>,
+    },
+    Before(Box<Entry>),
+    After(Box<Entry>),
+}
+
+/// What goes around the item playing. Every entry can cost a round trip to the server, so
+/// this runs beside the event loop, which hands each one to mpv as it comes.
+pub(super) async fn follow_up(
+    server: Server,
+    follow: Follow,
+    playing: String,
+    quality: Quality,
+    steps: mpsc::Sender<Step>,
+) {
+    let queue = match server.queue(&follow, &playing).await {
+        Ok(queue) => queue,
+        Err(e) => {
+            tracing::warn!("could not build a play queue: {e:#}");
+            return;
         }
-        let Some(open) = entry.opened() else {
-            return Sent::Skipped;
-        };
+    };
+    let chosen = queue.chosen.as_deref();
+    let Some((before, after)) = arrange(&server, &queue.items, &playing, chosen) else {
+        return;
+    };
+    let slot = chosen.map(str::to_string).or_else(|| {
+        queue
+            .items
+            .iter()
+            .find(|item| item.id.as_deref() == Some(playing.as_str()))
+            .and_then(|item| item.queue_id.clone())
+    });
+    let built = queue.named;
+    if steps.send(Step::Named { built, slot }).await.is_err() {
+        return;
+    }
 
-        let e = match ipc.load(open, index).await {
-            Ok(id) => {
-                entry.mpv_id = Some(id);
-                return Sent::Loaded;
-            }
-            Err(e) => e,
-        };
-
-        if gone(&e) {
-            tracing::debug!("mpv closed before the playlist was filled");
-            return Sent::Gone;
+    let before = before.into_iter().map(|entry| (entry, true));
+    let after = after.into_iter().map(|entry| (entry, false));
+    for (mut entry, ahead) in before.chain(after) {
+        if !resolve(&server, quality, &mut entry).await {
+            continue;
         }
-        tracing::warn!("could not add {} to the playlist: {e:#}", entry.title);
-        if e.is::<Rejected>() {
-            Sent::Skipped
+        let entry = Box::new(entry);
+        let step = if ahead {
+            Step::Before(entry)
         } else {
-            Sent::Gone
+            Step::After(entry)
+        };
+        if steps.send(step).await.is_err() {
+            return;
         }
+    }
+}
+
+async fn resolve(server: &Server, quality: Quality, entry: &mut Entry) -> bool {
+    match server.follower(&entry.wanted(quality)).await {
+        Ok(playable) => {
+            entry.settle(playable);
+            true
+        }
+        Err(e) => {
+            tracing::warn!("could not work out how to play {}: {e:#}", entry.title);
+            false
+        }
+    }
+}
+
+async fn load(ipc: &mut Ipc, entry: &mut Entry, index: Option<usize>) -> Sent {
+    let Some(open) = entry.opened() else {
+        return Sent::Skipped;
+    };
+    let e = match ipc.load(open, index).await {
+        Ok(id) => {
+            entry.mpv_id = Some(id);
+            return Sent::Loaded;
+        }
+        Err(e) => e,
+    };
+    if gone(&e) {
+        tracing::debug!("mpv closed before the playlist was filled");
+        return Sent::Gone;
+    }
+    tracing::warn!("could not add {} to the playlist: {e:#}", entry.title);
+    if e.is::<Rejected>() {
+        Sent::Skipped
+    } else {
+        Sent::Gone
     }
 }
 
@@ -398,7 +447,6 @@ mod tests {
         };
         let mut playlist = Playlist::new(
             slotted("a", Some("playlistItem0")),
-            None,
             crate::quality::Quality::Original,
         );
         playlist.push_for_test(slotted("b", Some("playlistItem1")));
@@ -451,7 +499,7 @@ mod tests {
             mpv_id: Some(mpv_id),
             ..entry(id)
         };
-        let mut playlist = Playlist::new(named("101", 1), None, Quality::Original);
+        let mut playlist = Playlist::new(named("101", 1), Quality::Original);
         playlist.entries.push(named("102", 2));
 
         assert!(
@@ -466,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_file_we_did_not_queue_is_not_an_episode_change() {
-        let mut playlist = Playlist::new(entry("101"), None, Quality::Original);
+        let mut playlist = Playlist::new(entry("101"), Quality::Original);
 
         assert!(playlist.move_to(7).is_none());
         assert_eq!(playlist.current().item.id, "101");
@@ -493,6 +541,57 @@ mod tests {
         .into()
     }
 
+    async fn filled(playlist: &mut Playlist, server: &Server, ipc: &mut Ipc, follow: Follow) {
+        let playing = playlist.current().item.id.clone();
+        let (tx, mut steps) = mpsc::channel(1);
+        tokio::join!(
+            follow_up(server.clone(), follow, playing, playlist.quality, tx),
+            async {
+                while let Some(step) = steps.recv().await {
+                    assert!(playlist.take(ipc, step).await);
+                }
+            }
+        );
+        playlist.place();
+    }
+
+    #[test]
+    fn a_lookup_that_found_nothing_does_not_undo_one_that_did() {
+        let mut playlist = Playlist::new(entry("a"), Quality::Original);
+        let found = [Segment {
+            stretch: crate::playback::markers::Stretch::Intro,
+            start_ms: 0,
+            end_ms: 1,
+        }];
+        assert!(playlist.learn("a", &found));
+        assert!(!playlist.learn("a", &[]));
+        assert!(!playlist.learn("a", &found), "and is news only once");
+        assert_eq!(playlist.current().segments, found);
+    }
+
+    #[tokio::test]
+    async fn one_put_in_ahead_goes_before_the_first_even_after_moving_back() {
+        let (mut ipc, mpv) = answering(|_| "success");
+        let settled = |id: &str| {
+            let mut entry = entry(id);
+            entry.settle(conversion(id));
+            Box::new(entry)
+        };
+        let mut first = settled("c");
+        first.mpv_id = Some(1);
+        let mut playlist = Playlist::new(*first, Quality::Original);
+        assert!(playlist.take(&mut ipc, Step::Before(settled("a"))).await);
+        playlist.move_to(2).expect("back to a");
+        assert!(playlist.take(&mut ipc, Step::Before(settled("b"))).await);
+        assert!(playlist.take(&mut ipc, Step::After(settled("d"))).await);
+        drop(ipc);
+
+        assert_eq!(keys(&playlist.entries), ["a", "b", "c", "d"]);
+        assert_eq!(playlist.current().item.id, "a");
+        let places: Vec<_> = loaded(mpv).await.into_iter().map(|(_, at)| at).collect();
+        assert_eq!(places, [json!(0), json!(1), json!(-1)]);
+    }
+
     #[tokio::test]
     async fn filling_seats_the_playing_entry_in_the_queue_it_built() {
         let plex = MockServer::start().await;
@@ -512,14 +611,17 @@ mod tests {
         let (mut ipc, _mpv) = answering(|_| "success");
 
         let mut playlist = Playlist::new(
-            entry("102"),
-            Some(Follow::Siblings {
-                id: "100".into(),
-                queue: Queue::Video,
-            }),
+            Entry {
+                mpv_id: Some(1),
+                ..entry("102")
+            },
             Quality::Original,
         );
-        playlist.fill(&against(&plex), &mut ipc).await;
+        let follow = Follow::Siblings {
+            id: "100".into(),
+            queue: Queue::Video,
+        };
+        filled(&mut playlist, &against(&plex), &mut ipc, follow).await;
 
         assert_eq!(
             playlist.queued(),
@@ -535,65 +637,9 @@ mod tests {
             "102",
             "the entry that was already playing stays the one playing"
         );
-        let previous = playlist.move_to(1).expect("the third is another file");
+        assert!(playlist.move_to(1).is_none(), "and has not been moved off");
+        let previous = playlist.move_to(3).expect("the third is another file");
         assert_eq!((previous.item.id.as_str(), playlist.pos), ("102", 2));
-    }
-
-    #[tokio::test]
-    async fn a_fill_cut_short_keeps_what_mpv_already_has() {
-        let jellyfin = MockServer::start().await;
-        let items = ["a", "b", "c", "d"].map(|id| json!({ "Id": id, "Type": "Episode" }));
-        Mock::given(path("/Shows/show/Episodes"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
-            .mount(&jellyfin)
-            .await;
-        Mock::given(path("/Items"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
-            .mount(&jellyfin)
-            .await;
-        for id in ["a", "c", "d"] {
-            let answer = ResponseTemplate::new(200).set_body_json(json!({
-                "PlaySessionId": id,
-                "MediaSources": [{ "Id": id, "TranscodingUrl": format!("/videos/{id}/master.m3u8") }],
-            }));
-            Mock::given(path(format!("/Items/{id}/PlaybackInfo")))
-                .respond_with(match id {
-                    "d" => answer.set_delay(std::time::Duration::from_secs(60)),
-                    _ => answer,
-                })
-                .mount(&jellyfin)
-                .await;
-        }
-
-        let (mut ipc, _mpv) = answering(|_| "success");
-        let mut playlist = Playlist::new(
-            entry("b"),
-            Some(Follow::Siblings {
-                id: "show".into(),
-                queue: Queue::Video,
-            }),
-            "4 Mbps".parse().unwrap(),
-        );
-        let server = jellyfin_at(&jellyfin);
-        let reached_d = async {
-            loop {
-                let asked = jellyfin.received_requests().await.unwrap_or_default();
-                if asked
-                    .iter()
-                    .any(|r| r.url.path() == "/Items/d/PlaybackInfo")
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        };
-        tokio::select! {
-            _ = playlist.fill(&server, &mut ipc) => panic!("d is never answered"),
-            _ = reached_d => {}
-        }
-
-        assert_eq!(keys(&playlist.entries), ["a", "b", "c"]);
-        assert_eq!(playlist.current().item.id, "b");
     }
 
     #[tokio::test]
@@ -626,13 +672,13 @@ mod tests {
         let (mut ipc, mpv) = answering(|_| "success");
         let mut playlist = Playlist::new(
             Entry::from_metadata(&server, &episode("c", 3)).expect("playable"),
-            Some(Follow::Given {
-                ids: ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
-                at: 2,
-            }),
             Quality::Capped(crate::quality::LADDER[0]),
         );
-        playlist.fill(&server, &mut ipc).await;
+        let follow = Follow::Given {
+            ids: ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
+            at: 2,
+        };
+        filled(&mut playlist, &server, &mut ipc, follow).await;
         drop(ipc);
 
         assert_eq!(keys(&playlist.entries), ["b", "c", "d"]);
@@ -681,7 +727,7 @@ mod tests {
             queue_item_id: Some(format!("playlistItem{n}")),
             ..Entry::from_metadata(&server, &episode(id, n as i64)).expect("playable")
         };
-        let mut playlist = Playlist::new(slotted("x", 0), None, Quality::Original);
+        let mut playlist = Playlist::new(slotted("x", 0), Quality::Original);
         playlist.push_for_test(slotted("y", 1));
 
         let (mut ipc, mpv) = answering(|_| "success");
@@ -734,7 +780,7 @@ mod tests {
             entry.settle(conversion("ps1"));
             entry
         };
-        let mut playlist = Playlist::new(converted("w", 1), None, Quality::Original);
+        let mut playlist = Playlist::new(converted("w", 1), Quality::Original);
         playlist.push_for_test(converted("x", 2));
         playlist.pos = 1;
         playlist
@@ -844,7 +890,7 @@ mod tests {
         let server = against(&plex);
         let mut entry = playing(Some(tracks(Some(1), crate::playback::Subtitle::Off)));
         entry.settle(conversion("abc"));
-        let mut playlist = Playlist::new(entry, None, Quality::Capped(crate::quality::LADDER[3]));
+        let mut playlist = Playlist::new(entry, Quality::Capped(crate::quality::LADDER[3]));
         let wanted = playlist.current().tracks.as_ref().unwrap();
         let wanted = wanted.picking(Some("102"), None);
 
@@ -898,7 +944,7 @@ mod tests {
         episodes(&jellyfin, &["p", "q"]).await;
         let server = jellyfin_at(&jellyfin);
         let lone = Entry::from_metadata(&server, &episode("x", 1)).expect("playable");
-        let mut playlist = Playlist::new(lone, None, Quality::Original);
+        let mut playlist = Playlist::new(lone, Quality::Original);
 
         let (mut ipc, _mpv) = answering(|command| {
             if command[1].as_str().unwrap().contains("/p/") {
@@ -953,7 +999,7 @@ mod tests {
         episodes(&jellyfin, &["p"]).await;
         let server = jellyfin_at(&jellyfin);
         let lone = Entry::from_metadata(&server, &episode("x", 1)).expect("playable");
-        let mut playlist = Playlist::new(lone, None, Quality::Original);
+        let mut playlist = Playlist::new(lone, Quality::Original);
 
         let (mut ipc, _mpv) = answering(|_| "success");
         playlist

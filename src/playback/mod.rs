@@ -17,7 +17,7 @@ pub use session::{play, Command, Handle, Pick};
 pub use tracks::{StreamIds, Subtitle, Tracks};
 
 pub(crate) use entry::Entry;
-pub(crate) use markers::{Action, Skipper, Sought};
+pub(crate) use markers::{Action, Segment, Skipper, Sought};
 pub(crate) use report::Reporter;
 pub(crate) use selection::Selection;
 

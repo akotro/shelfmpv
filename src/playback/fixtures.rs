@@ -10,6 +10,7 @@ use crate::server::Server;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
 use wiremock::MockServer;
 
 pub(crate) fn stub_server(mock: &MockServer) -> Server {
@@ -36,25 +37,48 @@ pub(crate) fn jellyfin_at(stub: &MockServer) -> Server {
 pub(crate) fn answering(
     answer: impl Fn(&Value) -> &'static str + Send + 'static,
 ) -> (mpv::Ipc, tokio::task::JoinHandle<Vec<Value>>) {
+    let (ipc, _, heard) = scripted(answer);
+    (ipc, heard)
+}
+
+/// The same, also saying what it is told to. The first file it is handed is its second entry.
+pub(crate) fn scripted(
+    answer: impl Fn(&Value) -> &'static str + Send + 'static,
+) -> (
+    mpv::Ipc,
+    mpsc::UnboundedSender<Value>,
+    tokio::task::JoinHandle<Vec<Value>>,
+) {
+    let (events, mut said) = mpsc::unbounded_channel::<Value>();
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let heard = tokio::spawn(async move {
         let (reader, mut writer) = tokio::io::split(theirs);
         let mut lines = BufReader::new(reader).lines();
         let mut heard = Vec::new();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut entries = 1;
+        loop {
+            let line = tokio::select! {
+                line = lines.next_line() => line,
+                Some(event) = said.recv() => {
+                    let _ = writer.write_all(format!("{event}\n").as_bytes()).await;
+                    continue;
+                }
+            };
+            let Ok(Some(line)) = line else { break };
             let mut asked: Value = serde_json::from_str(&line).expect("json");
             let command = asked["command"].take();
+            entries += i64::from(command[0] == "loadfile");
             let reply = json!({
                 "request_id": asked["request_id"],
                 "error": answer(&command),
-                "data": { "playlist_entry_id": heard.len() },
+                "data": { "playlist_entry_id": entries },
             });
             heard.push(command);
             let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;
         }
         heard
     });
-    (mpv::Ipc::new(ours), heard)
+    (mpv::Ipc::new(ours), events, heard)
 }
 
 pub(crate) fn tracks(audio: Option<i64>, subtitle: Subtitle) -> Tracks {

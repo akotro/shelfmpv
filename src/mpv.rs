@@ -19,9 +19,7 @@ const SID: u64 = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
 
-const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-const SETTLE_RETRY: Duration = Duration::from_millis(10);
 
 /// ffmpeg's HLS reader lands a sent-to-a-moment seek on the first keyframe at or after it, and a converted stream has one only per segment start (3s on Jellyfin), so read this far ahead and decode forward.
 const CONVERSION_SEEK_LEAD: &str = "6";
@@ -222,13 +220,6 @@ impl Ipc {
         self.send(json!(["set_property", "sid", id])).await
     }
 
-    pub async fn playing(&mut self) -> Result<Option<i64>> {
-        let data = self
-            .request(json!(["get_property", "playlist-playing-pos"]))
-            .await?;
-        Ok(data.as_i64().filter(|at| *at >= 0))
-    }
-
     async fn request(&mut self, command: Value) -> Result<Value> {
         // Never reused, so an answer that came too late is not taken for the next one's.
         self.requests += 1;
@@ -255,24 +246,6 @@ impl Ipc {
         })
         .await
         .context("mpv did not answer the IPC request in time")?
-    }
-
-    /// Until mpv has started on its launched file it takes the first playlist entry, so a file inserted ahead in that moment is played instead.
-    pub async fn settled(&mut self) {
-        let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;
-        loop {
-            match self.playing().await {
-                Ok(Some(_)) => return,
-                Ok(None) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(SETTLE_RETRY).await
-                }
-                Ok(None) => {
-                    tracing::warn!("mpv never started on its first file");
-                    return;
-                }
-                Err(_) => return,
-            }
-        }
     }
 
     pub async fn next(&mut self) -> Result<Option<Event>> {
@@ -397,9 +370,13 @@ impl Mpv {
     }
 
     #[cfg(test)]
-    pub(crate) fn stand_in(program: &str) -> Self {
+    pub(crate) fn stand_in(program: &str, args: &[&str]) -> Self {
         Self {
-            child: Command::new(program).spawn().expect("a stand-in for mpv"),
+            child: Command::new(program)
+                .args(args)
+                .kill_on_drop(true)
+                .spawn()
+                .expect("a stand-in for mpv"),
             #[cfg(unix)]
             _ipc_dir: ipc_dir().expect("a directory"),
         }
@@ -612,32 +589,6 @@ mod tests {
             event(r#"{"event":"property-change","id":1,"name":"time-pos"}"#),
             None
         );
-    }
-
-    #[tokio::test]
-    async fn waiting_for_mpv_to_start_keeps_what_it_said_meanwhile() {
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let mpv = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(theirs);
-            let mut asked = BufReader::new(reader).lines();
-            let answers = [
-                "{\"event\":\"seek\"}\n{\"request_id\":1,\"error\":\"success\",\"data\":-1}\n",
-                "{\"request_id\":2,\"error\":\"success\",\"data\":0}\n",
-            ];
-            for answer in answers {
-                asked.next_line().await.expect("read").expect("a question");
-                writer.write_all(answer.as_bytes()).await.expect("answer");
-            }
-        });
-
-        let mut ipc = Ipc::new(ours);
-        ipc.settled().await;
-        assert_eq!(ipc.next().await.expect("read"), Some(Event::Seek));
-        tokio::time::timeout(Duration::from_secs(5), mpv)
-            .await
-            .expect("asked until mpv was playing")
-            .expect("and no more");
-        assert_eq!(ipc.next().await.expect("read"), None);
     }
 
     #[test]

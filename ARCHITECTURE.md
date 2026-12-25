@@ -613,7 +613,7 @@ no restart between episodes. `Playlist` mirrors mpv's playlist, and each
 `Entry` keeps the id mpv answers its `loadfile` with, so the id in `start-file` can be mapped
 back to an item worth reporting. Positions would not do: every file put in ahead shifts them.
 
-What follows is not worked out here. On Plex, `Playlist::fill` asks the server to build a
+What follows is not worked out here. On Plex, `Server::queue` asks the server to build a
 play queue (`POST /playQueues`, `src/plex/client.rs`), which is the same queue any Plex
 client would get, so ordering, resume points and rolling from a finale into the next season
 are the server's answers rather than guesses assembled from the item in hand. Jellyfin
@@ -623,10 +623,13 @@ them around the chosen one, a hundred ids to a request because a few hundred ove
 url. Either way building it is a round trip and the file does not wait for it, so what is
 playing is announced first and the queue catches up a moment later on its own
 `Playback::Queued` message - re-announcing everything would walk the reported position back
-to zero. The one thing it does wait for is mpv starting on the file (`Ipc::settled`, asking
-`playlist-playing-pos`): for a moment after its socket opens mpv has not settled which entry
-it is playing, and an episode put in ahead of it then is played instead - so a show picked
-from its sixth episode played from its first.
+to zero. `follow_up` (`src/playback/playlist.rs`) does the asking on a task of its own and
+the event loop hands mpv each entry as it is ready, so a queue that takes a minute to work
+out does not hold up reports, skip prompts, pausing or stopping. Next, previous and adding
+wait for it, because a step past the end of what mpv has ends the play. The one thing the
+queue waits for is mpv starting on the file (`start-file`): until then an episode put in
+ahead of it is played instead - so a show picked from its sixth episode played from its
+first.
 
 What the queue is *of* travels with the request, as `Follow` (`src/media/mod.rs`). It names
 a list rather than the item, because that is the only question a server can answer: asked
@@ -664,8 +667,8 @@ is dropped.
 
 `Handle` is what `App` keeps. It carries a command channel, a stop signal, and the task's
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
-watch. A stop also cuts short everything before the event loop: looking up the file,
-starting mpv, filling the playlist. Stopped before mpv is ready, a playback ends mpv and
+watch. A stop also cuts short everything before the event loop: looking up the file and
+starting mpv. Stopped before mpv is ready, a playback ends mpv and
 its conversion and sends nothing, since nothing played.
 
 Loading a file and removing one wait for mpv's answer (`Ipc::request`), so an entry mpv
@@ -709,8 +712,9 @@ and plain `/library/metadata/{id}` carry the streams but not the markers, so tha
 skipped; `with_markers` then asks again for any video still without them, costing one
 request for an episode that truly has none. Jellyfin keeps
 them apart from the item altogether (`/MediaSegments/{id}`), so `with_markers` asks for
-each entry's as mpv reaches it (`Playlist::find_markers`), and failing to get them costs
-the skip rather than the play. `Skipper` (`src/playback/markers.rs`) holds one episode's
+each entry's as mpv reaches it. That happens beside the event loop too, so late markers are
+offered from wherever the viewer is by then, and failing to get them costs the skip rather
+than the play. `Skipper` (`src/playback/markers.rs`) holds one episode's
 markers and answers what a given position calls for - say so, step over it, or nothing.
 
 Jellyfin also marks recaps, previews and advertisements. They have no settings of their

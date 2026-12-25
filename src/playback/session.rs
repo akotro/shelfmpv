@@ -1,23 +1,25 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::event::{Epoch, Msg, Playback};
 use crate::media::progress::{Playing, Report};
-use crate::media::{Method, Track};
+use crate::media::{Follow, Method, Track};
 use crate::mpv::{self, Ipc, Mpv};
 
 use super::{
-    spawn_writes, Action, Entry, Playlist, Reporter, Request, Selection, Skip, Skipper, Sought,
-    Write,
+    spawn_writes, Action, Entry, Playlist, Reporter, Request, Segment, Selection, Skip, Skipper,
+    Sought, Write,
 };
 use crate::quality::Quality;
 use crate::server::Server;
 
 use super::entry::{with_markers, with_tracks};
+use super::playlist::follow_up;
 use super::report::to_ms;
 
 const NOTICE_MS: i64 = 3_000;
@@ -93,17 +95,22 @@ pub fn play(
     let (stop_tx, stop_rx) = oneshot::channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let join = tokio::spawn(async move {
-        let (report, item) =
-            match session(server, how, request, &tx, epoch, stop_rx, command_rx).await {
-                Ok(Some(finished)) => finished,
-                Ok(None) => return,
-                Err(e) => {
-                    let _ = tx
-                        .send(Msg::Playback(epoch, Playback::Failed(format!("{e:#}"))))
-                        .await;
-                    return;
-                }
-            };
+        let mut ties = Ties {
+            tx: tx.clone(),
+            epoch,
+            stop: stop_rx,
+            commands: command_rx,
+        };
+        let (report, item) = match session(server, how, request, &mut ties).await {
+            Ok(Some(finished)) => finished,
+            Ok(None) => return,
+            Err(e) => {
+                let _ = tx
+                    .send(Msg::Playback(epoch, Playback::Failed(format!("{e:#}"))))
+                    .await;
+                return;
+            }
+        };
         let _ = tx
             .send(Msg::Playback(
                 epoch,
@@ -120,6 +127,20 @@ pub fn play(
         stop: Some(stop_tx),
         commands: command_tx,
         join,
+    }
+}
+
+/// What joins a session to the `App` that started it.
+struct Ties {
+    tx: mpsc::Sender<Msg>,
+    epoch: Epoch,
+    stop: oneshot::Receiver<()>,
+    commands: mpsc::UnboundedReceiver<Command>,
+}
+
+impl Ties {
+    async fn say(&self, playback: Playback) {
+        let _ = self.tx.send(Msg::Playback(self.epoch, playback)).await;
     }
 }
 
@@ -183,14 +204,11 @@ async fn session(
     server: Server,
     how: How,
     request: Request,
-    tx: &mpsc::Sender<Msg>,
-    epoch: Epoch,
-    mut stop: oneshot::Receiver<()>,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    ties: &mut Ties,
 ) -> Result<Option<(Report, Playing)>> {
     let Request { mut entry, follow } = request;
     tokio::select! {
-        _ = &mut stop => return Ok(None),
+        _ = &mut ties.stop => return Ok(None),
         settled = settle(&server, how.quality, &mut entry) => settled?,
     }
     entry.log_how();
@@ -198,10 +216,10 @@ async fn session(
         .opened()
         .context("the server settled nothing to open")?;
     let spawned = tokio::select! {
-        _ = &mut stop => Ok(None),
+        _ = &mut ties.stop => Ok(None),
         spawned = Mpv::spawn(&how.mpv, open) => spawned.map(Some),
     };
-    let (mut mpv, mut ipc, id) = match spawned {
+    let (mpv, ipc, id) = match spawned {
         Ok(Some(running)) => running,
         unopened => {
             // mpv may already have fetched the stream, and with no play reported there is
@@ -216,29 +234,49 @@ async fn session(
     };
 
     entry.mpv_id = Some(id);
+    Ok(Some(
+        watch(server, how, entry, follow, (mpv, ipc), ties).await,
+    ))
+}
+
+async fn watch(
+    server: Server,
+    how: How,
+    entry: Entry,
+    follow: Option<Follow>,
+    (mut mpv, mut ipc): (Mpv, Ipc),
+    ties: &mut Ties,
+) -> (Report, Playing) {
     let (writes, writer) = spawn_writes(server.clone());
     let heartbeat = server.heartbeat();
     let mut reporter = Reporter::new(entry.start_ms, entry.duration_ms, heartbeat);
     let mut skipper = Skipper::new(entry.segments.clone(), how.skip);
-    let mut playlist = Playlist::new(entry, follow, how.quality);
-    let _ = tx.send(Msg::Playback(epoch, playlist.started())).await;
+    let mut playlist = Playlist::new(entry, how.quality);
+    ties.say(playlist.started()).await;
 
     let mut selection = Selection::new(playlist.current());
     let mut sought = Sought::default();
-    let mut stopped = tokio::select! {
-        _ = &mut stop => true,
-        _ = async {
-            ipc.settled().await;
-            playlist.fill(&server, &mut ipc).await;
-            let _ = tx
-                .send(Msg::Playback(epoch, Playback::Queued(playlist.queued())))
-                .await;
-            // Fails only once mpv is gone, which the loop finds out for itself.
-            if let Err(e) = ipc.observe().await {
-                tracing::debug!("mpv closed before it could be followed: {e:#}");
-            }
-        } => false,
-    };
+    // Fails only once mpv is gone, which the loop finds out for itself.
+    if let Err(e) = ipc.observe().await {
+        tracing::debug!("mpv closed before it could be followed: {e:#}");
+    }
+
+    let mut lookups: JoinSet<(String, Vec<Segment>)> = JoinSet::new();
+    let mut filler = JoinSet::new();
+    let (tx, mut steps) = mpsc::channel(1);
+    match follow {
+        Some(follow) => {
+            let playing = playlist.current().item.id.clone();
+            filler.spawn(follow_up(server.clone(), follow, playing, how.quality, tx));
+        }
+        // What is left open is waited on.
+        None => drop(tx),
+    }
+    // Until mpv has begun its first file it takes whatever is first in its playlist, so a
+    // file put in ahead of it would be played instead.
+    let mut begun = false;
+    let mut filling = true;
+    let mut waiting = VecDeque::new();
 
     let mut clock = tokio::time::interval(CLOCK);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -246,16 +284,13 @@ async fn session(
     let mut exited = None;
     let mut failed = false;
 
-    while !stopped {
+    loop {
         let event = tokio::select! {
             event = heard(&mut ipc, &mut mpv, &mut exited) => match event {
                 Some(event) => event,
                 None => break,
             },
-            _ = &mut stop => {
-                stopped = true;
-                continue;
-            }
+            _ = &mut ties.stop => break,
             _ = clock.tick() => {
                 if let Some(report) = reporter.tick(Instant::now()) {
                     let item = reported(&playlist.current().item, &selection);
@@ -263,7 +298,24 @@ async fn session(
                 }
                 continue;
             }
-            Some(command) = commands.recv() => {
+            step = steps.recv(), if begun && filling => {
+                filling = match step {
+                    Some(step) => playlist.take(&mut ipc, step).await,
+                    None => false,
+                };
+                if !filling {
+                    playlist.place();
+                    ties.say(Playback::Queued(playlist.queued())).await;
+                }
+                continue;
+            }
+            Some(Ok((id, segments))) = lookups.join_next() => {
+                if playlist.learn(&id, &segments) {
+                    skipper = Skipper::new(segments, how.skip);
+                }
+                continue;
+            }
+            Some(command) = next_command(&mut ties.commands, &mut waiting, filling) => {
                 match command {
                     Command::Add { ids, next } => playlist.add(&server, &mut ipc, ids, next).await,
                     Command::SetStreams { audio, subtitle } if converted(playlist.current()) => {
@@ -300,6 +352,7 @@ async fn session(
         }
 
         if let mpv::Event::Began(id) = event {
+            begun = true;
             let Some(previous) = playlist.move_to(id) else {
                 continue;
             };
@@ -311,27 +364,29 @@ async fn session(
                 reported(&previous.item, &selection),
                 report,
             ));
-            let _ = tx
-                .send(Msg::Playback(
-                    epoch,
-                    Playback::Advanced {
-                        id: previous.item.id,
-                        position_ms: report.time_ms,
-                        duration_ms: report.duration_ms,
-                    },
-                ))
-                .await;
+            ties.say(Playback::Advanced {
+                id: previous.item.id,
+                position_ms: report.time_ms,
+                duration_ms: report.duration_ms,
+            })
+            .await;
 
             if skipper.offering(Instant::now()) {
                 let _ = ipc.show_text("", 1).await;
             }
-            playlist.find_markers(&server).await;
             let current = playlist.current();
+            if current.segments.is_empty() {
+                let (server, mut entry) = (server.clone(), current.clone());
+                lookups.spawn(async move {
+                    with_markers(&server, &mut entry).await;
+                    (entry.item.id, entry.segments)
+                });
+            }
             reporter = reporter.followed_by(current.start_ms, current.duration_ms);
             skipper = Skipper::new(current.segments.clone(), how.skip);
             selection = Selection::new(current);
             current.log_how();
-            let _ = tx.send(Msg::Playback(epoch, playlist.started())).await;
+            ties.say(playlist.started()).await;
             continue;
         }
 
@@ -375,8 +430,8 @@ async fn session(
             let _ = writes.send(Write::Timeline(item, report));
         }
 
-        let _ = tx.try_send(Msg::Playback(
-            epoch,
+        let _ = ties.tx.try_send(Msg::Playback(
+            ties.epoch,
             Playback::Progress {
                 position_ms: reporter.position_ms(),
                 duration_ms: reporter.duration_ms(),
@@ -399,7 +454,28 @@ async fn session(
     let _ = writes.send(Write::Timeline(item.clone(), report));
     drop(writes);
     let _ = writer.await;
-    Ok(Some((report, item)))
+    (report, item)
+}
+
+/// Stepping past either end of mpv's playlist ends the play, and what is added goes after
+/// what is there, so those wait until the playlist is filled.
+async fn next_command(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    waiting: &mut VecDeque<Command>,
+    filling: bool,
+) -> Option<Command> {
+    if !filling && !waiting.is_empty() {
+        return waiting.pop_front();
+    }
+    loop {
+        let command = commands.recv().await?;
+        match command {
+            Command::Next | Command::Previous | Command::Add { .. } if filling => {
+                waiting.push_back(command);
+            }
+            _ => return Some(command),
+        }
+    }
 }
 
 /// mpv says how a file ended just before it exits, and that can still be on its way once the
@@ -461,6 +537,7 @@ async fn end_conversions(server: &Server, playlist: &Playlist) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playback::markers::Stretch;
     use crate::playback::{fixtures, Subtitle};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -534,7 +611,7 @@ mod tests {
         for _ in 0..20 {
             let (ours, mut theirs) = tokio::io::duplex(1024);
             let mut ipc = Ipc::new(ours);
-            let mut mpv = Mpv::stand_in("true");
+            let mut mpv = Mpv::stand_in("true", &[]);
             mpv.wait().await.expect("exits");
             tokio::io::AsyncWriteExt::write_all(
                 &mut theirs,
@@ -550,10 +627,260 @@ mod tests {
 
         let (ours, _theirs) = tokio::io::duplex(1024);
         let mut exited = None;
-        let mut mpv = Mpv::stand_in("true");
+        let mut mpv = Mpv::stand_in("true", &[]);
         let event = heard(&mut Ipc::new(ours), &mut mpv, &mut exited).await;
         assert_eq!(event, None, "a socket left open is not waited on");
         assert_eq!(exited, Some(Some(0)));
+    }
+
+    struct Watched {
+        events: mpsc::UnboundedSender<serde_json::Value>,
+        asked: mpsc::UnboundedReceiver<serde_json::Value>,
+        told: mpsc::Receiver<Msg>,
+        stop: oneshot::Sender<()>,
+        commands: mpsc::UnboundedSender<Command>,
+        over: JoinHandle<(Report, Playing)>,
+    }
+
+    impl Watched {
+        fn new(server: &Server, playing: &str, segments: Vec<Segment>) -> Self {
+            let follow = Follow::Given {
+                ids: ["a", "b", "c"].map(String::from).to_vec(),
+                at: 1,
+            };
+            Self::following(server, playing, segments, Some(follow))
+        }
+
+        fn following(
+            server: &Server,
+            playing: &str,
+            segments: Vec<Segment>,
+            follow: Option<Follow>,
+        ) -> Self {
+            let (heard, asked) = mpsc::unbounded_channel();
+            let (ipc, events, _) = fixtures::scripted(move |command| {
+                let _ = heard.send(command.clone());
+                "success"
+            });
+            let mut entry = fixtures::entry(playing);
+            entry.settle(fixtures::conversion(playing));
+            entry.mpv_id = Some(1);
+            entry.segments = segments;
+            let how = How {
+                quality: "4 Mbps".parse().expect("a rung"),
+                ..How::default()
+            };
+            let (tx, told) = mpsc::channel(64);
+            let (stop, stop_rx) = oneshot::channel();
+            let (commands, commands_rx) = mpsc::unbounded_channel();
+            let mut ties = Ties {
+                tx,
+                epoch: 1,
+                stop: stop_rx,
+                commands: commands_rx,
+            };
+            let (server, mpv) = (server.clone(), Mpv::stand_in("sleep", &["300"]));
+            let over = tokio::spawn(async move {
+                watch(server, how, entry, follow, (mpv, ipc), &mut ties).await
+            });
+            Self {
+                events,
+                asked,
+                told,
+                stop,
+                commands,
+                over,
+            }
+        }
+
+        fn at(&self, secs: f64) {
+            self.say(json!({ "event": "property-change", "id": 1, "data": secs }));
+        }
+
+        fn begin(&self, id: i64) {
+            self.say(json!({ "event": "start-file", "playlist_entry_id": id }));
+            self.say(json!({ "event": "file-loaded" }));
+        }
+
+        fn say(&self, event: serde_json::Value) {
+            self.events.send(event).expect("mpv is listening");
+        }
+
+        async fn asked_to(&mut self, name: &str) -> serde_json::Value {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let command = self.asked.recv().await.expect("still playing");
+                    if command[0] == name {
+                        break command;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("mpv is never asked to {name}"))
+        }
+
+        async fn told(&mut self, wanted: impl Fn(&Playback) -> bool) -> Vec<Playback> {
+            let mut told = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Msg::Playback(_, playback)) = self.told.recv().await {
+                    let done = wanted(&playback);
+                    told.push(playback);
+                    if done {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("the app is told");
+            told
+        }
+    }
+
+    async fn a_b_c(delays: [u64; 3]) -> MockServer {
+        let jellyfin = MockServer::start().await;
+        let items = ["a", "b", "c"].map(|id| json!({ "Id": id, "Type": "Episode" }));
+        Mock::given(path("/Items"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Items": items })))
+            .mount(&jellyfin)
+            .await;
+        for (id, delay) in ["a", "b", "c"].into_iter().zip(delays) {
+            let answer = json!({
+                "PlaySessionId": id,
+                "MediaSources": [{ "Id": id, "TranscodingUrl": format!("/videos/{id}/master.m3u8") }],
+            });
+            Mock::given(path(format!("/Items/{id}/PlaybackInfo")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(answer)
+                        .set_delay(Duration::from_millis(delay)),
+                )
+                .mount(&jellyfin)
+                .await;
+        }
+        jellyfin
+    }
+
+    const OPENING: Segment = Segment {
+        stretch: Stretch::Intro,
+        start_ms: 0,
+        end_ms: 30_000,
+    };
+
+    #[tokio::test]
+    async fn with_nothing_to_follow_a_step_does_not_wait_for_a_queue() {
+        let jellyfin = MockServer::start().await;
+        let server = fixtures::jellyfin_at(&jellyfin);
+        let mut watched = Watched::following(&server, "b", Vec::new(), None);
+        watched.begin(1);
+        watched.commands.send(Command::Next).unwrap();
+        watched.asked_to("playlist-next").await;
+        watched.stop.send(()).unwrap();
+        watched.over.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_queue_still_being_built_holds_up_neither_the_prompt_nor_a_stop() {
+        let jellyfin = a_b_c([300, 0, 60_000]).await;
+        let server = fixtures::jellyfin_at(&jellyfin);
+        let mut watched = Watched::new(&server, "b", vec![OPENING]);
+
+        watched.begin(1);
+        watched.at(0.1);
+        let first = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let command = watched.asked.recv().await.expect("still playing");
+                if command[0] == "show-text" || command[0] == "loadfile" {
+                    break command;
+                }
+            }
+        })
+        .await
+        .expect("something is asked");
+        assert_eq!(first[0], "show-text", "{first}");
+
+        watched.commands.send(Command::Next).unwrap();
+        watched.commands.send(Command::Pause).unwrap();
+        assert_eq!(watched.asked_to("set_property").await[1], "pause");
+        assert_eq!(
+            watched.asked_to("loadfile").await[3],
+            0,
+            "a goes ahead of b"
+        );
+        watched.at(1.0);
+        let told = watched
+            .told(|told| {
+                matches!(
+                    told,
+                    Playback::Progress {
+                        position_ms: 1_000,
+                        ..
+                    }
+                )
+            })
+            .await;
+        assert!(
+            !told.iter().any(|t| matches!(t, Playback::Advanced { .. })),
+            "b is still the one playing: {told:?}"
+        );
+
+        watched.stop.send(()).unwrap();
+        let (report, item) = tokio::time::timeout(Duration::from_secs(2), watched.over)
+            .await
+            .expect("c is not waited for")
+            .unwrap();
+        assert_eq!((item.id.as_str(), report.time_ms), ("b", 1_000));
+        while let Ok(command) = watched.asked.try_recv() {
+            assert_ne!(command[0], "playlist-next", "there is nothing next yet");
+        }
+    }
+
+    #[tokio::test]
+    async fn markers_that_come_late_are_offered_from_where_the_viewer_is() {
+        let jellyfin = a_b_c([0; 3]).await;
+        Mock::given(path("/MediaSegments/c"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "Items": [
+                        { "Type": "Intro", "StartTicks": 0, "EndTicks": 300_000_000 },
+                    ] }))
+                    .set_delay(Duration::from_millis(300)),
+            )
+            .mount(&jellyfin)
+            .await;
+        let server = fixtures::jellyfin_at(&jellyfin);
+        let mut watched = Watched::new(&server, "b", Vec::new());
+
+        watched.begin(1);
+        watched.commands.send(Command::Next).unwrap();
+        watched.asked_to("playlist-next").await;
+        watched.begin(3);
+        watched.at(0.1);
+        let told = watched
+            .told(|told| {
+                matches!(
+                    told,
+                    Playback::Progress {
+                        position_ms: 100,
+                        ..
+                    }
+                )
+            })
+            .await;
+        assert!(
+            told.iter()
+                .any(|told| matches!(told, Playback::Started { id, .. } if id == "c")),
+            "{told:?}"
+        );
+        for tenth in 2..50 {
+            watched.at(f64::from(tenth) / 10.0);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(watched.asked_to("show-text").await[1]
+            .as_str()
+            .unwrap()
+            .contains("skip intro"));
+        watched.stop.send(()).unwrap();
+        watched.over.await.unwrap();
     }
 
     fn starting(server: &Server, binary: &str, quality: &str) -> (Handle, mpsc::Receiver<Msg>) {
@@ -671,7 +998,7 @@ mod tests {
         also.playable = Some(fixtures::conversion("second"));
         let direct = fixtures::playing(None);
 
-        let mut playlist = Playlist::new(converted, None, Quality::Original);
+        let mut playlist = Playlist::new(converted, Quality::Original);
         playlist.push_for_test(also);
         playlist.push_for_test(direct);
 
