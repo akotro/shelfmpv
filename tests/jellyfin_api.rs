@@ -485,11 +485,11 @@ async fn artwork_is_asked_for_at_a_rounded_height() {
         .mount(&stub)
         .await;
 
-    let bytes = server(&stub)
+    let photo = server(&stub)
         .photo(&Art::new("/Items/m1/Images/Primary?tag=abc"), 300, 450)
         .await
         .expect("fetches");
-    assert_eq!(bytes, b"jpeg");
+    assert_eq!(photo.bytes().await.expect("read").as_ref(), b"jpeg");
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::cast;
@@ -18,6 +19,10 @@ use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
 const PREFETCH_MARGIN: usize = 10;
+
+// Held down, a key passes rows faster than they can be fetched. With this many on their way
+// the row is left for the next message, by which time it is the one the viewer stopped on.
+const LOOKUPS: usize = 4;
 
 pub struct Terminate(
     #[cfg(unix)] tokio::signal::unix::Signal,
@@ -67,6 +72,7 @@ pub struct App {
     asked: u64,
     switches: u64,
     again: Option<u64>,
+    lookups: Arc<Semaphore>,
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
     events: Option<tokio::task::AbortHandle>,
@@ -106,6 +112,7 @@ impl App {
             asked: 0,
             switches: 0,
             again: None,
+            lookups: Arc::new(Semaphore::new(LOOKUPS)),
             events: None,
             server_name: None,
         }
@@ -255,6 +262,9 @@ impl App {
         let Some(key) = item.id.clone() else {
             return;
         };
+        let Ok(turn) = self.lookups.clone().try_acquire_owned() else {
+            return;
+        };
         if !self.details.claim(&key) {
             return;
         }
@@ -262,6 +272,7 @@ impl App {
         let (server, tx) = (self.server.clone(), self.tx.clone());
         let round = self.details.round();
         tokio::spawn(async move {
+            let _turn = turn;
             let item = server.metadata(&key).await.and_then(|container| {
                 let item = container.items.into_iter().next();
                 item.context("the server returned no item")
@@ -308,6 +319,9 @@ impl App {
         let (Some(key), Some(art)) = (item.id.clone(), item.artwork().cloned()) else {
             return;
         };
+        let Ok(turn) = self.lookups.clone().try_acquire_owned() else {
+            return;
+        };
         if !self.posters.claim(&key) {
             return;
         }
@@ -315,11 +329,13 @@ impl App {
         let (server, tx) = (self.server.clone(), self.tx.clone());
         let round = self.posters.round();
         tokio::spawn(async move {
-            let decoded = server
-                .photo(&art, poster::WIDTH, poster::HEIGHT)
-                .await
-                .and_then(|bytes| Ok(image::load_from_memory(&bytes)?));
+            let _turn = turn;
+            let decoded = async {
+                let bytes = server.photo(&art, poster::WIDTH, poster::HEIGHT).await?;
+                tokio::task::spawn_blocking(|| poster::decode(bytes)).await?
+            };
             let image = decoded
+                .await
                 .inspect_err(|e| tracing::warn!(key, "poster: {e:#}"))
                 .ok()
                 .map(Box::new);
@@ -638,6 +654,7 @@ impl App {
             } => {
                 self.server = *server;
                 self.switches += 1;
+                self.lookups = Arc::new(Semaphore::new(LOOKUPS));
                 self.server_name = Some(name.clone());
                 if self.events.is_some() {
                     self.watch_server();
@@ -2249,6 +2266,37 @@ mod tests {
         );
         let told = app.details.get("1").and_then(|d| d.item.title.as_deref());
         assert_eq!(told, Some("From the second"));
+    }
+
+    #[tokio::test]
+    async fn rows_passed_at_speed_are_not_all_asked_about() {
+        let plex = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"{"MediaContainer":{"Metadata":[{"type":"movie"}]}}"#)
+                    .set_delay(std::time::Duration::from_millis(100)),
+            )
+            .mount(&plex)
+            .await;
+        let (mut app, mut rx) = app_against(&plex);
+        let films: Vec<_> = (0..40)
+            .map(|n| serde_json::json!({"type": "movie", "ratingKey": n.to_string()}))
+            .collect();
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Films".into(),
+            source: Source::Children("1".into()),
+            page: page(&serde_json::json!({"MediaContainer": {"Metadata": films}}).to_string()),
+        })));
+        for _ in 0..39 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        settle(&mut app, &mut rx, "the row stopped on", |app| {
+            app.details.get("39").is_some()
+        })
+        .await;
+        let asked = plex.received_requests().await.unwrap().len();
+        assert_eq!(asked, LOOKUPS + 1, "the first few, then the last");
     }
 
     #[tokio::test]

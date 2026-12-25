@@ -22,6 +22,19 @@ macro_rules! each {
     };
 }
 
+const PHOTO_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) async fn read_within(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > limit {
+            anyhow::bail!("the answer is over {} MiB", limit >> 20);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 #[derive(Debug, Clone)]
 pub enum Server {
     Plex(plex::Server),
@@ -132,7 +145,8 @@ impl Server {
     }
 
     pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
-        each!(self, server => server.photo(art, width, height).await)
+        let photo = each!(self, server => server.photo(art, width, height).await)?;
+        read_within(photo, PHOTO_BYTES).await
     }
 
     pub async fn sorts(&self, section: &str) -> Result<Vec<Sort>> {
@@ -236,5 +250,27 @@ impl Server {
 
     pub async fn mark(&self, id: &str, watched: bool) -> Result<()> {
         each!(self, server => server.mark(id, watched).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_answer_is_read_up_to_its_limit_and_no_further() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7; 1_000]))
+            .mount(&server)
+            .await;
+        let answer = || async { reqwest::get(server.uri()).await.expect("answered") };
+        assert_eq!(
+            read_within(answer().await, 1_000).await.unwrap().len(),
+            1_000
+        );
+        assert!(read_within(answer().await, 999).await.is_err());
     }
 }

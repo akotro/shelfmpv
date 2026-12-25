@@ -12,6 +12,19 @@ pub const HEIGHT: u32 = 600;
 
 const CAPACITY: usize = 48;
 
+const LONGEST_SIDE: u32 = 4096;
+
+/// A few kilobytes can claim to be any size, so the claim is checked before it is believed.
+pub fn decode(bytes: Vec<u8>) -> anyhow::Result<DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(LONGEST_SIDE);
+    limits.max_image_height = Some(LONGEST_SIDE);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader.decode()?)
+}
+
 pub struct Posters {
     picker: Option<Picker>,
     ready: Bounded<StatefulProtocol, CAPACITY>,
@@ -89,5 +102,25 @@ impl Posters {
             height: fitted.height,
         };
         frame.render_stateful_widget(StatefulImage::default(), centred, protocol);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_says_it_is_enormous_is_not_unpacked() {
+        let png = |width, height| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_luma8(width, height)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .expect("encoded");
+            bytes.into_inner()
+        };
+        assert!(decode(png(WIDTH, HEIGHT)).is_ok());
+        assert!(decode(png(LONGEST_SIDE + 1, 1)).is_err());
+        assert!(decode(png(1, LONGEST_SIDE + 1)).is_err());
+        assert!(decode(b"not a picture".to_vec()).is_err());
     }
 }

@@ -345,7 +345,7 @@ async fn subtitle(raw: &str, media: &Url) -> Result<Sidecar> {
     if url.origin() == media.origin() {
         return Ok(Sidecar::Url(url.into()));
     }
-    let mut response = reqwest::Client::builder()
+    let response = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()?
@@ -355,13 +355,7 @@ async fn subtitle(raw: &str, media: &Url) -> Result<Sidecar> {
     if !response.status().is_success() {
         bail!("subtitle request failed");
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
-            bail!("subtitle exceeds 8 MiB");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = crate::server::read_within(response, 8 * 1024 * 1024).await?;
     tokio::task::spawn_blocking(move || {
         let mut file = tempfile::NamedTempFile::new()?;
         file.write_all(&bytes)?;

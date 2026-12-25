@@ -767,20 +767,15 @@ impl Server {
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
-    pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
+    pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<reqwest::Response> {
         let path = format!(
             "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={}",
             encode(art.as_str())
         );
-        let bytes = self
-            .get(&path)?
-            .send()
-            .await
+        let response = self.get(&path)?.send().await;
+        Ok(response
             .with_context(|| format!("GET {path}"))?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        Ok(bytes.to_vec())
+            .error_for_status()?)
     }
 
     pub async fn select_streams(&self, change: &Change) -> Result<()> {

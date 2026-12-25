@@ -351,7 +351,9 @@ because the listing's own description is already on screen and this only adds to
 comes back lands in `details` (`src/details.rs`), a bounded cache holding the last
 sixty-four items, evicted oldest-fetched first. `draw::described` prefers the fetched item
 when it has arrived and the listed one otherwise, so the panel never waits. A fetch that
-fails is tried twice more, seconds apart. Posters are held the same way.
+fails is tried twice more, seconds apart. Posters are held the same way. The two share four
+fetches at a time (`LOOKUPS`): a row passed at speed is not asked about, only the one the
+viewer stops on. A poster is refused over 16 MiB or 4096 pixels a side.
 
 A session is the one row where preferring the fuller answer would be wrong. Its position is
 the watcher's, not the asking account's, and the library's copy of the same item knows

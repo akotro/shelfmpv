@@ -585,18 +585,16 @@ impl Server {
     /// Only a height: giving both makes the server re-encode the whole image. The larger
     /// side is asked for, so the picture covers the box whichever way it is turned, as Plex's does.
     #[tracing::instrument(level = "debug", skip_all)]
-    pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<Vec<u8>> {
+    pub async fn photo(&self, art: &Art, width: u32, height: u32) -> Result<reqwest::Response> {
         let path = art.as_str();
-        let bytes = self
+        let response = self
             .get(path)
             .query(&[("maxHeight", quantised(width.max(height))), ("quality", 90)])
             .send()
-            .await
+            .await;
+        Ok(response
             .with_context(|| format!("GET {path}"))?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        Ok(bytes.to_vec())
+            .error_for_status()?)
     }
 
     pub async fn mark(&self, id: &str, watched: bool) -> Result<()> {
