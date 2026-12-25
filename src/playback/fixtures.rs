@@ -71,7 +71,10 @@ pub(crate) fn scripted(
             let reply = json!({
                 "request_id": asked["request_id"],
                 "error": answer(&command),
-                "data": { "playlist_entry_id": entries },
+                "data": match command[1].as_str() {
+                    Some("chapter-list") => json!([]),
+                    _ => json!({ "playlist_entry_id": entries }),
+                },
             });
             heard.push(command);
             let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;

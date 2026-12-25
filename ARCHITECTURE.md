@@ -114,6 +114,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/playback/playlist.rs` | 329 | The play queue, mirrored into mpv's |
 | `src/playback/report.rs` | 115 | mpv events into progress reports, at the server's pace |
 | `src/playback/markers.rs` | 253 | Markers, and what reaching one calls for |
+| `src/playback/chapters.rs` | 45 | Marked stretches among a file's own chapters |
 | `src/playback/writes.rs` | 46 | The one ordered queue every write about a playback goes through |
 | `src/playback/session.rs` | 402 | The live session tying all of the above together |
 | `src/playback/fixtures.rs` | 212 | Test helpers shared by the `playback` modules |
@@ -719,6 +720,13 @@ markers and answers what a given position calls for - say so, step over it, or n
 `Skipper::segments` drops ranges that are negative, empty or backwards and joins markers of
 one kind that overlap. Where two kinds overlap, the earlier is offered first and the other
 once that offer has run out.
+
+The same segments become chapters of the open file (`src/playback/chapters.rs`), so mpv's
+chapter keys and seek bar know them. mpv's `chapter-list` is replaced whole and lasts only
+while the file is open, so the session reads it each time a file has loaded with its
+markers known, adds the start and end of each stretch, and writes it back. The file's own
+chapters are kept untouched, and one within 250 ms of a boundary stands for it. A list that
+cannot be read is not written.
 
 Jellyfin also marks recaps, previews and advertisements. They have no settings of their
 own; each goes with the one it sits like. A recap is the same kind of thing to be past as

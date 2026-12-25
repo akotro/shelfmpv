@@ -349,6 +349,20 @@ mod tests {
     }
 
     #[test]
+    fn going_to_the_chapter_at_either_end_does_not_jump_again() {
+        let mut skipper = skipper(false);
+        assert_eq!(skipper.at(1_000, Moved::Onward, now()), None);
+        assert_eq!(
+            skipper.at(INTRO.start_ms, Moved::Forward, now()),
+            offer(Stretch::Intro)
+        );
+        assert_eq!(
+            skipper.at(INTRO.end_ms, Moved::Forward, now()),
+            Some(Action::Withdraw)
+        );
+    }
+
+    #[test]
     fn reaching_the_credits_offers_them_by_their_own_name() {
         let mut skipper = skipper(false);
         assert_eq!(

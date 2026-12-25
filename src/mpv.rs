@@ -220,6 +220,24 @@ impl Ipc {
         self.send(json!(["set_property", "sid", id])).await
     }
 
+    pub async fn chapters(&mut self) -> Result<Value> {
+        self.request(json!(["get_property", "chapter-list"])).await
+    }
+
+    /// The whole list: mpv replaces what it has.
+    pub async fn set_chapters(&mut self, chapters: Vec<Value>) -> Result<()> {
+        self.request(json!(["set_property", "chapter-list", chapters]))
+            .await?;
+        Ok(())
+    }
+
+    /// Whether mpv has gone on to another file since the last event that was read.
+    pub fn moved_on(&self) -> bool {
+        self.held
+            .iter()
+            .any(|event| matches!(event, Event::Began(_)))
+    }
+
     async fn request(&mut self, command: Value) -> Result<Value> {
         // Never reused, so an answer that came too late is not taken for the next one's.
         self.requests += 1;

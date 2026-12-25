@@ -18,6 +18,7 @@ use super::{
 use crate::quality::Quality;
 use crate::server::Server;
 
+use super::chapters::with_segments;
 use super::entry::{with_markers, with_tracks};
 use super::playlist::follow_up;
 use super::report::to_ms;
@@ -275,6 +276,7 @@ async fn watch(
     // Until mpv has begun its first file it takes whatever is first in its playlist, so a
     // file put in ahead of it would be played instead.
     let mut begun = false;
+    let mut loaded = false;
     let mut filling = true;
     let mut waiting = VecDeque::new();
 
@@ -312,6 +314,9 @@ async fn watch(
             Some(Ok((id, segments))) = lookups.join_next() => {
                 if playlist.learn(&id, &segments) {
                     skipper = Skipper::new(segments, how.skip);
+                    if loaded {
+                        mark_chapters(&mut ipc, playlist.current(), &reporter).await;
+                    }
                 }
                 continue;
             }
@@ -353,6 +358,7 @@ async fn watch(
 
         if let mpv::Event::Began(id) = event {
             begun = true;
+            loaded = false;
             let Some(previous) = playlist.move_to(id) else {
                 continue;
             };
@@ -396,6 +402,8 @@ async fn watch(
 
         if let mpv::Event::Loaded = event {
             sought.loaded();
+            loaded = true;
+            mark_chapters(&mut ipc, playlist.current(), &reporter).await;
         }
         if let mpv::Event::Seek = event {
             sought.from(reporter.position_ms());
@@ -455,6 +463,25 @@ async fn watch(
     drop(writes);
     let _ = writer.await;
     (report, item)
+}
+
+/// Where the intro and the rest begin and end, as chapters of the open file, which mpv keeps
+/// only until it closes it. A file goes on playing and skipping the same without them.
+async fn mark_chapters(ipc: &mut Ipc, entry: &Entry, reporter: &Reporter) {
+    if entry.segments.is_empty() {
+        return;
+    }
+    let marked = async {
+        let native = ipc.chapters().await?;
+        let merged = with_segments(&native, &entry.segments, reporter.duration_ms());
+        match merged {
+            Some(chapters) if !ipc.moved_on() => ipc.set_chapters(chapters).await,
+            _ => Ok(()),
+        }
+    };
+    if let Err(e) = marked.await {
+        tracing::debug!("could not add chapters to {}: {e:#}", entry.title);
+    }
 }
 
 /// Stepping past either end of mpv's playlist ends the play, and what is added goes after
@@ -706,6 +733,15 @@ mod tests {
             self.events.send(event).expect("mpv is listening");
         }
 
+        async fn chapters(&mut self) -> serde_json::Value {
+            loop {
+                let command = self.asked_to("set_property").await;
+                if command[1] == "chapter-list" {
+                    break command[2].clone();
+                }
+            }
+        }
+
         async fn asked_to(&mut self, name: &str) -> serde_json::Value {
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
@@ -835,6 +871,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chapters_are_added_to_every_file_that_opens_and_never_to_the_next_one() {
+        let (heard, mut asked) = mpsc::unbounded_channel();
+        let (mut ipc, events, _) = fixtures::scripted(move |command| {
+            let _ = heard.send(command.clone());
+            "success"
+        });
+        let mut entry = fixtures::entry("b");
+        entry.segments = vec![OPENING];
+        let reporter = Reporter::new(0, 0, Duration::from_secs(10));
+
+        mark_chapters(&mut ipc, &entry, &reporter).await;
+        assert_eq!(asked.recv().await.unwrap()[0], "get_property");
+        assert_eq!(asked.recv().await.unwrap()[0], "set_property");
+
+        events
+            .send(json!({ "event": "start-file", "playlist_entry_id": 2 }))
+            .unwrap();
+        // The event is on its way before the list is asked for.
+        while !ipc.moved_on() {
+            mark_chapters(&mut ipc, &entry, &reporter).await;
+        }
+        while asked.try_recv().is_ok() {}
+        mark_chapters(&mut ipc, &entry, &reporter).await;
+        assert_eq!(asked.recv().await.unwrap()[0], "get_property");
+        assert!(asked.try_recv().is_err(), "that list was the last file's");
+
+        entry.segments.clear();
+        mark_chapters(&mut ipc, &entry, &reporter).await;
+        assert!(asked.try_recv().is_err(), "nothing to add, nothing asked");
+    }
+
+    #[tokio::test]
+    async fn a_player_that_will_not_list_its_chapters_is_not_written_to() {
+        let (heard, mut asked) = mpsc::unbounded_channel();
+        let (mut ipc, _, _) = fixtures::scripted(move |command| {
+            let _ = heard.send(command.clone());
+            "property unavailable"
+        });
+        let mut entry = fixtures::entry("b");
+        entry.segments = vec![OPENING];
+        let reporter = Reporter::new(0, 0, Duration::from_secs(10));
+        mark_chapters(&mut ipc, &entry, &reporter).await;
+        assert_eq!(asked.recv().await.unwrap()[0], "get_property");
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn markers_that_come_late_are_offered_from_where_the_viewer_is() {
         let jellyfin = a_b_c([0; 3]).await;
         Mock::given(path("/MediaSegments/c"))
@@ -871,6 +954,11 @@ mod tests {
                 .any(|told| matches!(told, Playback::Started { id, .. } if id == "c")),
             "{told:?}"
         );
+        let chapters = json!([
+            { "time": 0.0, "title": "Intro" },
+            { "time": 30.0, "title": "End Intro" },
+        ]);
+        assert_eq!(watched.chapters().await, chapters);
         for tenth in 2..50 {
             watched.at(f64::from(tenth) / 10.0);
             tokio::time::sleep(Duration::from_millis(20)).await;

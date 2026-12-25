@@ -30,7 +30,7 @@ from Wikimedia Commons.
 - Direct play in mpv, resuming where you left off.
 - Progress reporting to the server.
 - Audio and subtitle track syncing with the server backend.
-- Skippable markers (intros/credits etc.) support.
+- Skippable markers (intros/credits etc.) support, also added as mpv chapters.
 - Seasons, playlists and albums are loaded into mpv's playlist with gapless playback support.
 - Mark watched and unwatched from the list.
 - Currently playing dashboard.

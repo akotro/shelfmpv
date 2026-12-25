@@ -1,3 +1,4 @@
+mod chapters;
 mod entry;
 mod markers;
 mod playlist;

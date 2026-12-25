@@ -33,11 +33,21 @@ if server.real:
     with subtest("the server records the progress shelfmpv reports"):
         assert server.await_progress(film), "the server recorded no progress at all"
 
-with subtest("a controller can pause and resume"):
+with subtest("a controller can pause and resume, and markers are chapters"):
     server.pause()
     # Longer than any server's heartbeat: a server that hears nothing from mpv for
     # long enough takes the play to be over.
     player.sleep(12)
+    if not server.real:
+        # Asked while paused, as the film is over in half a minute.
+        chapters = [
+            {"title": "Intro", "time": 2.5},
+            {"title": "End Intro", "time": 9.0},
+            {"title": "Credits", "time": 25.0},
+        ]
+        await_mpv_state(
+            player, "chapter-list", lambda value: value == chapters, str(chapters)
+        )
     server.resume()
 
 if server.real:

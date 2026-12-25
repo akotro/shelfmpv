@@ -31,6 +31,14 @@ METADATA: dict[str, object] = {
                 "title": "A Test Pattern",
                 "year": 2026,
                 "duration": DURATION_MS,
+                "Marker": [
+                    {"type": "intro", "startTimeOffset": 2_500, "endTimeOffset": 9_000},
+                    {
+                        "type": "credits",
+                        "startTimeOffset": 25_000,
+                        "endTimeOffset": DURATION_MS,
+                    },
+                ],
                 "Media": [
                     {
                         "id": 1,
