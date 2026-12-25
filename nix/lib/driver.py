@@ -74,7 +74,9 @@ def mpv_ask(machine: BaseMachine, *command: object) -> Reply:
     ask = json.dumps({"command": list(command), "request_id": 1})
     socket = mpv_socket(machine)
     answer = machine.wait_until_succeeds(
-        f"echo '{ask}' | socat -T2 - UNIX-CONNECT:{socket}", timeout=30
+        # Its socket is there before mpv is ready to answer, so silence is asked again.
+        f"echo '{ask}' | socat -t5 -T5 - UNIX-CONNECT:{socket} | grep request_id",
+        timeout=60,
     )
     for line in answer.splitlines():
         parsed = cast(Reply, json.loads(line))
