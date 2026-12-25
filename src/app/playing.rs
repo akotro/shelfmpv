@@ -248,8 +248,11 @@ impl App {
         };
         let (key, offset_ms) = (playing.key.clone(), playing.position_ms);
         self.status = Some(format!("restarting at {}", quality.describe()));
+        self.asked += 1;
+        let asked = self.asked;
         self.spawn(move |server| async move {
             Ok(Load::StartAt {
+                asked,
                 page: server.at(&key).await?,
                 offset_ms,
             })
@@ -294,6 +297,7 @@ impl App {
 
     pub(super) fn stop_player(&mut self) {
         self.epoch += 1;
+        self.asked += 1;
         if let Some(player) = self.player.take() {
             self.writes.spawn(player.shutdown());
         }

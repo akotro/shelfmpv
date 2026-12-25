@@ -64,6 +64,7 @@ pub struct App {
     pub casting: Option<cast::plex::Setup>,
     plex_target: Option<cast::plex::Cast>,
     epoch: Epoch,
+    asked: u64,
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
     events: Option<tokio::task::AbortHandle>,
@@ -100,6 +101,7 @@ impl App {
             hidden_shelves: Vec::new(),
             how: playback::How::default(),
             epoch: 0,
+            asked: 0,
             events: None,
             server_name: None,
         }
@@ -561,8 +563,12 @@ impl App {
                 screen.paged = paged;
                 self.place(screen);
             }
-            Load::Chosen { page, chosen } => self.play_chosen(page, &chosen),
-            Load::StartAt { page, offset_ms } => {
+            // Something else was played, stopped or asked for while this was looked up.
+            Load::Chosen { asked, .. } | Load::StartAt { asked, .. } if asked != self.asked => {}
+            Load::Chosen { page, chosen, .. } => self.play_chosen(page, &chosen),
+            Load::StartAt {
+                page, offset_ms, ..
+            } => {
                 let Some(item) = page.items.first() else {
                     self.status = Some("that item is not on this server".into());
                     return;
@@ -583,6 +589,7 @@ impl App {
                 cast,
             } => {
                 self.server = *server;
+                self.asked += 1;
                 self.server_name = Some(name.clone());
                 if self.events.is_some() {
                     self.watch_server();

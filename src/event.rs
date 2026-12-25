@@ -195,10 +195,12 @@ pub enum Load {
         page: Result<PageItems, String>,
     },
     StartAt {
+        asked: u64,
         page: PageItems,
         offset_ms: i64,
     },
     Chosen {
+        asked: u64,
         page: PageItems,
         chosen: Box<crate::cast::Chosen>,
     },

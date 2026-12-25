@@ -4,8 +4,11 @@ impl App {
     pub(super) fn on_cast(&mut self, remote: cast::Remote) {
         match remote {
             cast::Remote::Play(chosen) => {
+                self.asked += 1;
+                let asked = self.asked;
                 self.spawn(move |server| async move {
                     Ok(Load::Chosen {
+                        asked,
                         page: server.named(&chosen.key).await?,
                         chosen: Box::new(chosen),
                     })
@@ -119,6 +122,7 @@ mod tests {
     async fn a_remote_asking_for_something_this_server_does_not_have_says_so() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::Chosen {
+            asked: 0,
             page: page(r#"{"MediaContainer":{}}"#),
             chosen: Box::new(cast::Chosen::new("/library/metadata/1", 0)),
         })));
@@ -134,6 +138,7 @@ mod tests {
     async fn a_remote_asking_for_something_unplayable_reports_why() {
         let (mut app, _rx) = test_app();
         app.handle(Msg::Loaded(Box::new(Load::Chosen {
+            asked: 0,
             page: page(
                 r#"{"MediaContainer":{"Metadata":[{"type":"show","title":"Andor","ratingKey":"1"}]}}"#,
             ),
@@ -142,6 +147,35 @@ mod tests {
 
         assert!(app.player.is_none());
         assert!(app.status.is_some());
+    }
+
+    #[tokio::test]
+    async fn only_the_latest_request_to_play_is_carried_out() {
+        let (mut app, _rx) = test_app();
+        let looked_up = |asked| {
+            Msg::Loaded(Box::new(Load::Chosen {
+                asked,
+                page: page(r#"{"MediaContainer":{}}"#),
+                chosen: Box::new(cast::Chosen::new("/library/metadata/1", 0)),
+            }))
+        };
+        let play = |key| Msg::Cast(cast::Remote::Play(cast::Chosen::new(key, 0)));
+
+        app.handle(play("/library/metadata/1"));
+        let first = app.asked;
+        app.handle(play("/library/metadata/2"));
+        let second = app.asked;
+
+        app.handle(looked_up(first));
+        assert!(app.status.is_none(), "the first was overtaken");
+
+        app.handle(Msg::Cast(cast::Remote::Stop));
+        app.handle(looked_up(second));
+        assert!(app.status.is_none(), "stop also calls off what was coming");
+
+        app.handle(play("/library/metadata/3"));
+        app.handle(looked_up(app.asked));
+        assert!(app.status.is_some(), "the latest is answered");
     }
 
     fn one_episode() -> PageItems {

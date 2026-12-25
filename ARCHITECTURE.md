@@ -657,6 +657,10 @@ replacing a playback moves the epoch on, and from then on the old one can only r
 far it got. Naming the item cannot do this job: restarting the same item at a different
 quality is the case that most needs telling apart.
 
+A controller's choice and a change of quality are looked up before they play. `App::asked`
+numbers those lookups, and one overtaken by a newer request, a stop or a change of server
+is dropped.
+
 `Handle` is what `App` keeps. It carries a command channel, a stop signal, and the task's
 join handle. `Handle::shutdown` stops mpv *and waits*, because that is what records the
 watch.
