@@ -26,7 +26,11 @@ pub(super) enum Shelf {
 }
 
 impl App {
-    pub(super) fn shelves_of(&self, shelves: Vec<crate::media::Shelf>) -> Vec<Shelf> {
+    pub(super) fn shelves_of(
+        &self,
+        server: ServerId,
+        shelves: Vec<crate::media::Shelf>,
+    ) -> Vec<Shelf> {
         shelves
             .into_iter()
             .filter(|shelf| !self.hidden_shelves.iter().any(|name| shelf.is_called(name)))
@@ -35,7 +39,7 @@ impl App {
                     return Some(Shelf::ContinueWatching);
                 }
                 let title = shelf.title?;
-                let rows = group(&title, shelf.key, shelf.items);
+                let rows = group(server, &title, shelf.key, shelf.items);
                 (!rows.is_empty()).then_some(Shelf::Rows(rows))
             })
             .collect()
@@ -44,11 +48,14 @@ impl App {
     pub(super) fn rebuild_home(&mut self, arrived: Part) {
         // While the first parts are still coming the cursor keeps its place on the screen,
         // which is the top; after that it keeps to its row.
+        let first = ServerId::default();
         let whole = self.home.arrived.len() == 3;
         self.home.arrived.insert(arrived);
         let mut rows: Vec<Row> = vec![Row::Header {
             title: "Now Playing".into(),
-            key: Some(self.server.sessions_listing()),
+            key: self
+                .server(first)
+                .map(|server| (first, server.sessions_listing())),
         }];
         if self.home.shelves.is_empty() {
             rows.extend(self.home.continue_watching.iter().cloned());
@@ -65,10 +72,12 @@ impl App {
         rows.extend(self.home.libraries.iter().cloned());
         rows.push(Row::Header {
             title: "Playlists".into(),
-            key: Some(self.server.playlists_listing()),
+            key: self
+                .server(first)
+                .map(|server| (first, server.playlists_listing())),
         });
 
-        let mut home = Screen::new("shelfmpv".into(), Source::Home, rows, 0);
+        let mut home = Screen::new(first, "shelfmpv".into(), Source::Home, rows, 0);
         if let Some(old) = self.stack.first() {
             home.succeed(old);
             if let (false, Some(position)) = (whole, old.state.selected()) {
@@ -82,11 +91,16 @@ impl App {
     }
 
     pub fn load_home(&mut self) {
-        self.spawn(|server| async move {
+        let first = ServerId::default();
+        self.spawn(first, |server| async move {
             Ok(Load::ContinueWatching(server.continue_watching().await?))
         });
-        self.spawn(|server| async move { Ok(Load::Promoted(server.promoted(SHELF_LIMIT).await?)) });
-        self.spawn(|server| async move { Ok(Load::Libraries(server.sections().await?)) });
+        self.spawn(first, |server| async move {
+            Ok(Load::Promoted(server.promoted(SHELF_LIMIT).await?))
+        });
+        self.spawn(first, |server| async move {
+            Ok(Load::Libraries(server.sections().await?))
+        });
     }
 }
 
@@ -213,15 +227,12 @@ mod tests {
             .rows
             .iter()
             .find_map(|row| match row {
-                Row::Header { title, key } if title == "Recently Added" => Some(key.clone()),
+                Row::Header { title, .. } if title == "Recently Added" => row.shelf(),
                 _ => None,
             })
             .expect("the shelf has a heading");
 
-        assert_eq!(
-            key.as_ref().map(Listing::as_str),
-            Some("/library/sections/1/all?sort=addedAt:desc")
-        );
+        assert_eq!(key.as_str(), "/library/sections/1/all?sort=addedAt:desc");
     }
 
     #[tokio::test]

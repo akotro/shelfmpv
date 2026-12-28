@@ -129,7 +129,11 @@ impl App {
                 let text = prompt.text.trim().to_string();
                 self.prompt = None;
                 if kind == PromptKind::Search && !text.is_empty() {
-                    self.open(format!("Search: {text}"), Source::Search(text));
+                    self.open(
+                        ServerId::default(),
+                        format!("Search: {text}"),
+                        Source::Search(text),
+                    );
                 }
             }
             _ => {}
@@ -170,19 +174,22 @@ impl App {
         match screen.selected() {
             Some(Row::Header {
                 title,
-                key: Some(key),
+                key: Some((server, key)),
             }) => {
-                let (title, key) = (title.clone(), key.clone());
-                let source = if key == self.server.sessions_listing() {
+                let (server, title, key) = (*server, title.clone(), key.clone());
+                let sessions = self.server(server).map(Server::sessions_listing);
+                let source = if sessions.as_ref() == Some(&key) {
                     Source::Sessions
                 } else {
                     Source::Listing(key)
                 };
-                self.open(title, source);
+                self.open(server, title, source);
             }
-            Some(Row::Section { key, title, .. }) => {
-                let (key, title) = (key.clone(), title.clone());
-                self.open_library(title, key, PAGE_SIZE);
+            Some(Row::Section {
+                server, key, title, ..
+            }) => {
+                let (server, key, title) = (*server, key.clone(), title.clone());
+                self.open_library(server, title, key, PAGE_SIZE);
             }
             Some(Row::Server {
                 kind,
@@ -213,12 +220,12 @@ impl App {
                     self.status = Some("item has no ratingKey".into());
                     return;
                 };
-                let title = item.display_title();
+                let (server, title) = (item.server, item.display_title());
                 match item.kind.as_deref() {
                     Some("show" | "season" | "artist" | "album") => {
-                        self.open(title, Source::Children(rating_key))
+                        self.open(server, title, Source::Children(rating_key))
                     }
-                    Some("playlist") => self.open(title, Source::Playlist(rating_key)),
+                    Some("playlist") => self.open(server, title, Source::Playlist(rating_key)),
                     _ => self.play(),
                 }
             }

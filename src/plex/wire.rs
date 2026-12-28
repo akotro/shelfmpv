@@ -359,6 +359,7 @@ fn names(tags: Vec<Tag>) -> Vec<String> {
 impl From<Metadata> for media::Item {
     fn from(wire: Metadata) -> Self {
         Self {
+            server: media::ServerId::default(),
             id: wire.rating_key,
             queue_id: wire.play_queue_item_id.map(|id| id.to_string()),
             path: wire.key,

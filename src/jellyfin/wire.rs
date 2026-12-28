@@ -490,6 +490,7 @@ impl From<Item> for media::Item {
         .collect();
 
         Self {
+            server: media::ServerId::default(),
             path: wire.id.as_ref().map(|id| format!("/Items?ids={id}")),
             id: wire.id,
             queue_id: None,

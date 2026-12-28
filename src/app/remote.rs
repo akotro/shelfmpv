@@ -6,7 +6,7 @@ impl App {
             cast::Remote::Play(chosen) => {
                 self.asked += 1;
                 let asked = self.asked;
-                self.spawn(move |server| async move {
+                self.spawn(ServerId::default(), move |server| async move {
                     Ok(Load::Chosen {
                         asked,
                         page: server.named(&chosen.key).await?,
@@ -43,9 +43,12 @@ impl App {
         }
     }
 
-    pub(super) fn play_chosen(&mut self, page: PageItems, chosen: &cast::Chosen) {
-        match chosen_request(&self.server, page, chosen) {
-            Ok(request) => self.launch(request),
+    pub(super) fn play_chosen(&mut self, id: ServerId, page: PageItems, chosen: &cast::Chosen) {
+        let Some(server) = self.server(id) else {
+            return;
+        };
+        match chosen_request(server, page, chosen) {
+            Ok(request) => self.launch(id, request),
             Err(reason) => self.status = Some(reason),
         }
     }
@@ -192,7 +195,7 @@ mod tests {
             queue: Some((vec!["7".into(), "8".into(), "7".into()], 2)),
             ..cast::Chosen::new("7", 61_000)
         };
-        let request = chosen_request(&app.server, one_episode(), &chosen).expect("playable");
+        let request = chosen_request(first_server(&app), one_episode(), &chosen).expect("playable");
         assert_eq!(request.entry.start_ms, 61_000);
         assert_eq!(
             request.follow,
@@ -210,8 +213,8 @@ mod tests {
             queue: Some((vec!["7".into()], 0)),
             ..cast::Chosen::new("7", 0)
         };
-        let request = chosen_request(&app.server, one_episode(), &chosen).expect("playable");
-        let own = playback::Request::new(&app.server, &one_episode().items[0]).unwrap();
+        let request = chosen_request(first_server(&app), one_episode(), &chosen).expect("playable");
+        let own = playback::Request::new(first_server(&app), &one_episode().items[0]).unwrap();
         assert_eq!(request.follow, own.follow);
     }
 

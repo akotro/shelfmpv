@@ -141,6 +141,9 @@ impl App {
             self.status = Some("item has no ratingKey".into());
             return;
         };
+        let Some(server) = self.server(item.server).cloned() else {
+            return;
+        };
         let title = item.display_title();
 
         let before = WatchState {
@@ -159,7 +162,6 @@ impl App {
         };
         self.update_item(&id, |item| desired.apply(item));
 
-        let server = self.server.clone();
         let tx = self.tx.clone();
         let previous = self.marks.remove(&id);
         let (done, confirmed) = oneshot::channel();
@@ -233,7 +235,13 @@ impl App {
             })
             .collect();
         let total = rows.len() as i64;
-        self.place(Screen::new("Quality".into(), Source::Quality, rows, total));
+        self.place(Screen::new(
+            ServerId::default(),
+            "Quality".into(),
+            Source::Quality,
+            rows,
+            total,
+        ));
     }
 
     // A conversion is settled when it is asked for, so changing one means a fresh start
@@ -250,7 +258,7 @@ impl App {
         self.status = Some(format!("restarting at {}", quality.describe()));
         self.asked += 1;
         let asked = self.asked;
-        self.spawn(move |server| async move {
+        self.spawn(self.playing_on, move |server| async move {
             Ok(Load::StartAt {
                 asked,
                 page: server.at(&key).await?,
@@ -271,23 +279,29 @@ impl App {
         let Some(Row::Item(item)) = screen.selected() else {
             return;
         };
+        let id = item.server;
+        let Some(server) = self.server(id) else {
+            return;
+        };
         let request = match &screen.source {
-            Source::Playlist(id) => {
-                playback::Request::from_playlist(&self.server, item, id.clone())
-            }
-            _ => playback::Request::new(&self.server, item),
+            Source::Playlist(id) => playback::Request::from_playlist(server, item, id.clone()),
+            _ => playback::Request::new(server, item),
         };
         match request {
             Err(reason) => self.status = Some(reason),
-            Ok(request) => self.launch(request),
+            Ok(request) => self.launch(id, request),
         }
     }
 
-    pub(super) fn launch(&mut self, request: playback::Request) {
+    pub(super) fn launch(&mut self, id: ServerId, request: playback::Request) {
+        let Some(server) = self.server(id).cloned() else {
+            return;
+        };
         self.status = Some(format!("starting {}", request.entry.title));
         self.stop_player();
+        self.playing_on = id;
         self.player = Some(playback::play(
-            self.server.clone(),
+            server,
             self.how.clone(),
             request,
             self.tx.clone(),

@@ -282,9 +282,12 @@ fn tally(app: &App) -> Line<'static> {
     }
     let kind = app.backend();
     spans.push(Span::styled("  ", Style::new()));
-    match &app.server_name {
+    match app.server_name() {
         Some(name) => {
-            spans.push(Span::styled(name.clone(), Style::new().fg(theme::MUTED)));
+            spans.push(Span::styled(
+                name.to_string(),
+                Style::new().fg(theme::MUTED),
+            ));
             spans.push(Span::styled(
                 format!(" ({kind})"),
                 Style::new().fg(theme::FAINT),
@@ -983,7 +986,10 @@ mod tests {
         };
         assert!(said(&app).ends_with("  plex"), "{:?}", said(&app));
 
-        app.server_name = Some("keiko".into());
+        app.handle(crate::event::Msg::Named {
+            base: "http://server:32400".into(),
+            name: "keiko".into(),
+        });
         assert!(said(&app).ends_with("  keiko (plex)"), "{:?}", said(&app));
     }
 

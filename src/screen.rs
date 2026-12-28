@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ratatui::widgets::ListState;
 
 use crate::event::Source;
-use crate::media::{Item, Letter, Listing, Sort};
+use crate::media::{Item, Letter, Listing, ServerId, Sort};
 use crate::quality::Quality;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +26,10 @@ impl std::fmt::Display for Backend {
 pub enum Row {
     Header {
         title: String,
-        key: Option<Listing>,
+        key: Option<(ServerId, Listing)>,
     },
     Section {
+        server: ServerId,
         key: String,
         title: String,
         kind: String,
@@ -93,7 +94,7 @@ impl Row {
 
     pub fn shelf(&self) -> Option<&Listing> {
         match self {
-            Row::Header { key, .. } => key.as_ref(),
+            Row::Header { key, .. } => key.as_ref().map(|(_, listing)| listing),
             _ => None,
         }
     }
@@ -136,6 +137,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Screen {
     pub id: u64,
+    pub server: ServerId,
     pub title: String,
     pub source: Source,
     pub rows: Vec<Row>,
@@ -148,13 +150,20 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub(crate) fn new(title: String, source: Source, rows: Vec<Row>, total: i64) -> Self {
+    pub(crate) fn new(
+        server: ServerId,
+        title: String,
+        source: Source,
+        rows: Vec<Row>,
+        total: i64,
+    ) -> Self {
         let paged = rows
             .iter()
             .filter(|row| matches!(row, Row::Item(_)))
             .count();
         let mut screen = Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            server,
             title,
             source,
             rows,
@@ -337,7 +346,13 @@ mod tests {
             item("Andrei Rublev"),
             item("Mirror"),
         ];
-        Screen::new("Movies".into(), Source::Section("1".into()), rows, 4)
+        Screen::new(
+            ServerId::default(),
+            "Movies".into(),
+            Source::Section("1".into()),
+            rows,
+            4,
+        )
     }
 
     fn listed(ids: &[&str]) -> Screen {
@@ -351,7 +366,13 @@ mod tests {
                 })
             })
             .collect();
-        Screen::new("Mix".into(), Source::Playlist("7".into()), rows, 0)
+        Screen::new(
+            ServerId::default(),
+            "Mix".into(),
+            Source::Playlist("7".into()),
+            rows,
+            0,
+        )
     }
 
     fn after(old: &Screen, ids: &[&str]) -> Option<usize> {

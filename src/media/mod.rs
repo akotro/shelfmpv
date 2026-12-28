@@ -237,8 +237,14 @@ impl Shelf {
     }
 }
 
+/// Which of the servers in use, as a place in `App`'s list of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerId(pub(crate) usize);
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Item {
+    /// Set by `App` when the item arrives, not by the backend it came from.
+    pub server: ServerId,
     pub id: Option<String>,
     pub queue_id: Option<String>,
     pub path: Option<String>,

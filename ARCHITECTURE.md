@@ -47,7 +47,7 @@ controllers learn what is playing from our progress reports.
 
 ## Two backends
 
-`Server` (`src/server.rs`) is the one server the program is talking to, and it is an enum,
+`Server` (`src/server.rs`) is a server the program is talking to, and it is an enum,
 `Server::{Plex, Jellyfin}`, rather than a trait object. Both backends are known at compile
 time, so every verb is an `async fn` that matches and forwards, and a verb one backend has
 not written is a compile error rather than a default that quietly does nothing.
@@ -103,7 +103,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/ui/poster.rs` | 85 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 10 | Colours |
 | `src/logging.rs` | 244 | Where logs go, and the recent ones the log pane reads |
-| `src/server.rs` | 233 | `Server`: the one server in use, either kind, and every verb asked of it |
+| `src/server.rs` | 233 | `Server`: a server in use, either kind, and every verb asked of it |
 | `src/media/mod.rs` | 447 | The neutral model: what is browsed and played, in no one server's words |
 | `src/media/progress.rs` | 66 | A position and a state, which is all either server wants told |
 | `src/media/events.rs` | 32 | What a change feed amounts to, and the quiet window per kind |
@@ -216,9 +216,16 @@ that was not before.
 ### Browsing
 
 Anything that fills a screen goes through `App::spawn` (`src/app/mod.rs`). It takes a
-closure that borrows nothing, spawns it with a clone of the `Server`, and turns the result
-into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the `Load` into
-`self.stack`.
+server to ask and a closure that borrows nothing, spawns it with a clone of that `Server`,
+and turns the result into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the
+`Load` into `self.stack`.
+
+`App` keeps its servers in a list, though so far it only ever holds one, and a `ServerId` is
+a place in it. The answer names the server that was asked (`Msg::From`), and `App::apply`
+puts that id on the screen and on every row that leads to a request. The backends never see
+it. Opening a row asks the row's server, and so do its details, poster, marks and playback.
+Paging, refreshing, sorting and filtering ask the screen's. A change of quality asks the one
+playback came from. Home, search and what a controller sends ask the first.
 
 `stack: Vec<Screen>` is the navigation history — `Esc` pops. A `Screen` owns its rows, its
 filter, and its cursor, so going back restores exactly what you left.
@@ -495,7 +502,7 @@ opened against.
 (`Load::Servers`); plex.tv not answering costs only the Plex rows. Picking one reaches it
 (`reach`: Plex through discovery, Jellyfin from its remembered address), writes the choice
 down, and arrives as `Load::Switched`. Because the
-new `Server` only replaces the old one once that lands, a failed switch leaves the run
+new `Server` only replaces the list of old ones once that lands, a failed switch leaves the run
 exactly as it was.
 
 Everything keyed by the old server then has to go: the nav stack, `HomeRows`, and the

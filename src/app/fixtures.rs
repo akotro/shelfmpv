@@ -30,6 +30,10 @@ pub(crate) fn test_app() -> (App, mpsc::Receiver<Msg>) {
     (App::new(server, tx), rx)
 }
 
+pub(crate) fn first_server(app: &App) -> &Server {
+    app.server(ServerId::default()).expect("connected")
+}
+
 pub(crate) fn press(app: &mut App, code: KeyCode) {
     app.handle(Msg::Input(Event::Key(KeyEvent::new(
         code,

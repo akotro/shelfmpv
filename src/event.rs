@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use crate::cast;
 use crate::details::Detail;
 use crate::media::events::News;
-use crate::media::{Choice, Facet, Letter, Listing, PageItems, Section, Shelf, Sort};
+use crate::media::{Choice, Facet, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort};
 use crate::playback::Kind;
 use crate::plex::timeline::Slot;
 use crate::screen::Row;
@@ -16,8 +16,8 @@ const TICK: Duration = Duration::from_millis(250);
 
 pub enum Msg {
     Input(Event),
-    /// A load or its failure, from the server that was in use this many switches in.
-    From(u64, Box<Msg>),
+    /// A load or its failure, from this one of the servers in use this many switches in.
+    From(u64, ServerId, Box<Msg>),
     Loaded(Box<Load>),
     Failed(String),
     Marked {

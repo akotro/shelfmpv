@@ -1,49 +1,62 @@
 use super::*;
 
 impl App {
-    pub(super) fn refine(&self) -> Option<Refine> {
+    pub(super) fn refine(&self) -> Option<(ServerId, Refine)> {
         let screen = self.stack.last()?;
-        match &screen.source {
-            Source::Section(section) => Some(Refine::new(section.clone(), screen.title.clone())),
+        let refine = match &screen.source {
+            Source::Section(section) => Refine::new(section.clone(), screen.title.clone()),
             Source::Refined(refine)
             | Source::Sorts(refine)
             | Source::Filters(refine)
             | Source::Letters(refine)
-            | Source::Values { refine, .. } => Some(refine.clone()),
-            _ => None,
-        }
+            | Source::Values { refine, .. } => refine.clone(),
+            _ => return None,
+        };
+        Some((screen.server, refine))
     }
 
     pub(super) fn open_sorts(&mut self) {
-        let Some(refine) = self.refine() else { return };
-        self.open(format!("Sort {}", refine.library), Source::Sorts(refine));
+        let Some((server, refine)) = self.refine() else {
+            return;
+        };
+        self.open(
+            server,
+            format!("Sort {}", refine.library),
+            Source::Sorts(refine),
+        );
     }
 
     pub(super) fn open_filters(&mut self) {
-        let Some(refine) = self.refine() else { return };
+        let Some((server, refine)) = self.refine() else {
+            return;
+        };
         self.open(
+            server,
             format!("Filter {}", refine.library),
             Source::Filters(refine),
         );
     }
 
     pub(super) fn open_letters(&mut self) {
-        let Some(refine) = self.refine() else { return };
+        let Some((server, refine)) = self.refine() else {
+            return;
+        };
         self.open(
+            server,
             format!("{} by letter", refine.library),
             Source::Letters(refine),
         );
     }
 
     pub(super) fn pick(&mut self, pick: Pick, title: String) {
-        let Some(mut refine) = self.refine() else {
+        let Some((server, mut refine)) = self.refine() else {
             return;
         };
         match pick {
             Pick::Quality(_) => (),
             Pick::Sort(sort) => {
                 refine.sort = Some(sort);
-                self.show(refine);
+                self.show(server, refine);
             }
             Pick::Value { param, value } => {
                 refine.filter = Some(Narrowing {
@@ -51,31 +64,31 @@ impl App {
                     value,
                     label: title,
                 });
-                self.show(refine);
+                self.show(server, refine);
             }
             Pick::Facet { param, key } => {
-                self.open(title, Source::Values { refine, param, key });
+                self.open(server, title, Source::Values { refine, param, key });
             }
             Pick::Letter(letter) => {
                 refine.letter = Some(letter);
-                self.show(refine);
+                self.show(server, refine);
             }
             Pick::ClearSort => {
                 refine.sort = None;
-                self.show(refine);
+                self.show(server, refine);
             }
             Pick::ClearFilter => {
                 refine.filter = None;
-                self.show(refine);
+                self.show(server, refine);
             }
             Pick::ClearLetter => {
                 refine.letter = None;
-                self.show(refine);
+                self.show(server, refine);
             }
         }
     }
 
-    pub(super) fn show(&mut self, refine: Refine) {
+    pub(super) fn show(&mut self, server: ServerId, refine: Refine) {
         while self.stack.len() > 1
             && self
                 .stack
@@ -88,7 +101,7 @@ impl App {
             self.status = None;
             return;
         }
-        self.open(refine.title(), Source::Refined(refine));
+        self.open(server, refine.title(), Source::Refined(refine));
     }
 }
 

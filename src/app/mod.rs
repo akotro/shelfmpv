@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use crate::cast;
 use crate::details::{Detail, Details};
 use crate::event::{Epoch, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
-use crate::media::{Choice, Facet, Item, Letter, Listing, PageItems, Shelf, Sort};
+use crate::media::{Choice, Facet, Item, Letter, Listing, PageItems, ServerId, Shelf, Sort};
 use crate::playback::{self, Kind};
 use crate::plex::timeline::Slot;
 use crate::plex::{self, Http, Page};
@@ -43,10 +43,17 @@ impl Terminate {
     }
 }
 
+struct Known {
+    name: Option<String>,
+    /// Missing until it is connected to.
+    server: Option<Server>,
+}
+
 pub struct App {
-    server: Server,
+    servers: Vec<Known>,
     tx: mpsc::Sender<Msg>,
     player: Option<playback::Handle>,
+    playing_on: ServerId,
     writes: JoinSet<()>,
     marks: std::collections::HashMap<String, playing::PendingMark>,
     pub stack: Vec<Screen>,
@@ -59,7 +66,6 @@ pub struct App {
     pub logs_scroll: usize,
     pub logs_seen: u64,
     pub playing: Option<Playing>,
-    pub server_name: Option<String>,
     pub pending: usize,
     pub tick: usize,
     pub quit: bool,
@@ -82,9 +88,13 @@ pub struct App {
 impl App {
     pub fn new(server: Server, tx: mpsc::Sender<Msg>) -> Self {
         Self {
-            server,
+            servers: vec![Known {
+                name: None,
+                server: Some(server),
+            }],
             tx,
             player: None,
+            playing_on: ServerId::default(),
             writes: JoinSet::new(),
             marks: Default::default(),
             stack: Vec::new(),
@@ -114,26 +124,39 @@ impl App {
             again: None,
             lookups: Arc::new(Semaphore::new(LOOKUPS)),
             events: None,
-            server_name: None,
         }
     }
 
+    fn server(&self, id: ServerId) -> Option<&Server> {
+        self.servers.get(id.0)?.server.as_ref()
+    }
+
+    pub fn server_name(&self) -> Option<&str> {
+        self.servers.first()?.name.as_deref()
+    }
+
     pub fn watch_server(&mut self) {
-        let listening = tokio::spawn(self.server.clone().listen(self.tx.clone()));
+        let Some(server) = self.server(ServerId::default()).cloned() else {
+            return;
+        };
+        let listening = tokio::spawn(server.listen(self.tx.clone()));
         if let Some(previous) = self.events.replace(listening.abort_handle()) {
             previous.abort();
         }
     }
 
     pub fn backend(&self) -> Backend {
-        match self.server {
-            Server::Plex(_) => Backend::Plex,
-            Server::Jellyfin(_) => Backend::Jellyfin,
+        match self.server(ServerId::default()) {
+            Some(Server::Jellyfin(_)) => Backend::Jellyfin,
+            _ => Backend::Plex,
         }
     }
 
     pub fn name_server(&self) {
-        let (server, tx) = (self.server.clone(), self.tx.clone());
+        let Some(server) = self.server(ServerId::default()).cloned() else {
+            return;
+        };
+        let tx = self.tx.clone();
         tokio::spawn(async move {
             let name = match server.name().await {
                 Ok(Some(name)) => name,
@@ -184,8 +207,11 @@ impl App {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
             Msg::Refresh => self.catch_up(),
             Msg::Named { base, name } => {
-                if self.server.base() == base {
-                    self.server_name = Some(name);
+                let answered = self.servers.iter_mut().find(|known| {
+                    (known.server.as_ref()).is_some_and(|server| server.base() == base)
+                });
+                if let Some(known) = answered {
+                    known.name = Some(name);
                 }
             }
             Msg::Sessions => {
@@ -200,21 +226,19 @@ impl App {
             Msg::Input(Event::Mouse(mouse)) => self.on_mouse(mouse),
             Msg::Input(_) => {}
             // Only a switch is still wanted from a server left behind: the state file names it.
-            Msg::From(switches, load) => {
+            Msg::From(switches, server, load) => {
                 let switched =
                     matches!(&*load, Msg::Loaded(load) if matches!(**load, Load::Switched { .. }));
                 if switches == self.switches || switched {
-                    return self.handle(*load);
+                    match *load {
+                        Msg::Loaded(load) => self.loaded(server, *load),
+                        failed => return self.handle(failed),
+                    }
+                } else {
+                    self.pending = self.pending.saturating_sub(1);
                 }
-                self.pending = self.pending.saturating_sub(1);
             }
-            Msg::Loaded(load) => {
-                self.pending = self.pending.saturating_sub(1);
-                if !matches!(*load, Load::Page { .. }) {
-                    self.status = None;
-                }
-                self.apply(*load);
-            }
+            Msg::Loaded(load) => self.loaded(ServerId::default(), *load),
             Msg::Failed(error) => {
                 self.pending = self.pending.saturating_sub(1);
                 self.status = Some(error);
@@ -259,7 +283,7 @@ impl App {
         if !missing {
             return;
         }
-        let Some(key) = item.id.clone() else {
+        let (Some(key), Some(server)) = (item.id.clone(), self.server(item.server).cloned()) else {
             return;
         };
         let Ok(turn) = self.lookups.clone().try_acquire_owned() else {
@@ -269,7 +293,7 @@ impl App {
             return;
         }
 
-        let (server, tx) = (self.server.clone(), self.tx.clone());
+        let tx = self.tx.clone();
         let round = self.details.round();
         tokio::spawn(async move {
             let _turn = turn;
@@ -319,6 +343,9 @@ impl App {
         let (Some(key), Some(art)) = (item.id.clone(), item.artwork().cloned()) else {
             return;
         };
+        let Some(server) = self.server(item.server).cloned() else {
+            return;
+        };
         let Ok(turn) = self.lookups.clone().try_acquire_owned() else {
             return;
         };
@@ -326,7 +353,7 @@ impl App {
             return;
         }
 
-        let (server, tx) = (self.server.clone(), self.tx.clone());
+        let tx = self.tx.clone();
         let round = self.posters.round();
         tokio::spawn(async move {
             let _turn = turn;
@@ -348,7 +375,7 @@ impl App {
             self.status = Some(reason);
             return;
         }
-        self.spawn(|_| async move {
+        self.spawn(ServerId::default(), |_| async move {
             let state = State::load()?;
             let plex = match state.plex.token.as_deref() {
                 Some(token) => Some(Http::new(&state.client_id)?.resources(token).await),
@@ -367,7 +394,7 @@ impl App {
         let casting = self.casting.clone();
         let targeting = self.plex_target.is_some();
         let tx = self.tx.clone();
-        self.spawn(move |_| async move {
+        self.spawn(ServerId::default(), move |_| async move {
             let state = State::load()?;
             let mut next = state.clone();
             let (server, cast) = reach(&mut next, kind, &id, casting, targeting, tx).await?;
@@ -404,12 +431,12 @@ impl App {
             return;
         }
 
-        let source = screen.source.clone();
+        let (server, source) = (screen.server, screen.source.clone());
         let start = screen.paged as i64;
         let screen_id = screen.id;
 
         self.stack.last_mut().expect("screen exists").loading_more = true;
-        self.spawn(move |server| async move {
+        self.spawn(server, move |server| async move {
             let page = Page {
                 start,
                 size: PAGE_SIZE,
@@ -438,7 +465,7 @@ impl App {
         // A description fetched before the change is preferred over the listing when
         // drawing, so keeping it would hide the very correction being fetched.
         self.details.clear();
-        let title = screen.title.clone();
+        let (server, title) = (screen.server, screen.title.clone());
         // As much as was paged in, or the row the viewer is on may not come back.
         let size = PAGE_SIZE.max(screen.paged as i64);
         self.again = Some(screen.id);
@@ -446,7 +473,7 @@ impl App {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
-            Source::Section(section) => self.open_library(title, section, size),
+            Source::Section(section) => self.open_library(server, title, section, size),
             source @ (Source::Children(_)
             | Source::Search(_)
             | Source::Listing(_)
@@ -456,7 +483,7 @@ impl App {
             | Source::Filters(_)
             | Source::Letters(_)
             | Source::Values { .. }
-            | Source::Sessions) => self.open_sized(title, source, size),
+            | Source::Sessions) => self.open_sized(server, title, source, size),
         }
         self.again = None;
     }
@@ -467,7 +494,7 @@ impl App {
             None => self
                 .stack
                 .last_mut()
-                .filter(|top| top.source == screen.source),
+                .filter(|top| top.server == screen.server && top.source == screen.source),
         };
         match old {
             Some(old) => {
@@ -482,9 +509,9 @@ impl App {
         }
     }
 
-    fn open_library(&mut self, title: String, section: String, size: i64) {
+    fn open_library(&mut self, server: ServerId, title: String, section: String, size: i64) {
         self.status = None;
-        self.spawn(move |server| async move {
+        self.spawn(server, move |server| async move {
             let page = Page { start: 0, size };
             let (shelves, page) = tokio::try_join!(
                 server.section_hubs(&section),
@@ -499,22 +526,26 @@ impl App {
         });
     }
 
-    fn open(&mut self, title: String, source: Source) {
-        self.open_sized(title, source, PAGE_SIZE);
+    fn open(&mut self, server: ServerId, title: String, source: Source) {
+        self.open_sized(server, title, source, PAGE_SIZE);
     }
 
-    fn open_sized(&mut self, title: String, source: Source, size: i64) {
+    fn open_sized(&mut self, server: ServerId, title: String, source: Source, size: i64) {
         self.status = None;
-        self.spawn(move |server| async move { fetch(&server, title, source, size).await });
+        self.spawn(server, move |server| async move {
+            fetch(&server, title, source, size).await
+        });
     }
 
-    fn spawn<F, Fut>(&mut self, build: F)
+    fn spawn<F, Fut>(&mut self, id: ServerId, build: F)
     where
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<Load>> + Send,
     {
+        let Some(server) = self.server(id).cloned() else {
+            return;
+        };
         self.pending += 1;
-        let server = self.server.clone();
         let tx = self.tx.clone();
         let (switches, again) = (self.switches, self.again);
         tokio::spawn(async move {
@@ -528,18 +559,27 @@ impl App {
                 })),
                 Err(e) => Msg::Failed(format!("{e:#}")),
             };
-            let _ = tx.send(Msg::From(switches, Box::new(msg))).await;
+            let _ = tx.send(Msg::From(switches, id, Box::new(msg))).await;
         });
     }
 
-    fn apply(&mut self, load: Load) {
+    fn loaded(&mut self, server: ServerId, load: Load) {
+        self.pending = self.pending.saturating_sub(1);
+        if !matches!(load, Load::Page { .. }) {
+            self.status = None;
+        }
+        self.apply(server, load);
+    }
+
+    /// What `from` sent is marked as its own here, since no backend knows which server it is.
+    fn apply(&mut self, from: ServerId, load: Load) {
         match load {
             Load::ContinueWatching(page) => {
-                self.home.continue_watching = group("Continue Watching", None, page.items);
+                self.home.continue_watching = group(from, "Continue Watching", None, page.items);
                 self.rebuild_home(home::Part::ContinueWatching);
             }
             Load::Promoted(shelves) => {
-                self.home.shelves = self.shelves_of(shelves);
+                self.home.shelves = self.shelves_of(from, shelves);
                 self.rebuild_home(home::Part::Shelves);
             }
             Load::Libraries(sections) => {
@@ -551,6 +591,7 @@ impl App {
                         key: None,
                     }];
                     rows.extend(sections.into_iter().map(|section| Row::Section {
+                        server: from,
                         key: section.id,
                         title: section.title,
                         kind: section.kind,
@@ -565,17 +606,17 @@ impl App {
                 page,
             } => {
                 let total = page.total();
-                let rows = page.items.into_iter().map(Row::Item).collect();
-                self.place(Screen::new(title, source, rows, total));
+                let rows = item_rows(from, page.items).collect();
+                self.place(Screen::new(from, title, source, rows, total));
             }
             Load::Results {
                 title,
                 source,
                 shelves,
             } => {
-                let rows = search_rows(shelves);
+                let rows = search_rows(from, shelves);
                 let total = rows.len() as i64;
-                self.place(Screen::new(title, source, rows, total));
+                self.place(Screen::new(from, title, source, rows, total));
             }
             Load::Menu {
                 title,
@@ -602,7 +643,7 @@ impl App {
                     },
                 };
                 let total = rows.len() as i64;
-                self.place(Screen::new(title, source, rows, total));
+                self.place(Screen::new(from, title, source, rows, total));
             }
             Load::Library {
                 title,
@@ -616,20 +657,20 @@ impl App {
                         continue;
                     };
                     let key = shelf.more.then_some(shelf.key).flatten();
-                    rows.extend(group(&shelf_title, key, shelf.items));
+                    rows.extend(group(from, &shelf_title, key, shelf.items));
                 }
 
                 let total = page.total();
                 let paged = page.items.len();
-                rows.extend(group(&format!("All {title}"), None, page.items));
+                rows.extend(group(from, &format!("All {title}"), None, page.items));
 
-                let mut screen = Screen::new(title, Source::Section(section), rows, total);
+                let mut screen = Screen::new(from, title, Source::Section(section), rows, total);
                 screen.paged = paged;
                 self.place(screen);
             }
             // Something else was played, stopped or asked for while this was looked up.
             Load::Chosen { asked, .. } | Load::StartAt { asked, .. } if asked != self.asked => {}
-            Load::Chosen { page, chosen, .. } => self.play_chosen(page, &chosen),
+            Load::Chosen { page, chosen, .. } => self.play_chosen(from, page, &chosen),
             Load::StartAt {
                 page, offset_ms, ..
             } => {
@@ -637,14 +678,23 @@ impl App {
                     self.status = Some("that item is not on this server".into());
                     return;
                 };
-                match playback::Request::starting_at(&self.server, item, offset_ms) {
+                let Some(server) = self.server(from) else {
+                    return;
+                };
+                match playback::Request::starting_at(server, item, offset_ms) {
                     Err(reason) => self.status = Some(reason),
-                    Ok(request) => self.launch(request),
+                    Ok(request) => self.launch(from, request),
                 }
             }
             Load::Servers(rows) => {
                 let total = rows.len() as i64;
-                self.place(Screen::new("Servers".into(), Source::Servers, rows, total));
+                self.place(Screen::new(
+                    from,
+                    "Servers".into(),
+                    Source::Servers,
+                    rows,
+                    total,
+                ));
             }
             Load::Switched {
                 server,
@@ -652,21 +702,23 @@ impl App {
                 name,
                 cast,
             } => {
-                self.server = *server;
                 self.switches += 1;
                 self.lookups = Arc::new(Semaphore::new(LOOKUPS));
-                self.server_name = Some(name.clone());
-                if self.events.is_some() {
-                    self.watch_server();
-                }
-                match (&self.server, cast) {
+                match (&*server, cast) {
                     (_, Some(cast)) => self.hold(cast),
                     (Server::Plex(_), None) => {
                         if let Some(cast) = &self.cast {
-                            cast.retarget(cast::plex::Target::new(&id, self.server.base()));
+                            cast.retarget(cast::plex::Target::new(&id, server.base()));
                         }
                     }
                     (Server::Jellyfin(_), None) => self.leave_plex_casting(),
+                }
+                self.servers = vec![Known {
+                    name: Some(name.clone()),
+                    server: Some(*server),
+                }];
+                if self.events.is_some() {
+                    self.watch_server();
                 }
                 self.marks.clear();
                 self.posters.clear();
@@ -679,7 +731,7 @@ impl App {
             Load::Again { screen, load } => {
                 if self.stack.iter().any(|open| open.id == screen) {
                     self.again = Some(screen);
-                    self.apply(*load);
+                    self.apply(from, *load);
                     self.again = None;
                 }
             }
@@ -705,7 +757,7 @@ impl App {
                     return;
                 }
                 screen.paged += page.items.len();
-                screen.rows.extend(page.items.into_iter().map(Row::Item));
+                screen.rows.extend(item_rows(from, page.items));
                 screen.refresh_view();
                 if visible && screen.filter.is_some() {
                     self.load_more();
@@ -766,23 +818,30 @@ async fn fetch(server: &Server, title: String, source: Source, size: i64) -> Res
     })
 }
 
-fn group(title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
+fn item_rows(server: ServerId, items: Vec<Item>) -> impl Iterator<Item = Row> {
+    items
+        .into_iter()
+        .map(move |item| Row::Item(Item { server, ..item }))
+}
+
+fn group(server: ServerId, title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
     if items.is_empty() {
         return Vec::new();
     }
     let mut rows = vec![Row::Header {
         title: title.into(),
-        key,
+        key: key.map(|key| (server, key)),
     }];
-    rows.extend(items.into_iter().map(Row::Item));
+    rows.extend(item_rows(server, items));
     rows
 }
 
-fn search_rows(shelves: Vec<Shelf>) -> Vec<Row> {
+fn search_rows(server: ServerId, shelves: Vec<Shelf>) -> Vec<Row> {
     shelves
         .into_iter()
         .flat_map(|shelf| {
             group(
+                server,
                 shelf.title.as_deref().unwrap_or("Results"),
                 None,
                 shelf.items,
@@ -907,13 +966,16 @@ mod tests {
 
     #[test]
     fn search_results_are_grouped_by_hub_and_empty_hubs_vanish() {
-        let rows = search_rows(shelves(
-            r#"{"MediaContainer":{"Hub":[
+        let rows = search_rows(
+            ServerId::default(),
+            shelves(
+                r#"{"MediaContainer":{"Hub":[
                 {"title":"Movies","Metadata":[]},
                 {"title":"Shows","Metadata":[{"type":"show","title":"The Bear"}]},
                 {"Metadata":[{"type":"movie","title":"Bear Island","year":1979}]}
             ]}}"#,
-        ));
+            ),
+        );
 
         let rendered: Vec<String> = rows
             .iter()
@@ -1395,7 +1457,13 @@ mod tests {
             })
             .collect();
         let mix = Source::Playlist("7".into());
-        app.stack.push(Screen::new("Mix".into(), mix, rows, 60));
+        app.stack.push(Screen::new(
+            ServerId::default(),
+            "Mix".into(),
+            mix,
+            rows,
+            60,
+        ));
         app.stack[0].select_near(55);
 
         press(&mut app, KeyCode::Char('r'));
@@ -1729,7 +1797,7 @@ mod tests {
 
         app.handle(switched_to("spare", "server-2", "http://spare:32400"));
 
-        assert_eq!(app.server.base(), "http://spare:32400");
+        assert_eq!(first_server(&app).base(), "http://spare:32400");
         assert!(app.stack.is_empty(), "screens belonged to the old server");
         assert_eq!(app.status.as_deref(), Some("on spare"));
         assert!(
@@ -1741,27 +1809,24 @@ mod tests {
     #[tokio::test]
     async fn the_server_named_is_the_one_in_use() {
         let (mut app, _rx) = test_app();
-        assert_eq!(
-            (app.backend(), app.server_name.as_deref()),
-            (Backend::Plex, None)
-        );
+        assert_eq!((app.backend(), app.server_name()), (Backend::Plex, None));
         let keiko = || Msg::Named {
             base: "http://server:32400".into(),
             name: "keiko".into(),
         };
 
         app.handle(keiko());
-        assert_eq!(app.server_name.as_deref(), Some("keiko"));
+        assert_eq!(app.server_name(), Some("keiko"));
 
         app.handle(switched_to_jellyfin("pharos", "jf-1", "http://pharos:8096"));
         assert_eq!(
-            (app.backend(), app.server_name.as_deref()),
+            (app.backend(), app.server_name()),
             (Backend::Jellyfin, Some("pharos"))
         );
 
         app.handle(keiko());
         assert_eq!(
-            app.server_name.as_deref(),
+            app.server_name(),
             Some("pharos"),
             "a late answer from the server switched away from"
         );
@@ -1875,14 +1940,14 @@ mod tests {
                     serde_json::json!({"MediaContainer":{"totalSize":51,"Metadata":[{"title":"Last"}]}}),
                 ),
                 Backend::Jellyfin => {
-                    app.server = crate::jellyfin::Server::new(
+                    let jellyfin = crate::jellyfin::Server::new(
                         crate::jellyfin::Http::new("test").unwrap(),
                         mock.uri(),
                         "server".into(),
                         "user".into(),
                         "token".into(),
-                    )
-                    .into();
+                    );
+                    app.servers[0].server = Some(jellyfin.into());
                     (
                         Mock::given(path("/Playlists/7/Items"))
                             .and(query_param("startIndex", "50")),
@@ -1896,6 +1961,7 @@ mod tests {
                 .mount(&mock)
                 .await;
             app.stack.push(Screen::new(
+                ServerId::default(),
                 "Mix".into(),
                 Source::Playlist("7".into()),
                 vec![
@@ -2240,8 +2306,16 @@ mod tests {
             .await;
 
         let (mut app, mut rx) = app_against(&slow);
-        app.open("Film".into(), Source::Children("1".into()));
-        app.open("Broken".into(), Source::Listing(Listing::new("bad path")));
+        app.open(
+            ServerId::default(),
+            "Film".into(),
+            Source::Children("1".into()),
+        );
+        app.open(
+            ServerId::default(),
+            "Broken".into(),
+            Source::Listing(Listing::new("bad path")),
+        );
         let row = |title: &str| {
             Msg::Loaded(Box::new(Load::Screen {
                 title: title.into(),
@@ -2266,6 +2340,122 @@ mod tests {
         );
         let told = app.details.get("1").and_then(|d| d.item.title.as_deref());
         assert_eq!(told, Some("From the second"));
+    }
+
+    #[tokio::test]
+    async fn a_row_of_the_second_server_leads_only_to_the_second_server() {
+        use wiremock::matchers::header;
+
+        let (first, second) = (MockServer::start().await, MockServer::start().await);
+        let shows = |ids: std::ops::Range<i64>| {
+            let shows: Vec<_> = ids
+                .map(|n| {
+                    serde_json::json!({"type": "show", "title": format!("Show {n}"),
+                        "ratingKey": n.to_string(), "thumb": "/thumb"})
+                })
+                .collect();
+            serde_json::json!({"MediaContainer": {"totalSize": 51, "Metadata": shows}})
+        };
+        let episode = serde_json::json!({"MediaContainer": {"Metadata": [
+            {"type": "episode", "title": "Pilot", "ratingKey": "90",
+             "Media": [{"Part": [{"id": 1, "key": "/library/parts/1/file.mkv"}]}]}
+        ]}});
+        let library = "/library/sections/1/all";
+        for (request, reply) in [
+            (
+                Mock::given(path("/hubs/sections/1")),
+                serde_json::json!({"MediaContainer": {}}),
+            ),
+            (
+                Mock::given(path(library)).and(header("X-Plex-Container-Start", "0")),
+                shows(0..50),
+            ),
+            (
+                Mock::given(path(library)).and(header("X-Plex-Container-Start", "50")),
+                shows(50..51),
+            ),
+            (
+                Mock::given(path("/library/sections/1/sorts")),
+                serde_json::json!({"MediaContainer": {}}),
+            ),
+            (
+                Mock::given(path("/library/metadata/50/children")),
+                episode.clone(),
+            ),
+            (Mock::given(path("/library/metadata/90")), episode),
+            (Mock::given(path("/:/scrobble")), serde_json::json!({})),
+        ] {
+            request
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+                .mount(&second)
+                .await;
+        }
+
+        let (mut app, mut rx) = app_against(&first);
+        let (other, _) = app_against(&second);
+        app.servers.extend(other.servers);
+        app.posters = Posters::halfblocks();
+        app.how.mpv.binary = "/no/such/mpv".into();
+        let [_, _, libraries] = home_loads();
+        let libraries = Msg::Loaded(Box::new(libraries));
+        app.handle(Msg::From(0, ServerId(1), Box::new(libraries)));
+
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut rx, "the library", |app| app.stack.len() == 2).await;
+        press(&mut app, KeyCode::Char('s'));
+        settle(&mut app, &mut rx, "the orderings", |app| {
+            app.stack.len() == 3
+        })
+        .await;
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::End);
+        settle(&mut app, &mut rx, "the last page", |app| {
+            labels(app).last().is_some_and(|label| label == "Show 50")
+        })
+        .await;
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut rx, "the show", |app| {
+            app.stack.len() == 3 && app.details.get("90").is_some()
+        })
+        .await;
+
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut rx, "the mark and playback", |app| {
+            app.marks.is_empty() && app.player.is_none()
+        })
+        .await;
+
+        let Msg::Playback(_, playing) = started("Pilot") else {
+            unreachable!()
+        };
+        app.handle(Msg::Playback(app.epoch, playing));
+        app.navigate(cast::Nav::Home);
+        app.open_quality();
+        app.choose_quality(Quality::Original);
+        settle(&mut app, &mut rx, "the restart", |app| app.pending == 0).await;
+
+        let requests = second.received_requests().await.expect("recorded");
+        for asked in [
+            "/library/sections/1/sorts",
+            "/library/metadata/90",
+            "/photo/:/transcode",
+            "/:/scrobble",
+            "/video/:/transcode/universal/decision",
+            "/library/metadata/1",
+        ] {
+            assert!(requests.iter().any(|r| r.url.path() == asked), "{asked}");
+        }
+        // A mark asks for home again, which is the first server's.
+        let home = [
+            "/hubs/continueWatching",
+            "/hubs/promoted",
+            "/library/sections/all",
+        ];
+        let mut requests = first.received_requests().await.expect("recorded");
+        requests.retain(|r| !home.contains(&r.url.path()));
+        assert!(requests.is_empty(), "{requests:?}");
     }
 
     #[tokio::test]
