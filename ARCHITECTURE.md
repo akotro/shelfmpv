@@ -140,8 +140,8 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/cast/plex/gdm.rs` | 151 | UDP discovery, so servers and remotes can find us |
 | `src/cast/plex/xml.rs` | 177 | The documents Plex controllers read, and the writer for them |
 | `src/cast/jellyfin.rs` | 164 | What we offer a Jellyfin server's controllers, and their commands |
-| `src/config.rs` | 36 | The on-disk config file: options only, and never written |
-| `src/state.rs` | 236 | The on-disk state file: sign-ins, and which server is in use |
+| `src/config.rs` | 36 | The on-disk config file: options only |
+| `src/state.rs` | 310 | The on-disk state file: sign-ins, and which server is in use |
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
 | `src/connect.rs` | 67 | Reaching the server in use, whichever kind it is |
@@ -883,9 +883,9 @@ building.
 ## Configuration
 
 Options and sign-ins live in separate files, so that the options can be tracked in a
-dotfiles repo. `Config` (`src/config.rs`) is the options. shelfmpv only ever reads it, and
-a missing file means the defaults. Sign-ins and choices are `State` (`src/state.rs`), which
-shelfmpv manages itself:
+dotfiles repo. `Config` (`src/config.rs`) is the options. shelfmpv only reads it, apart from
+the move described below, and a missing file means the defaults. Sign-ins and choices are
+`State` (`src/state.rs`), which shelfmpv manages itself:
 
 - a client id, which both kinds of server attribute progress to, and which therefore has to
   survive across runs and across switching between them;
@@ -908,6 +908,15 @@ Readers see either the old file or the new one. Writers lock a persistent siblin
 file with a synced temporary file in the same directory. The lock is on a separate
 file because replacement changes the state file's inode. No network request holds it.
 A stale login or switch must be retried; a stale background refresh is discarded.
+
+Up to v0.3.0 the sign-ins were in `config.json`. When there is no state file and the config
+has a `client_id`, which those versions always wrote, `State::load` moves the sign-ins over
+under the state lock. It syncs the state file before it takes the keys out of the config, so
+a crash in between loses nothing. Unknown keys and a symlink to the config are kept. A config
+that cannot be written, as in the Nix store, or that changed during the move is left as it is
+with a warning. Once a state file exists, sign-ins in the config are never merged or deleted,
+because they may belong to another account. `main` warns about them once, after logging has
+started.
 
 Settings come in three layers, each applied **field by field**, lowest to highest:
 

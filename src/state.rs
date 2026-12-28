@@ -5,7 +5,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
+
+use crate::config::Config;
+
+const SIGN_IN_KEYS: [&str; 4] = ["client_id", "server", "plex", "jellyfin"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -69,6 +74,24 @@ impl State {
         if let Some(state) = Self::read(&path)? {
             return Ok(state);
         }
+        let config = Config::path()?;
+        let options = read_options(&config)?;
+        if options.contains_key("client_id") {
+            // The cause is left out because serde quotes the offending value, which may be a token.
+            let state = Self::deserialize(&options)
+                .ok()
+                .with_context(|| format!("invalid sign-ins in {}", config.display()))?;
+            state.save(&path)?;
+            if let Err(e) = remove_sign_ins(&config, options, &path) {
+                tracing::warn!(
+                    error = format!("{e:#}"),
+                    "sign-ins were copied to {} but could not be removed from {}",
+                    path.display(),
+                    config.display()
+                );
+            }
+            return Ok(state);
+        }
         let state = Self {
             client_id: uuid::Uuid::new_v4().to_string(),
             server: None,
@@ -77,6 +100,28 @@ impl State {
         };
         state.save(&path)?;
         Ok(state)
+    }
+
+    pub fn warn_about_sign_ins_in_config() -> Result<()> {
+        if !Self::path()?.exists() {
+            return Ok(());
+        }
+        // Another process may be between its two writes. A lock that cannot be taken must not stop a read-only run.
+        let _lock = lock(&storage_path()?);
+        let config = Config::path()?;
+        let options = read_options(&config)?;
+        let left: Vec<_> = SIGN_IN_KEYS
+            .into_iter()
+            .filter(|key| options.contains_key(*key))
+            .collect();
+        if !left.is_empty() {
+            tracing::warn!(
+                "ignoring old sign-ins in {}, remove these keys from it: {}",
+                config.display(),
+                left.join(", ")
+            );
+        }
+        Ok(())
     }
 
     fn read(path: &Path) -> Result<Option<Self>> {
@@ -190,6 +235,35 @@ impl PlexAccount {
     }
 }
 
+fn read_options(config: &Path) -> Result<Map<String, Value>> {
+    match fs::read(config) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", config.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", config.display())),
+    }
+}
+
+fn remove_sign_ins(config: &Path, mut options: Map<String, Value>, state: &Path) -> Result<()> {
+    // Without this, a power cut could keep the new config but not the new state file.
+    if cfg!(unix) {
+        let state = state.canonicalize()?;
+        fs::File::open(state.parent().context("state path has no parent")?)?.sync_all()?;
+    }
+
+    let target = config.canonicalize()?;
+    ensure!(
+        read_options(&target)? == options,
+        "it changed while its sign-ins were being moved"
+    );
+    options.retain(|key, _| !SIGN_IN_KEYS.contains(&key.as_str()));
+    let json = serde_json::to_vec_pretty(&options)?;
+    replace(&target, |file| file.write_all(&json))?;
+    let _ = fs::remove_file(target.with_added_extension("lock"));
+    Ok(())
+}
+
 fn storage_path() -> Result<PathBuf> {
     let path = State::path()?;
     if path.is_symlink() {
@@ -255,5 +329,24 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(path).unwrap(), b"original");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_config_changed_during_the_move_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let state = dir.path().join("state.json");
+        let lock = dir.path().join("config.json.lock");
+        fs::write(&state, "{}").unwrap();
+        fs::write(&lock, "").unwrap();
+        fs::write(&config, r#"{ "client_id": "id", "mouse": true }"#).unwrap();
+        let moved = read_options(&config).unwrap();
+        let changed = r#"{ "client_id": "id", "mouse": false }"#;
+        fs::write(&config, changed).unwrap();
+
+        assert!(remove_sign_ins(&config, moved, &state).is_err());
+
+        assert_eq!(fs::read_to_string(&config).unwrap(), changed);
+        assert!(lock.exists());
     }
 }

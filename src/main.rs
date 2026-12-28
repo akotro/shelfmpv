@@ -251,6 +251,7 @@ async fn main() -> Result<()> {
         }
     };
     tracing::debug!("started");
+    State::warn_about_sign_ins_in_config()?;
 
     match cli.command {
         Some(Command::Login { to: LoginTo::Plex }) => login_plex().await,

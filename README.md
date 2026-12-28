@@ -121,8 +121,20 @@ discovery supports QuickConnect; passwords and API keys require an explicit URL.
 
 Tokens, the server in use and the last known address are stored in `state.json`, in
 `~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
-shelfmpv manages that file itself and never writes `config.json`, so the config file can be
-tracked in a dotfiles repo.
+shelfmpv manages that file itself. It does not write `config.json`, except for the one-time
+move below, so the config file can be tracked in a dotfiles repo.
+
+### Upgrading from v0.3.0
+
+v0.3.0 kept sign-ins in `config.json`. They move to `state.json` by themselves the first time
+a newer version needs them, and the options stay where they are.
+
+- v0.3.0 cannot read the config file afterwards.
+- Restart `shelfmpv serve` if it is running.
+- If `config.json` was ever committed to git, revoke the tokens in it, because the history
+  still has them.
+- `--config` no longer selects an account. Use `SHELFMPV_STATE` for that.
+- If shelfmpv warns about old sign-ins in the config file, remove the keys it names by hand.
 
 ## Keys
 

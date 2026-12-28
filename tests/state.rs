@@ -15,8 +15,10 @@ fn with_state_dir<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("nested").join("state.json");
     std::env::set_var("SHELFMPV_STATE", &path);
+    std::env::set_var("SHELFMPV_CONFIG", dir.path().join("config.json"));
     let result = f(&path);
     std::env::remove_var("SHELFMPV_STATE");
+    std::env::remove_var("SHELFMPV_CONFIG");
     result
 }
 
