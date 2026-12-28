@@ -659,7 +659,7 @@ fn aspect(ratio: &str) -> Option<f64> {
         width.trim().parse::<f64>().ok()?,
         height.trim().parse::<f64>().ok()?,
     );
-    (height > 0.0).then(|| width / height)
+    (height > 0.0).then_some(width / height)
 }
 
 impl From<&MediaStream> for media::Stream {
