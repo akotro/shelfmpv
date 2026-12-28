@@ -2,10 +2,8 @@ server.boot()
 if server.real:
     server.prepare()
 
-settings = server.config()
-
 with subtest("the service starts and listens for controllers"):
-    write_config(player, settings)
+    write_json(player, STATE, server.state())
     start_player(player)
     server.await_castable()
 
@@ -215,7 +213,7 @@ if server.real:
             # command reaches the one it has now.
             start_player(player, "stop")
             server.await_uncastable()
-            write_config(player, {**settings, "quality": "720 kbps"})
+            write_json(player, CONFIG, {"quality": "720 kbps"})
             start_player(player)
             server.await_castable()
             server.play(chooser)

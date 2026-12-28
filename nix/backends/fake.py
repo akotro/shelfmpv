@@ -13,7 +13,7 @@ class Server(PlexCast):
         self.machine.wait_for_open_port(32400)
 
     @override
-    def config(self) -> dict[str, object]:
+    def state(self) -> dict[str, object]:
         return {
             "client_id": "11111111-2222-3333-4444-555555555555",
             "plex": {

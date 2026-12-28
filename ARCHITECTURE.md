@@ -140,7 +140,8 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/cast/plex/gdm.rs` | 151 | UDP discovery, so servers and remotes can find us |
 | `src/cast/plex/xml.rs` | 177 | The documents Plex controllers read, and the writer for them |
 | `src/cast/jellyfin.rs` | 164 | What we offer a Jellyfin server's controllers, and their commands |
-| `src/config.rs` | 171 | The on-disk config file: sign-ins, and which server is in use |
+| `src/config.rs` | 36 | The on-disk config file: options only, and never written |
+| `src/state.rs` | 236 | The on-disk state file: sign-ins, and which server is in use |
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
 | `src/connect.rs` | 67 | Reaching the server in use, whichever kind it is |
@@ -194,7 +195,7 @@ reply prevents saving the session.
 
 A **Plex** server has to be found (`src/plex/discover.rs`):
 
-1. If the config remembers an address, token and machine ID, **probe it** (1.5s budget).
+1. If the state file remembers an address, token and machine ID, **probe it** (1.5s budget).
    Use it only if the ID matches. Rediscover in the background to keep the cache fresh.
 2. Otherwise ask plex.tv for the account's resources, pick the configured server, and
    race its addresses. Connections are **ranked** `(local, scheme, ip)` and probes run
@@ -466,8 +467,8 @@ instant as an argument so the rule is testable without waiting for it.
 Nothing about a Plex stop is attributed to a user: the notification carries a client, a
 rating key and an offset, and no account at all. So a stop by anyone on the server reaches
 us, including other people's, and including our own. Both are deliberate. Filtering our
-own out would mean matching on the client identifier, which belongs to the config file
-rather than the process, so two shelfmpv instances sharing a config would have silenced
+own out would mean matching on the client identifier, which belongs to the state file
+rather than the process, so two shelfmpv instances sharing one would have silenced
 each other. Filtering other people's out is not possible at all from what the frame says.
 
 The cost of that is bounded: another user's progress does not touch the offsets we display,
@@ -874,15 +875,17 @@ branches rather than an abstraction. On Unix, each mpv process has a socket insi
 its own mode-0700 temporary directory, removed when the player is dropped. Windows
 uses a named pipe (`\\.\pipe\shelfmpv-{id}`) (`src/mpv.rs`). The signal
 that ends a run is `SIGTERM` on Unix and the console closing on Windows (`Terminate`,
-`src/app/mod.rs`). The config file is made readable only by its owner where permissions
+`src/app/mod.rs`). The state file is made readable only by its owner where permissions
 say so, and `login` opens the browser through `xdg-open`, `open` or `rundll32`. The
 flake cross-builds the Windows binary with mingw, and `checks.windows-cross` keeps it
 building.
 
 ## Configuration
 
-The config file holds two different things. Sign-ins and choices are `Config`
-(`src/config.rs`):
+Options and sign-ins live in separate files, so that the options can be tracked in a
+dotfiles repo. `Config` (`src/config.rs`) is the options. shelfmpv only ever reads it, and
+a missing file means the defaults. Sign-ins and choices are `State` (`src/state.rs`), which
+shelfmpv manages itself:
 
 - a client id, which both kinds of server attribute progress to, and which therefore has to
   survive across runs and across switching between them;
@@ -895,13 +898,18 @@ The config file holds two different things. Sign-ins and choices are `Config`
 
 Switching is changing which server is in use, and nobody signs in again.
 
+The state file is `state.json` in the platform's state directory, or in its local data
+directory where there is no state directory (macOS and Windows). It is never in the cache
+directory, because clearing a cache must not sign anyone out. `SHELFMPV_STATE` moves it.
+`--config` does not, because that may point into a repo where tokens must not follow.
+
 Readers see either the old file or the new one. Writers lock a persistent sibling
-(`config.json.lock` by default), re-read the config, apply the change and replace the
+(`state.json.lock` by default), re-read the state, apply the change and replace the
 file with a synced temporary file in the same directory. The lock is on a separate
-file because replacement changes the config's inode. No network request holds it.
+file because replacement changes the state file's inode. No network request holds it.
 A stale login or switch must be retried; a stale background refresh is discarded.
 
-The rest is settings, in three layers, each applied **field by field**, lowest to highest:
+Settings come in three layers, each applied **field by field**, lowest to highest:
 
 ```
 config file  ──►  environment  ──►  command line

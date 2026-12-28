@@ -37,9 +37,10 @@ in
 
       This is a user service, not a system one: playing something opens an mpv window,
       so it has to belong to the graphical session that owns a screen to draw on. It
-      reads the same `~/.config/shelfmpv/config.json` the terminal UI does, so sign in
-      once with `shelfmpv login plex` or `shelfmpv login jellyfin` before starting it - until then the service fails and
-      retries, because there is no server to talk to
+      shares the terminal UI's settings in `~/.config/shelfmpv/config.json` and its
+      sign-ins in `~/.local/state/shelfmpv/state.json`, so sign in once with
+      `shelfmpv login plex` or `shelfmpv login jellyfin` before starting it - until then
+      the service fails and retries, because there is no server to talk to
     '';
 
     package = lib.mkOption {

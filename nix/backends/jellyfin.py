@@ -187,7 +187,7 @@ class Server(Backend):
         )
 
     @override
-    def config(self) -> dict[str, object]:
+    def state(self) -> dict[str, object]:
         answer = self.sign_in(PLAYER)
         public = cast(PublicInfo, self.get("/System/Info/Public"))
         return {

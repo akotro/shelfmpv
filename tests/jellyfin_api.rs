@@ -1,5 +1,4 @@
 use serde_json::json;
-use shelfmpv::config::{Chosen, Config, JellyfinServer, PlexAccount};
 use shelfmpv::connect::{reach, Reached};
 use shelfmpv::event::{Narrowing, Refine};
 use shelfmpv::jellyfin::{auth, Http, Server};
@@ -8,6 +7,7 @@ use shelfmpv::media::{
     Art, Choice, Follow, Kind, Letter, Listing, Method, Page, Pick, Queue, Wanted,
 };
 use shelfmpv::quality::Quality;
+use shelfmpv::state::{self, Chosen, JellyfinServer, PlexAccount};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -593,8 +593,8 @@ async fn a_token_is_only_rejected_by_the_server_saying_so() {
     assert!(auth::validate(&http(), &stub.uri(), "T").await.is_err());
 }
 
-fn signed_in_to(stub: &MockServer, id: &str) -> Config {
-    Config {
+fn signed_in_to(stub: &MockServer, id: &str) -> state::State {
+    state::State {
         client_id: "test-client".into(),
         server: Some(Chosen::Jellyfin(id.into())),
         plex: PlexAccount::default(),
@@ -605,8 +605,6 @@ fn signed_in_to(stub: &MockServer, id: &str) -> Config {
             user_id: "u1".into(),
             token: "TOKEN".into(),
         }],
-        cast: Default::default(),
-        settings: Default::default(),
     }
 }
 
@@ -615,10 +613,10 @@ async fn jellyfin_login_reuses_a_token_only_at_the_saved_base() {
     let saved = MockServer::start().await;
     let moved = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config.json");
-    let mut cfg = signed_in_to(&saved, "5e33");
-    cfg.jellyfin[0].base.push_str("/proxy");
-    std::fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let state = dir.path().join("state.json");
+    let mut signed_in = signed_in_to(&saved, "5e33");
+    signed_in.jellyfin[0].base.push_str("/proxy");
+    std::fs::write(&state, serde_json::to_vec(&signed_in).unwrap()).unwrap();
 
     for (stub, prefix, trusted) in [
         (&saved, "/proxy", true),
@@ -639,14 +637,15 @@ async fn jellyfin_login_reuses_a_token_only_at_the_saved_base() {
             .await;
         let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
             .args(["login", "jellyfin", &format!("{}{prefix}/", stub.uri())])
-            .env("SHELFMPV_CONFIG", &config)
+            .env("SHELFMPV_CONFIG", dir.path().join("config.json"))
+            .env("SHELFMPV_STATE", &state)
             .output()
             .await
             .unwrap();
         assert_eq!(result.status.success(), trusted);
         assert_eq!(
-            serde_json::from_slice::<Config>(&std::fs::read(&config).unwrap()).unwrap(),
-            cfg
+            serde_json::from_slice::<state::State>(&std::fs::read(&state).unwrap()).unwrap(),
+            signed_in
         );
     }
 }
@@ -679,9 +678,9 @@ async fn a_changed_jellyfin_identity_during_login_does_not_replace_the_saved_ses
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config.json");
+    let state = dir.path().join("state.json");
     let saved = serde_json::to_vec(&signed_in_to(&stub, "5e33")).unwrap();
-    std::fs::write(&config, &saved).unwrap();
+    std::fs::write(&state, &saved).unwrap();
     let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
         .args([
             "login",
@@ -692,13 +691,14 @@ async fn a_changed_jellyfin_identity_during_login_does_not_replace_the_saved_ses
             "--password",
             "test",
         ])
-        .env("SHELFMPV_CONFIG", &config)
+        .env("SHELFMPV_CONFIG", dir.path().join("config.json"))
+        .env("SHELFMPV_STATE", &state)
         .output()
         .await
         .unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("identity changed"));
-    assert_eq!(std::fs::read(config).unwrap(), saved);
+    assert_eq!(std::fs::read(state).unwrap(), saved);
 }
 
 #[tokio::test]

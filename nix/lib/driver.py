@@ -2,7 +2,8 @@ import json
 from collections.abc import Callable
 from typing import Required, TypedDict, cast
 
-HOME = "/home/alice/.config/shelfmpv"
+CONFIG = "/home/alice/.config/shelfmpv/config.json"
+STATE = "/home/alice/.local/state/shelfmpv/state.json"
 
 
 class Entry(TypedDict, total=False):
@@ -32,12 +33,10 @@ class Reply(TypedDict, total=False):
     data: object
 
 
-def write_config(machine: BaseMachine, config: dict[str, object]) -> None:
-    machine.succeed(f"mkdir -p {HOME}")
-    machine.succeed(
-        f"cat > {HOME}/config.json << 'EOF'\n" + json.dumps(config, indent=2) + "\nEOF"
-    )
-    machine.succeed("chown -R alice:users /home/alice/.config")
+def write_json(machine: BaseMachine, path: str, data: dict[str, object]) -> None:
+    machine.succeed(f"mkdir -p $(dirname {path})")
+    machine.succeed(f"cat > {path} << 'EOF'\n" + json.dumps(data, indent=2) + "\nEOF")
+    machine.succeed("chown -R alice:users /home/alice")
 
 
 def start_player(machine: BaseMachine, verb: str = "start") -> None:

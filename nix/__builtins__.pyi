@@ -11,6 +11,8 @@ from typing import cast as cast
 from lib.backend import OFF as OFF
 from lib.backend import Backend as Backend
 from lib.backend import PlexCast as PlexCast
+from lib.driver import CONFIG as CONFIG
+from lib.driver import STATE as STATE
 from lib.driver import Entry as Entry
 from lib.driver import await_mpv as await_mpv
 from lib.driver import await_mpv_chosen as await_mpv_chosen
@@ -27,7 +29,7 @@ from lib.driver import mpv_position as mpv_position
 from lib.driver import mpv_set as mpv_set
 from lib.driver import mpv_tracks as mpv_tracks
 from lib.driver import start_player as start_player
-from lib.driver import write_config as write_config
+from lib.driver import write_json as write_json
 from test_driver.machine import BaseMachine as BaseMachine
 from test_driver.machine import QemuMachine as QemuMachine
 

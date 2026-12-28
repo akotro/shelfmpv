@@ -1,7 +1,7 @@
 use anyhow::Result;
-use shelfmpv::config::{Config, PlexAccount};
 use shelfmpv::connect::{reach, Reached};
 use shelfmpv::plex::Http;
+use shelfmpv::state::{PlexAccount, State};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -11,8 +11,8 @@ fn http(plex_tv: &MockServer) -> Http {
         .with_plex_tv(plex_tv.uri())
 }
 
-fn config(server_uri: Option<&str>, server_token: Option<&str>) -> Config {
-    Config {
+fn signed_in(server_uri: Option<&str>, server_token: Option<&str>) -> State {
+    State {
         client_id: "test-client".into(),
         server: None,
         plex: PlexAccount {
@@ -22,8 +22,6 @@ fn config(server_uri: Option<&str>, server_token: Option<&str>) -> Config {
             server_token: server_token.map(str::to_string),
         },
         jellyfin: Vec::new(),
-        cast: Default::default(),
-        settings: Default::default(),
     }
 }
 
@@ -77,8 +75,8 @@ async fn a_remembered_address_is_used_without_asking_plex_tv() {
     identity_ok(&server).await;
     let plex_tv = MockServer::start().await;
 
-    let cfg = config(Some(&server.uri()), Some("SERVER"));
-    let reached = reach(&http(&plex_tv), &cfg).await.expect("reaches");
+    let state = signed_in(Some(&server.uri()), Some("SERVER"));
+    let reached = reach(&http(&plex_tv), &state).await.expect("reaches");
 
     match reached {
         Reached::Cache(found) => assert_eq!(found.base(), server.uri()),
@@ -100,8 +98,8 @@ async fn a_cached_identity_probe_never_carries_the_token() {
     identity_ok(&server).await;
     let plex_tv = MockServer::start().await;
 
-    let cfg = config(Some(&server.uri()), Some("SERVER"));
-    reach(&http(&plex_tv), &cfg).await.expect("reaches");
+    let state = signed_in(Some(&server.uri()), Some("SERVER"));
+    reach(&http(&plex_tv), &state).await.expect("reaches");
 
     let probe = &server.received_requests().await.expect("recorded")[0];
     assert!(!probe.headers.contains_key("X-Plex-Token"));
@@ -121,8 +119,8 @@ async fn a_different_server_at_the_cached_address_triggers_rediscovery() {
     let plex_tv = MockServer::start().await;
     one_server(&plex_tv, &right.uri()).await;
 
-    let cfg = config(Some(&old.uri()), Some("OLD"));
-    let reached = reach(&http(&plex_tv), &cfg).await.unwrap();
+    let state = signed_in(Some(&old.uri()), Some("OLD"));
+    let reached = reach(&http(&plex_tv), &state).await.unwrap();
     assert!(matches!(reached, Reached::Discovery { server, .. } if server.base() == right.uri()));
     let requests = old.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
@@ -137,9 +135,9 @@ async fn a_cache_without_a_saved_identity_is_not_probed() {
     identity_ok(&right).await;
     let plex_tv = MockServer::start().await;
     one_server(&plex_tv, &right.uri()).await;
-    let mut cfg = config(Some(&old.uri()), Some("OLD"));
-    cfg.plex.server_id = None;
-    let reached = reach(&http(&plex_tv), &cfg).await.unwrap();
+    let mut state = signed_in(Some(&old.uri()), Some("OLD"));
+    state.plex.server_id = None;
+    let reached = reach(&http(&plex_tv), &state).await.unwrap();
     assert!(
         matches!(reached, Reached::Discovery { server, id, .. } if server.base() == right.uri() && id == "server-id")
     );
@@ -153,8 +151,8 @@ async fn a_stale_remembered_address_falls_back_to_plex_tv() {
     let plex_tv = MockServer::start().await;
     one_server(&plex_tv, &moved_to.uri()).await;
 
-    let cfg = config(Some(DEAD), Some("OLD"));
-    let reached = reach(&http(&plex_tv), &cfg).await.expect("rediscovers");
+    let state = signed_in(Some(DEAD), Some("OLD"));
+    let reached = reach(&http(&plex_tv), &state).await.expect("rediscovers");
 
     match reached {
         Reached::Discovery { server, token, .. } => {
@@ -176,7 +174,7 @@ async fn with_nothing_remembered_the_address_comes_from_plex_tv() {
     let plex_tv = MockServer::start().await;
     one_server(&plex_tv, &server.uri()).await;
 
-    let reached = reach(&http(&plex_tv), &config(None, None))
+    let reached = reach(&http(&plex_tv), &signed_in(None, None))
         .await
         .expect("discovers");
 
@@ -194,8 +192,8 @@ async fn an_address_without_its_token_is_not_reused() {
     let plex_tv = MockServer::start().await;
     one_server(&plex_tv, &server.uri()).await;
 
-    let cfg = config(Some(&server.uri()), None);
-    let reached = reach(&http(&plex_tv), &cfg).await.expect("discovers");
+    let state = signed_in(Some(&server.uri()), None);
+    let reached = reach(&http(&plex_tv), &state).await.expect("discovers");
 
     assert!(
         matches!(reached, Reached::Discovery { .. }),
@@ -217,7 +215,7 @@ async fn a_configured_server_that_has_left_the_account_is_reported() {
     )
     .await;
 
-    let failure = failed(reach(&http(&plex_tv), &config(None, None)).await);
+    let failure = failed(reach(&http(&plex_tv), &signed_in(None, None)).await);
 
     assert!(
         failure.contains("saved server server-id is no longer available"),
@@ -230,10 +228,10 @@ async fn signing_in_with_no_servers_says_so() {
     let plex_tv = MockServer::start().await;
     resources(&plex_tv, serde_json::json!([])).await;
 
-    let mut cfg = config(None, None);
-    cfg.plex.server_id = None;
+    let mut state = signed_in(None, None);
+    state.plex.server_id = None;
 
-    let failure = failed(reach(&http(&plex_tv), &cfg).await);
+    let failure = failed(reach(&http(&plex_tv), &state).await);
 
     assert!(
         failure.contains("no servers on this account"),
@@ -253,10 +251,10 @@ async fn several_servers_and_no_choice_asks_the_user_to_pick() {
     )
     .await;
 
-    let mut cfg = config(None, None);
-    cfg.plex.server_id = None;
+    let mut state = signed_in(None, None);
+    state.plex.server_id = None;
 
-    let failure = failed(reach(&http(&plex_tv), &cfg).await);
+    let failure = failed(reach(&http(&plex_tv), &state).await);
 
     assert!(
         failure.contains("use-server"),
@@ -268,10 +266,10 @@ async fn several_servers_and_no_choice_asks_the_user_to_pick() {
 async fn reaching_out_at_all_requires_being_signed_in() {
     let plex_tv = MockServer::start().await;
 
-    let mut cfg = config(None, None);
-    cfg.plex.token = None;
+    let mut state = signed_in(None, None);
+    state.plex.token = None;
 
-    let failure = failed(reach(&http(&plex_tv), &cfg).await);
+    let failure = failed(reach(&http(&plex_tv), &state).await);
 
     assert!(
         failure.contains("shelfmpv login"),

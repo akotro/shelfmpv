@@ -94,8 +94,8 @@ fn changed(frame: &str) -> Option<News> {
 
     match kind {
         // Our own sessions are deliberately not filtered out: the client identifier comes
-        // from the config file, not the process, so another shelfmpv instance sharing the
-        // config is indistinguishable from us here.
+        // from the state file, not the process, so another shelfmpv instance sharing the
+        // state is indistinguishable from us here.
         "playing" => match data["PlaySessionStateNotification"]["state"] == "stopped" {
             true => Some(News::Settled),
             false => Some(News::Playing),

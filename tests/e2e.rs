@@ -19,11 +19,11 @@ struct Session {
 }
 
 impl Session {
-    fn start(config: &std::path::Path, plex_tv: &str) -> Self {
-        Self::start_with(config, plex_tv, &[])
+    fn start(state: &std::path::Path, plex_tv: &str) -> Self {
+        Self::start_with(state, plex_tv, &[])
     }
 
-    fn start_with(config: &std::path::Path, plex_tv: &str, extra: &[&str]) -> Self {
+    fn start_with(state: &std::path::Path, plex_tv: &str, extra: &[&str]) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -35,7 +35,8 @@ impl Session {
 
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_shelfmpv"));
         command.args(extra);
-        command.env("SHELFMPV_CONFIG", config);
+        command.env("SHELFMPV_CONFIG", state.with_file_name("config.json"));
+        command.env("SHELFMPV_STATE", state);
         command.env("SHELFMPV_PLEX_TV", plex_tv);
         command.env("TERM", "xterm-256color");
         command.env("SHELFMPV_LOG", "off");
@@ -44,7 +45,7 @@ impl Session {
         // Nothing answers a graphics query on this pty: the probe would sit there
         // swallowing the keystrokes the test sends.
         command.env("SHELFMPV_POSTERS", "0");
-        command.cwd(config.parent().expect("config has a parent"));
+        command.cwd(state.parent().expect("state has a parent"));
 
         let child = pair.slave.spawn_command(command).expect("spawn shelfmpv");
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
@@ -307,17 +308,17 @@ async fn fake_plex() -> MockServer {
     stub
 }
 
-fn signed_in_config(dir: &std::path::Path) -> std::path::PathBuf {
-    let path = dir.join("config.json");
+fn signed_in_state(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("state.json");
     std::fs::write(
         &path,
         serde_json::to_vec_pretty(&serde_json::json!({
             "client_id": "e2e-client",
             "plex": { "token": "ACCOUNT_TOKEN", "server_id": "SERVER-1" }
         }))
-        .expect("serialise config"),
+        .expect("serialise state"),
     )
-    .expect("write config");
+    .expect("write state");
     path
 }
 
@@ -325,9 +326,9 @@ fn signed_in_config(dir: &std::path::Path) -> std::path::PathBuf {
 async fn browse_drill_down_search_and_quit() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
-    let mut session = Session::start(&config, &stub.uri());
+    let mut session = Session::start(&state, &stub.uri());
 
     let home = session.wait_for_all(&["CONTINUE WATCHING", "RECENTLY ADDED", "LIBRARIES"]);
     assert!(home.contains("Andor - S01E04 - Reckoning"), "{home}");
@@ -388,9 +389,9 @@ async fn browse_drill_down_search_and_quit() {
 async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
-    let mut session = Session::start(&config, &stub.uri());
+    let mut session = Session::start(&state, &stub.uri());
     let home = session.wait_for_all(&["CONTINUE WATCHING", "RECENTLY ADDED", "LIBRARIES"]);
 
     let row = home
@@ -439,9 +440,9 @@ async fn a_click_opens_the_row_it_landed_on_and_the_right_button_backs_out() {
 async fn a_player_that_will_not_start_is_reported_without_taking_the_ui_down() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
-    let mut session = Session::start(&config, &stub.uri());
+    let mut session = Session::start(&state, &stub.uri());
     session.wait_for("Andor - S01E04 - Reckoning");
 
     session.send("\r");
@@ -460,11 +461,11 @@ async fn a_player_that_will_not_start_is_reported_without_taking_the_ui_down() {
 async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
     let logs = dir.path().join("shelfmpv.log");
 
     let mut session = Session::start_with(
-        &config,
+        &state,
         &stub.uri(),
         &[
             "--log",
@@ -501,9 +502,9 @@ async fn a_chatty_run_writes_its_logs_to_a_file_and_not_over_the_screen() {
 async fn the_browser_stops_cleanly_on_sigterm() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
-    let mut session = Session::start(&config, &stub.uri());
+    let mut session = Session::start(&state, &stub.uri());
     session.wait_for("Andor - S01E04 - Reckoning");
 
     let pid = session.child.process_id().expect("the browser has a pid");
@@ -526,9 +527,9 @@ async fn an_unreachable_server_fails_before_the_ui_starts() {
         .await;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
-    let mut session = Session::start(&config, &stub.uri());
+    let mut session = Session::start(&state, &stub.uri());
     let code = session.wait_for_exit();
 
     assert_ne!(code, 0, "a missing server should be a failure");
@@ -540,11 +541,11 @@ async fn an_unreachable_server_fails_before_the_ui_starts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_signed_out_config_says_how_to_sign_in() {
+async fn a_signed_out_state_says_how_to_sign_in() {
     let stub = MockServer::start().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("config.json");
-    std::fs::write(&path, br#"{"client_id":"e2e-client"}"#).expect("write config");
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, br#"{"client_id":"e2e-client"}"#).expect("write state");
 
     let mut session = Session::start(&path, &stub.uri());
     assert_ne!(session.wait_for_exit(), 0);
@@ -607,11 +608,11 @@ fn wait_for_file(path: &std::path::Path) -> String {
 async fn the_player_and_its_arguments_come_from_the_command_line() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
     let (player, record) = recording_player(dir.path());
 
     let mut session = Session::start_with(
-        &config,
+        &state,
         &stub.uri(),
         &[
             "--mpv",
@@ -644,9 +645,9 @@ async fn the_player_and_its_arguments_come_from_the_command_line() {
 async fn an_unreadable_log_filter_is_refused_at_startup() {
     let stub = MockServer::start().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
-    let mut session = Session::start_with(&config, &stub.uri(), &["--log", "shelfmpv=notalevel"]);
+    let mut session = Session::start_with(&state, &stub.uri(), &["--log", "shelfmpv=notalevel"]);
 
     assert_ne!(session.wait_for_exit(), 0);
     let output = session.output();
@@ -658,7 +659,7 @@ async fn an_unreadable_log_filter_is_refused_at_startup() {
 async fn headless_plays_what_a_controller_sends_it() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
     let (player, record) = recording_player(dir.path());
     let log = dir.path().join("stderr");
 
@@ -668,7 +669,8 @@ async fn headless_plays_what_a_controller_sends_it() {
             .args(["--cast-bind", "127.0.0.1", "--cast-port", "0"])
             .arg("--mpv")
             .arg(&player)
-            .env("SHELFMPV_CONFIG", &config)
+            .env("SHELFMPV_CONFIG", dir.path().join("config.json"))
+            .env("SHELFMPV_STATE", &state)
             .env("SHELFMPV_PLEX_TV", stub.uri())
             .stderr(std::fs::File::create(&log).expect("create log"))
             // Stdout must not be inherited: an orphan holding cargo's output pipe open hangs the run.
@@ -743,11 +745,12 @@ impl Drop for Headless {
 async fn headless_with_casting_turned_off_says_so_rather_than_sitting_there() {
     let stub = fake_plex().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = signed_in_config(dir.path());
+    let state = signed_in_state(dir.path());
 
     let done = std::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
         .args(["serve", "--no-cast"])
-        .env("SHELFMPV_CONFIG", &config)
+        .env("SHELFMPV_CONFIG", dir.path().join("config.json"))
+        .env("SHELFMPV_STATE", &state)
         .env("SHELFMPV_PLEX_TV", stub.uri())
         .output()
         .expect("run shelfmpv serve");

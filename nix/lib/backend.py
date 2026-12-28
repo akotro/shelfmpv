@@ -31,7 +31,7 @@ class Backend:
     def boot(self) -> None:
         raise self.unanswerable("be booted")
 
-    def config(self) -> dict[str, object]:
+    def state(self) -> dict[str, object]:
         raise self.unanswerable("be signed in to")
 
     def prepare(self) -> None:

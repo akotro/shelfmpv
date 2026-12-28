@@ -356,12 +356,12 @@ mod tests {
     }
 
     #[test]
-    fn a_config_file_with_nothing_to_say_about_casting_is_written_back_empty() {
+    fn a_layer_with_nothing_to_say_about_casting_mentions_no_setting() {
         let written = serde_json::to_string(&Options::default()).unwrap();
 
         assert_eq!(
             written, "{}",
-            "absent settings should not be written as nulls"
+            "a null would count as mentioning the setting"
         );
     }
 

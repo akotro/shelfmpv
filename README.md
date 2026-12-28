@@ -119,8 +119,10 @@ discovery supports QuickConnect; passwords and API keys require an explicit URL.
 
 `shelfmpv servers` lists signed in servers, and `shelfmpv use-server` switches between them.
 
-Tokens, the server in use and the last known address are stored in `shelfmpv/config.json`
-in your platform's config directory.
+Tokens, the server in use and the last known address are stored in `state.json`, in
+`~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
+shelfmpv manages that file itself and never writes `config.json`, so the config file can be
+tracked in a dotfiles repo.
 
 ## Keys
 
@@ -173,6 +175,7 @@ Option precedence is taken from the config file, then environment vars, then com
 | Setting             | Command line               | Environment        | Default             |
 | ------------------- | -------------------------- | ------------------ | ------------------- |
 | config file         | `--config`                 | `SHELFMPV_CONFIG`   | platform config dir |
+| state file (sign-ins) | none                     | `SHELFMPV_STATE`    | platform state dir  |
 | player              | `--mpv`                    | `SHELFMPV_MPV`      | `mpv` from path     |
 | extra mpv arguments | `--mpv-arg` (repeat)       | `SHELFMPV_MPV_ARGS` | none                |
 | artwork             | `--posters`/`--no-posters` | `SHELFMPV_POSTERS`  | on                  |
@@ -212,6 +215,7 @@ shelfmpv --mpv-arg --vo=gpu-next --mpv-arg --profile=fast
 
 ```
 config file  /home/$USER/.config/shelfmpv/config.json
+state file   /home/$USER/.local/state/shelfmpv/state.json
 server       https://192-168-1-10.<hash>.plex.direct:32400
 
 hide_shelves       home.ondeck                                   default
@@ -300,8 +304,9 @@ The flake exports a module that runs the cast target as a service.
 }
 ```
 
-It is a **user** service, bound to `graphical-session.target`. It reads the same
-`~/.config/shelfmpv/config.json` the terminal UI does, so sign in once with
+It is a **user** service, bound to `graphical-session.target`. It shares the
+terminal UI's settings in `~/.config/shelfmpv/config.json` and its sign-ins in
+`~/.local/state/shelfmpv/state.json`, so sign in once with
 `shelfmpv login plex` or `shelfmpv login jellyfin` before starting it - until then the service fails and retries.
 
 | Option | Default | What it does |

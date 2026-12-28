@@ -414,13 +414,16 @@ async fn a_new_plex_login_drops_the_old_server_credentials_even_for_the_same_ser
     }
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.json");
-    std::fs::write(&config, serde_json::json!({
+    std::fs::write(&config, r#"{ "mouse":false }"#).unwrap();
+    let state = dir.path().join("state.json");
+    std::fs::write(&state, serde_json::json!({
         "client_id": "client", "server": {"kind": "plex"},
         "plex": {"token": "OLD", "server_id": "same", "server_uri": "http://old", "server_token": "STALE"}
     }).to_string()).unwrap();
     let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
         .args(["login", "plex"])
         .env("SHELFMPV_CONFIG", &config)
+        .env("SHELFMPV_STATE", &state)
         .env("SHELFMPV_PLEX_TV", stub.uri())
         .env("PATH", dir.path())
         .output()
@@ -431,11 +434,12 @@ async fn a_new_plex_login_drops_the_old_server_credentials_even_for_the_same_ser
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let cfg: shelfmpv::config::Config =
-        serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
-    assert_eq!(cfg.plex.token().unwrap(), "NEW");
-    assert_eq!(cfg.plex.server_id.as_deref(), Some("same"));
-    assert!(cfg.plex.connection().is_none());
+    assert_eq!(std::fs::read(config).unwrap(), br#"{ "mouse":false }"#);
+    let state: shelfmpv::state::State =
+        serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap();
+    assert_eq!(state.plex.token().unwrap(), "NEW");
+    assert_eq!(state.plex.server_id.as_deref(), Some("same"));
+    assert!(state.plex.connection().is_none());
 }
 
 #[tokio::test]

@@ -219,7 +219,7 @@ pub(crate) fn plex_resources() -> Vec<crate::plex::client::Resource> {
     ]
 }
 
-pub(crate) fn signed_in(in_use: serde_json::Value) -> Config {
+pub(crate) fn signed_in(in_use: serde_json::Value) -> State {
     serde_json::from_value(serde_json::json!({
         "client_id": "test-client",
         "server": in_use,
@@ -229,12 +229,12 @@ pub(crate) fn signed_in(in_use: serde_json::Value) -> Config {
             "user_id": "u", "token": "t",
         }],
     }))
-    .expect("config parses")
+    .expect("state parses")
 }
 
 pub(crate) fn server_list() -> Msg {
-    let cfg = signed_in(serde_json::json!({ "kind": "plex" }));
-    let rows = super::servers(&cfg, Some(Ok(plex_resources()))).expect("servers listed");
+    let state = signed_in(serde_json::json!({ "kind": "plex" }));
+    let rows = super::servers(&state, Some(Ok(plex_resources()))).expect("servers listed");
     Msg::Loaded(Box::new(Load::Servers(rows)))
 }
 

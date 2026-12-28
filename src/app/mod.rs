@@ -5,7 +5,6 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::cast;
-use crate::config::Config;
 use crate::details::{Detail, Details};
 use crate::event::{Epoch, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
 use crate::media::{Choice, Facet, Item, Letter, Listing, PageItems, Shelf, Sort};
@@ -15,6 +14,7 @@ use crate::plex::{self, Http, Page};
 use crate::quality::{Quality, LADDER};
 use crate::screen::{Backend, Pick, Prompt, PromptKind, Row, Screen};
 use crate::server::Server;
+use crate::state::State;
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
@@ -199,7 +199,7 @@ impl App {
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
             Msg::Input(Event::Mouse(mouse)) => self.on_mouse(mouse),
             Msg::Input(_) => {}
-            // Only a switch is still wanted from a server left behind: the config names it.
+            // Only a switch is still wanted from a server left behind: the state file names it.
             Msg::From(switches, load) => {
                 let switched =
                     matches!(&*load, Msg::Loaded(load) if matches!(**load, Load::Switched { .. }));
@@ -349,12 +349,12 @@ impl App {
             return;
         }
         self.spawn(|_| async move {
-            let cfg = Config::load()?;
-            let plex = match cfg.plex.token.as_deref() {
-                Some(token) => Some(Http::new(&cfg.client_id)?.resources(token).await),
+            let state = State::load()?;
+            let plex = match state.plex.token.as_deref() {
+                Some(token) => Some(Http::new(&state.client_id)?.resources(token).await),
                 None => None,
             };
-            Ok(Load::Servers(servers(&cfg, plex)?))
+            Ok(Load::Servers(servers(&state, plex)?))
         });
     }
 
@@ -368,10 +368,10 @@ impl App {
         let targeting = self.plex_target.is_some();
         let tx = self.tx.clone();
         self.spawn(move |_| async move {
-            let cfg = Config::load()?;
-            let mut next = cfg.clone();
+            let state = State::load()?;
+            let mut next = state.clone();
             let (server, cast) = reach(&mut next, kind, &id, casting, targeting, tx).await?;
-            cfg.update(|current| {
+            state.update(|current| {
                 current.server = next.server;
                 if kind == Backend::Plex {
                     current.plex = next.plex;
@@ -822,7 +822,7 @@ pub use mouse::Hits;
 mod playing;
 mod remote;
 async fn reach(
-    cfg: &mut Config,
+    state: &mut State,
     kind: Backend,
     id: &str,
     casting: Option<cast::plex::Setup>,
@@ -831,10 +831,10 @@ async fn reach(
 ) -> Result<(Server, Option<cast::plex::Cast>)> {
     match kind {
         Backend::Plex => {
-            cfg.choose_plex(id);
-            let http = Http::new(&cfg.client_id)?;
-            let (server, token) = plex::discover::discover(&http, &cfg.plex).await?;
-            cfg.plex.cache_connection(&server.base, &token);
+            state.choose_plex(id);
+            let http = Http::new(&state.client_id)?;
+            let (server, token) = plex::discover::discover(&http, &state.plex).await?;
+            state.plex.cache_connection(&server.base, &token);
             let Some(setup) = casting.filter(|_| !targeting) else {
                 return Ok((server.into(), None));
             };
@@ -843,22 +843,22 @@ async fn reach(
             Ok((server.into(), cast))
         }
         Backend::Jellyfin => {
-            let known = (cfg.jellyfin.iter())
+            let known = (state.jellyfin.iter())
                 .find(|known| known.id == id)
                 .cloned()
                 .context("that Jellyfin server is no longer signed in to")?;
-            let mut server = crate::connect::jellyfin(cfg, &known).await?;
+            let mut server = crate::connect::jellyfin(state, &known).await?;
             if let Some(setup) = &casting {
                 server = server.castable(&setup.player.name);
             }
-            cfg.choose_jellyfin(known);
+            state.choose_jellyfin(known);
             Ok((Server::Jellyfin(server), None))
         }
     }
 }
 
-fn servers(cfg: &Config, plex: Option<Result<Vec<plex::client::Resource>>>) -> Result<Vec<Row>> {
-    let jellyfin_in_use = cfg.chosen_jellyfin().map(|known| known.id.as_str());
+fn servers(state: &State, plex: Option<Result<Vec<plex::client::Resource>>>) -> Result<Vec<Row>> {
+    let jellyfin_in_use = state.chosen_jellyfin().map(|known| known.id.as_str());
     let mut rows = Vec::new();
     match plex {
         Some(Ok(resources)) => rows.extend(
@@ -868,17 +868,17 @@ fn servers(cfg: &Config, plex: Option<Result<Vec<plex::client::Resource>>>) -> R
                 .map(|resource| Row::Server {
                     kind: Backend::Plex,
                     current: jellyfin_in_use.is_none()
-                        && cfg.plex.server_id.as_deref()
+                        && state.plex.server_id.as_deref()
                             == Some(resource.client_identifier.as_str()),
                     id: resource.client_identifier,
                     name: resource.name,
                 }),
         ),
-        Some(Err(e)) if cfg.jellyfin.is_empty() => return Err(e),
+        Some(Err(e)) if state.jellyfin.is_empty() => return Err(e),
         Some(Err(e)) => tracing::warn!("plex.tv did not say which servers there are: {e:#}"),
         None => {}
     }
-    rows.extend(cfg.jellyfin.iter().map(|known| Row::Server {
+    rows.extend(state.jellyfin.iter().map(|known| Row::Server {
         kind: Backend::Jellyfin,
         current: jellyfin_in_use == Some(known.id.as_str()),
         id: known.id.clone(),
@@ -1645,8 +1645,8 @@ mod tests {
 
     #[test]
     fn jellyfin_servers_are_listed_beside_plex_ones_and_can_be_the_one_in_use() {
-        let cfg = signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" }));
-        let rows = servers(&cfg, Some(Ok(plex_resources()))).unwrap();
+        let state = signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" }));
+        let rows = servers(&state, Some(Ok(plex_resources()))).unwrap();
 
         use Backend::{Jellyfin, Plex};
         assert_eq!(kinds(&rows), vec![Plex, Plex, Jellyfin]);
@@ -1659,11 +1659,11 @@ mod tests {
 
     #[test]
     fn plex_tv_not_answering_costs_only_the_plex_servers() {
-        let cfg = signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" }));
-        let rows = servers(&cfg, Some(Err(anyhow::anyhow!("plex.tv is down")))).unwrap();
+        let state = signed_in(serde_json::json!({ "kind": "jellyfin", "id": "jf-1" }));
+        let rows = servers(&state, Some(Err(anyhow::anyhow!("plex.tv is down")))).unwrap();
         assert_eq!(kinds(&rows), vec![Backend::Jellyfin]);
 
-        let mut plex_only = cfg;
+        let mut plex_only = state;
         plex_only.jellyfin.clear();
         let refused = servers(&plex_only, Some(Err(anyhow::anyhow!("plex.tv is down"))));
         assert!(
@@ -1683,9 +1683,9 @@ mod tests {
 
     #[test]
     fn signed_in_nowhere_says_how_to_sign_in() {
-        let mut cfg = signed_in(serde_json::json!(null));
-        cfg.jellyfin.clear();
-        let Err(error) = servers(&cfg, None) else {
+        let mut state = signed_in(serde_json::json!(null));
+        state.jellyfin.clear();
+        let Err(error) = servers(&state, None) else {
             panic!("nothing to list should be an error");
         };
         let error = error.to_string();
@@ -1834,12 +1834,12 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let mut cfg = signed_in(serde_json::json!({ "kind": "plex" }));
-        cfg.jellyfin[0].base = mock.uri();
+        let mut state = signed_in(serde_json::json!({ "kind": "plex" }));
+        state.jellyfin[0].base = mock.uri();
         let (tx, _rx) = mpsc::channel(4);
 
         let (server, cast) = reach(
-            &mut cfg,
+            &mut state,
             Backend::Jellyfin,
             "jf-1",
             Some(loopback()),
@@ -1851,11 +1851,11 @@ mod tests {
         assert!(server.relays_casting());
         assert!(cast.is_none(), "Jellyfin needs no target of our own");
         assert_eq!(
-            cfg.chosen_jellyfin().map(|known| known.name.as_str()),
+            state.chosen_jellyfin().map(|known| known.name.as_str()),
             Some("pharos")
         );
 
-        let (server, _) = reach(&mut cfg, Backend::Jellyfin, "jf-1", None, false, tx)
+        let (server, _) = reach(&mut state, Backend::Jellyfin, "jf-1", None, false, tx)
             .await
             .expect("reached");
         assert!(!server.relays_casting(), "casting turned off stays off");

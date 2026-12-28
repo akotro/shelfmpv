@@ -111,7 +111,7 @@ class Server(PlexCast):
         self.machine.wait_for_open_port(32400, timeout=180)
 
     @override
-    def config(self) -> dict[str, object]:
+    def state(self) -> dict[str, object]:
         server_id = self.get("/identity").get("machineIdentifier")
         assert server_id, "Plex did not return its machine identifier"
         return {

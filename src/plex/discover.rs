@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 
 use super::client::Resource;
 use super::{Http, Server};
-use crate::config::PlexAccount;
+use crate::state::PlexAccount;
 
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn remembered(http: &Http, account: &PlexAccount) -> Option<Server> {
