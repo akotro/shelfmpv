@@ -873,17 +873,124 @@ mod tests {
         let film = solaris(&app);
         assert_eq!((film.server, film.offset_ms), (SECOND, Some(200)));
 
-        let drawn = |app: &mut App| {
-            let backend = ratatui::backend::TestBackend::new(160, 30);
-            let mut terminal = ratatui::Terminal::new(backend).unwrap();
-            terminal
-                .draw(|frame| crate::ui::draw::draw(frame, app))
-                .unwrap();
-            terminal.backend().to_string()
-        };
-        assert!(drawn(&mut app).contains("on poemu · uwu"));
+        assert!(drawn(&mut app, 160).join("\n").contains("on poemu · uwu"));
         press(&mut app, KeyCode::Up);
-        assert!(!drawn(&mut app).contains("on poemu"), "not folded");
+        let shown = drawn(&mut app, 160).join("\n");
+        assert!(shown.contains("on poemu "), "not folded: {shown}");
+        assert!(!shown.contains("on poemu ·"), "{shown}");
+    }
+
+    /// Each line of the screen, a column for each character but the second of a wide one.
+    fn drawn(app: &mut App, width: u16) -> Vec<String> {
+        let backend = ratatui::backend::TestBackend::new(width, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw::draw(frame, app))
+            .unwrap();
+        let cells = terminal.backend().buffer().content.chunks(width.into());
+        cells
+            .map(|line| line.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    /// The list's part of the line that holds `title`, without the blanks around it.
+    fn listed(app: &mut App, width: u16, title: &str) -> String {
+        let lines = drawn(app, width);
+        let mut left = lines
+            .iter()
+            .skip(1)
+            .filter_map(|line| line.split('│').next());
+        let line = left.find(|line| line.contains(title));
+        let line = line.unwrap_or_else(|| panic!("no {title} in {lines:#?}"));
+        line.trim().into()
+    }
+
+    #[tokio::test]
+    async fn rows_of_several_servers_name_theirs_at_the_right_edge() {
+        let (mut app, _rx) = sharing(test_app(), test_app());
+        // 60 columns of list, less the padding, the cursor and the marker.
+        let row = |mark: &str, title: &str, names: &str| {
+            let gap = 51 - title.chars().count() - names.chars().count();
+            format!("{mark} {title}{}{names}", " ".repeat(gap))
+        };
+        assert_eq!(listed(&mut app, 100, "Newest"), row("•", "Newest", "poemu"));
+        assert_eq!(listed(&mut app, 100, "Oldest"), row("•", "Oldest", "uwu"));
+        let folded = row("▌  20%", "Solaris", "poemu · uwu");
+        assert_eq!(listed(&mut app, 100, "Solaris"), folded);
+
+        app.servers[1].name = Some("a server with quite a long name".into());
+        let cut = row("▌  20%", "Solaris", "poemu · a server with quite…");
+        assert_eq!(listed(&mut app, 100, "Solaris"), cut);
+    }
+
+    #[tokio::test]
+    async fn a_long_title_is_cut_before_the_names_in_terminal_columns() {
+        // The list has 36 columns, which leaves 20 for the title.
+        for (title, shown) in [
+            ("Exactly twenty chars", "Exactly twenty chars  poemu"),
+            ("One more than it takes", "One more than it ta…  poemu"),
+            // Cut before a character that would take the last two columns.
+            (
+                "惑星ソラリス惑星ソラリス",
+                "惑 星 ソ ラ リ ス 惑 星 ソ …   poemu",
+            ),
+            (
+                "惑星ソラリス惑星ソラ",
+                "惑 星 ソ ラ リ ス 惑 星 ソ ラ   poemu",
+            ),
+            ("❤️❤️ Exactly 20 wide", "❤️ ❤️  Exactly 20 wide  poemu"),
+            ("ｶﾞ Exactly 20 columns", "ｶﾞ  Exactly 20 colum…  poemu"),
+        ] {
+            let (mut app, _rx) = beside(test_app(), test_app());
+            let film = serde_json::json!({ "MediaContainer": { "Metadata": [
+                { "type": "movie", "title": title, "ratingKey": "1",
+                  "lastViewedAt": 900 }] } });
+            app.handle(watching(ServerId::default(), &film.to_string()));
+            for part in all_parts().into_iter().skip(1) {
+                app.handle(part);
+            }
+            let line = listed(&mut app, 60, "poemu");
+            assert!(line.ends_with(&format!("• {shown}")), "{line:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_screen_of_one_server_names_none_in_its_rows() {
+        let (mut app, _rx) = test_app();
+        app.servers[0].name = Some("poemu".into());
+        app.handle(watching(ServerId::default(), SHARED_FIRST));
+        for part in all_parts().into_iter().skip(1).take(2) {
+            app.handle(part);
+        }
+        assert_eq!(listed(&mut app, 100, "Newest"), "• Newest");
+        assert!(!drawn(&mut app, 100)[1..].join("").contains("poemu"));
+
+        let (mut app, _rx) = beside(test_app(), test_app());
+        app.handle(from(SECOND, library_load()));
+        assert_eq!(app.server_name(), Some("uwu"));
+        assert_eq!(listed(&mut app, 100, "Aliens"), "• Aliens (1986)");
+        assert!(drawn(&mut app, 100).join("\n").contains("on uwu"));
+    }
+
+    #[tokio::test]
+    async fn every_row_in_sight_names_its_server_wherever_the_list_was_scrolled() {
+        let film = |n: i32| {
+            Row::Item(Item {
+                server: SECOND,
+                title: Some(format!("Film {n}")),
+                ..Item::default()
+            })
+        };
+        let (mut app, _rx) = beside(test_app(), test_app());
+        let rows = (0..200).map(film).collect();
+        let source = Source::Everywhere("movie".into());
+        app.place(Screen::new(NOBODY, "All Movies".into(), source, rows, 200));
+        for key in ['G', 'g'] {
+            press(&mut app, KeyCode::Char(key));
+            let lines = drawn(&mut app, 100);
+            let named = lines.iter().filter(|line| line.contains(" uwu │"));
+            assert_eq!(named.count(), 28, "after {key}: {lines:#?}");
+        }
     }
 
     #[tokio::test]

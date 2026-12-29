@@ -158,8 +158,8 @@ impl App {
         self.servers.get(id.0)?.server.as_ref()
     }
 
-    /// What the screen in front of the viewer comes from.
-    pub fn server_name(&self) -> Option<&str> {
+    /// The server of the screen in front of the viewer, unless it is of all of them.
+    fn only_server(&self) -> Option<ServerId> {
         let of_one = self.screen().filter(|screen| {
             !matches!(
                 screen.source,
@@ -167,10 +167,23 @@ impl App {
             ) && screen.server != NOBODY
         });
         match of_one {
-            Some(screen) => self.name_of(screen.server),
-            None if self.servers.len() > 1 => Some("all servers"),
-            None => self.name_of(ServerId::default()),
+            Some(screen) => Some(screen.server),
+            None if self.servers.len() > 1 => None,
+            None => Some(ServerId::default()),
         }
+    }
+
+    /// What the screen in front of the viewer comes from.
+    pub fn server_name(&self) -> Option<&str> {
+        match self.only_server() {
+            Some(server) => self.name_of(server),
+            None => Some("all servers"),
+        }
+    }
+
+    /// Whether the rows of the screen in front of the viewer can differ in server.
+    pub fn is_mixed(&self) -> bool {
+        self.only_server().is_none()
     }
 
     fn name_of(&self, id: ServerId) -> Option<&str> {
@@ -181,15 +194,12 @@ impl App {
         self.name_of(id).filter(|_| self.servers.len() > 1)
     }
 
-    /// The servers that have the title of a folded row.
+    /// The servers that have this title, if there are several to tell apart.
     pub fn sharing(&self, item: &Item) -> Vec<&str> {
-        if item.copies.is_empty() {
-            return Vec::new();
-        }
         (0..self.servers.len())
             .map(ServerId)
-            .filter(|id| item.keys().any(|key| key.server == *id))
-            .filter_map(|id| self.name_of(id))
+            .filter(|id| item.server == *id || item.copies.iter().any(|key| key.server == *id))
+            .filter_map(|id| self.name_among_several(id))
             .collect()
     }
 

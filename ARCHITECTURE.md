@@ -88,7 +88,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 1167 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/mod.rs` | 1177 | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
 | `src/app/home.rs` | 237 | Assembling the home screen from three fetches per server |
 | `src/app/keys.rs` | 246 | What a keypress does, and the two prompts that swallow keys |
@@ -101,7 +101,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
 | `src/screen.rs` | 364 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 119 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 946 | Rendering, and noting down where a click would land |
+| `src/ui/draw.rs` | 1003 | Rendering, and noting down where a click would land |
 | `src/ui/mod.rs` | 152 | TUI startup and teardown, and the splash while connecting |
 | `src/ui/poster.rs` | 108 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 10 | Colours |
@@ -345,6 +345,11 @@ newest first. Plex mixes shows, seasons and episodes there and dates them by wha
 no listing of a library would hold the same rows. Which libraries and shelves to ask comes from
 `HomeRows` each time (`App::parts`). A server with a library that failed is named as in a search,
 and when the list was asked again the rows it had are kept, from `Screen::copies`.
+
+With several servers, the detail panel names the servers of the item (`App::sharing`), and so does
+each item row of a screen that is not of one server (`App::is_mixed`). The names keep the right
+edge and the title is cut to make room. The list is given every row of a merged library on each
+frame, so only those within its height of the cursor get names: no other can be in sight.
 
 With several servers, what a refresh brings does not clear the status line, or a mark that
 failed on one copy would vanish when the list is fetched again. Asking for the refresh

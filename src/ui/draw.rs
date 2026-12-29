@@ -1,4 +1,4 @@
-use ratatui::buffer::{Buffer, CellDiffOption};
+use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::Style;
@@ -356,7 +356,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
 }
 
 fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
-    let Some(screen) = app.stack.last_mut() else {
+    let Some(screen) = app.stack.last() else {
         frame.render_widget(
             Paragraph::new(Line::styled("  loading", Style::new().fg(theme::FAINT))),
             area,
@@ -364,9 +364,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
 
-    let Screen {
-        rows, view, state, ..
-    } = screen;
+    let Screen { rows, view, .. } = screen;
     if view.is_empty() {
         let what = match rows.is_empty() {
             true => "  nothing here",
@@ -379,22 +377,81 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
+    let mut state = screen.state;
+    // Naming every row of a whole library on each frame is slow. The list keeps the cursor in
+    // sight, so no row further from it than this is drawn.
+    let cursor = state.selected().unwrap_or_default();
+    let near = |at: usize| at.abs_diff(cursor) < area.height as usize;
+    let width = area.width.saturating_sub(4) as usize;
+    let mixed = app.is_mixed();
+
     let items: Vec<ListItem> = view
         .iter()
-        .map(|&index| ListItem::new(row_line(&rows[index])))
+        .enumerate()
+        .map(|(at, &index)| {
+            let line = match &rows[index] {
+                Row::Item(item) if mixed && near(at) => {
+                    named_line(item, app.sharing(item).join(" · "), width)
+                }
+                row => row_line(row),
+            };
+            ListItem::new(line)
+        })
         .collect();
     let list = List::new(items)
         .block(Block::new().padding(Padding::new(1, 1, 0, 0)))
         .highlight_style(Style::new().bg(theme::surface()).fg(theme::accent()).bold())
         .highlight_symbol("▌ ");
 
-    frame.render_stateful_widget(list, area, state);
+    frame.render_stateful_widget(list, area, &mut state);
 
     // Read back after rendering: the list scrolls the offset while it draws, so this is
     // the only moment the offset is the one actually drawn.
     let first = state.offset();
     app.hits.list = area;
     app.hits.first = first;
+    if let Some(screen) = app.stack.last_mut() {
+        screen.state = state;
+    }
+}
+
+/// An item with the names of its servers at the right edge of `width` columns.
+fn named_line(item: &Item, names: String, width: usize) -> Line<'static> {
+    let marker = marker(item);
+    let names = shortened(names, width / 2);
+    let room = width.saturating_sub(marker.width() + columns(&names));
+    let title = shortened(item.display_title(), room.saturating_sub(GAP.len()));
+    // `Line` places the next span by this width, even where the title takes more columns.
+    let gap = " ".repeat(room.saturating_sub(Span::raw(&title).width()));
+    Line::from(vec![
+        marker,
+        Span::styled(title + &gap, Style::new().fg(theme::TEXT)),
+        Span::styled(names, Style::new().fg(theme::FAINT)),
+    ])
+}
+
+/// As the buffer counts them, which for some text is not what `Span::width` says.
+fn columns(text: &str) -> usize {
+    Span::raw(text)
+        .styled_graphemes(Style::new())
+        .map(|grapheme| grapheme.symbol.cell_width() as usize)
+        .sum()
+}
+
+fn shortened(text: String, room: usize) -> String {
+    if columns(&text) <= room {
+        return text;
+    }
+    let mut taken = 0;
+    Span::raw(text)
+        .styled_graphemes(Style::new())
+        .map(|grapheme| grapheme.symbol)
+        .take_while(|symbol| {
+            taken += symbol.cell_width() as usize;
+            taken < room
+        })
+        .chain(["…"])
+        .collect()
 }
 
 fn row_line(row: &Row) -> Line<'_> {

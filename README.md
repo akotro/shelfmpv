@@ -128,6 +128,7 @@ do. The status line names any that could not be reached, and `r` on home tries t
 videos, and the "Recently Added" headings open everything behind those shelves, newest first.
 `s`, `F` and `i` sort and narrow those "All" lists too, by title, date added or release date, to
 what is unwatched, and to a letter.
+Lists that mix servers name the server or servers of each item, and so does the detail pane.
 A Plex controller can play from any of them. `serve` and the other commands, `search` included,
 keep to one server: the one chosen before. If there was none, one is picked, preferably one you own.
 
