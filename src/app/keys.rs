@@ -189,7 +189,7 @@ impl App {
             ) => {
                 let (server, title, key) = (*server, row.label(), key.clone());
                 if server == NOBODY {
-                    let source = Source::AddedEverywhere(key.as_str().into());
+                    let source = Source::ShelfEverywhere(key.as_str().into());
                     return self.list_everywhere(title, source);
                 }
                 let sessions = self.server(server).map(Server::sessions_listing);

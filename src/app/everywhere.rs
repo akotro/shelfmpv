@@ -1,3 +1,4 @@
+use super::home::as_one_shelf;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
@@ -21,7 +22,7 @@ impl App {
                             .map(|library| (ServerId(id), Source::Section(library.id.clone()))),
                     );
                 }
-                Source::AddedEverywhere(name) => {
+                Source::ShelfEverywhere(name) => {
                     let shelves = (home.all_shelves().into_iter())
                         .filter(|shelf| shelf.is_called(name) && !self.hides(shelf));
                     let keys = shelves.filter_map(|shelf| shelf.key.clone());
@@ -78,11 +79,14 @@ impl App {
             copies.sort_by_key(|copy| copy.server.0);
         }
 
-        let mut items = fold(copies.iter().cloned());
-        match source {
-            Source::AddedEverywhere(_) => items.sort_by_key(|item| Reverse(item.added_at)),
-            _ => items.sort_by_cached_key(|item| sorts_by(item).to_lowercase()),
-        }
+        let items = match &source {
+            Source::ShelfEverywhere(name) => as_one_shelf(name, copies.clone()),
+            _ => {
+                let mut items = fold(copies.iter().cloned());
+                items.sort_by_cached_key(|item| sorts_by(item).to_lowercase());
+                items
+            }
+        };
         let total = items.len() as i64;
         let rows = items.into_iter().map(Row::Item).collect();
         let mut screen = Screen::new(NOBODY, title, source, rows, total);
@@ -226,7 +230,7 @@ mod tests {
     use super::super::fixtures::*;
     use super::super::search::tests::{answer, asking, offset, select};
     use super::*;
-    use wiremock::matchers::{header, path};
+    use wiremock::matchers::{header, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const LIBRARIES: &str = r#"{"MediaContainer":{"Directory":[
@@ -397,7 +401,13 @@ mod tests {
         let (first, second) = (MockServer::start().await, MockServer::start().await);
         answer(&first, "/hubs/promoted", &shelf(season)).await;
         answer(&first, "/recent", &list(&format!("{season},{show}"))).await;
-        answer(&second, "/hubs/promoted", &shelf(episode)).await;
+        // It fails to answer for the whole server.
+        answer(&second, "/library/sections/all", LIBRARIES).await;
+        Mock::given(path("/hubs/promoted"))
+            .and(query_param("contentDirectoryID", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(shelf(episode)))
+            .mount(&second)
+            .await;
         answer(&second, "/recent", &list(&format!("{episode},{season}"))).await;
         let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
         open(&mut app, &mut rx, "# Recently Added TV").await;
@@ -408,6 +418,42 @@ mod tests {
             press(&mut app, KeyCode::Char(menu));
         }
         assert_eq!((app.pending, app.stack.len()), (0, 2));
+    }
+
+    #[tokio::test]
+    async fn the_popular_heading_opens_a_list_that_keeps_its_turns_when_a_server_fails() {
+        let films = |titles: &[&str]| {
+            let films: Vec<_> = (titles.iter())
+                .map(|title| {
+                    serde_json::json!({ "type": "movie", "title": title, "ratingKey": title,
+                        "guid": format!("plex://movie/{title}") })
+                })
+                .collect();
+            serde_json::json!(films)
+        };
+        let serving = |titles: &'static [&str]| async move {
+            let hubs = serde_json::json!({ "MediaContainer": { "Hub": [{
+                "title": "Popular", "hubIdentifier": "home.popular", "key": "/popular",
+                "Metadata": films(&titles[..1]) }] } });
+            let list = serde_json::json!({ "MediaContainer": { "size": titles.len(),
+                "Metadata": films(titles) } });
+            let mock = MockServer::start().await;
+            answer(&mock, "/hubs/promoted", &hubs.to_string()).await;
+            answer(&mock, "/popular", &list.to_string()).await;
+            mock
+        };
+        let first = serving(&["One", "Two", "Both"]).await;
+        let second = serving(&["Uno", "Both", "Tres", "Cuatro"]).await;
+        let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
+        open(&mut app, &mut rx, "# Popular in Your Libraries").await;
+        let turns = ["One", "Uno", "Two", "Both", "Tres", "Cuatro"];
+        assert_eq!(labels(&app), turns);
+
+        first.reset().await;
+        press(&mut app, KeyCode::Char('r'));
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!(labels(&app), turns);
+        assert_eq!(app.stack[1].missing, ["name-a"]);
     }
 
     const DATED: [&str; 2] = [

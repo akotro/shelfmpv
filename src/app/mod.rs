@@ -686,7 +686,7 @@ impl App {
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
             Source::Search(query) => self.search(query),
-            source @ (Source::Everywhere(_) | Source::AddedEverywhere(_)) => {
+            source @ (Source::Everywhere(_) | Source::ShelfEverywhere(_)) => {
                 self.list_everywhere(title, source)
             }
             Source::Section(section) => self.open_library(server, title, section, size),

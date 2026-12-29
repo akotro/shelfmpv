@@ -187,7 +187,7 @@ pub enum Source {
     /// Every library of this kind on every server, as one list.
     Everywhere(String),
     /// What is behind every server's shelf of this name, as one list.
-    AddedEverywhere(String),
+    ShelfEverywhere(String),
     Quality,
     Servers,
     Sessions,

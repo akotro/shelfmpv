@@ -127,6 +127,8 @@ errors are in the log (`L`).
 `f` searches all that are connected and names any that fails or takes longer than 5 seconds.
 "All Movies", "All TV Shows" and "All Music" list the libraries of all of them as one, except home
 videos, and the "Recently Added" headings open everything behind those shelves, newest first.
+"Popular in Your Libraries" is one shelf too: the first title of each server, then the second of
+each, and so on. Its heading opens the whole list in the same order.
 `s`, `F` and `i` sort and narrow those "All" lists too, by title, date added or release date, to
 what is unwatched, and to a letter.
 Lists that mix servers name the server or servers of each item, and so does the detail pane.

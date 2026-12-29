@@ -91,7 +91,7 @@ on Jellyfin it is always absent.
 | `src/app/playing.rs` | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | Doing as a controller asks, by the route a keypress takes |
 | `src/app/search.rs` | Searching every Plex server at once, as one list |
-| `src/app/everywhere.rs` | A kind of library, or what was recently added, on every server as one list, and narrowing it |
+| `src/app/everywhere.rs` | A kind of library, or a shelf that servers share, on every server as one list, and narrowing it |
 | `src/app/refine.rs` | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | Test helpers shared by the `app` modules |
 | `src/screen.rs` | One list: its rows, its filter, its cursor |
@@ -307,24 +307,28 @@ item is made in `HomeRows` as well as on the screens (`App::items_mut`).
 
 With several servers the layout follows the list and never the order of arrival: Now
 Playing for each server the account owns, since shared ones refuse to say, one Continue
-Watching sorted by when each item was last played, with each title once, one Recently Added
-shelf each for movies, TV and music, the other shelves server by server, one Libraries
-heading, then a Playlists heading per server. If at least two libraries hold films, "All Movies"
+Watching sorted by when each item was last played, with each title once, one Popular in
+Your Libraries, one Recently Added shelf each for movies, TV and music, the other shelves
+server by server, one Libraries heading, then a Playlists heading per server. If at least two libraries hold films, "All Movies"
 leads the Libraries, and the same goes for "All TV Shows" and "All Music". Headings and
 libraries that belong to one server carry its name, and so does a failure on the status line. The names are added when
 home is built, since a server can join after the others have answered, and a heading is
 recognised by its title and server without the name. With one server nothing is named,
 sorted or folded, and Continue Watching stays where that server puts it.
 
-The Recently Added shelves are recognised by their `context`, and `hide_shelves` applies to
-each server's own before they are merged. Titles are folded, sorted by when the leading copy
-was added and only then cut to 12. Their headings belong to no server (`NOBODY`) and open the
-whole of what is behind those shelves.
+The shelves that servers share (`SHARED` in `src/app/home.rs`) are recognised by `hubIdentifier` or
+`context`, and `hide_shelves` applies to each server's own before they are merged. In Recently
+Added, titles are folded and sorted by when the leading copy was added. In Popular the servers take
+turns in the order of the list: the first title of each, then the second of each, and a title that
+several have is folded into its best place. Plex sends `globalViewCount` too, but by that the server
+with the most viewers would fill the shelf. Only then is a shelf cut to 12. Their headings belong to
+no server (`NOBODY`) and open the whole of what is behind those shelves, in the same order
+(`as_one_shelf`).
 
 A folded row is one copy of the title and the keys of the others (`Item::copies`). In
 Continue Watching the copy played last leads, in Recently Added the one on the server
-listed first. It is played, opened, described and pictured as that copy. Two rows are the
-same to the cursor if they have a copy in common, so it stays when another copy comes to
+listed first, in Popular the one at the best place. It is played, opened, described and
+pictured as that copy. Two rows are the same to the cursor if they have a copy in common, so it stays when another copy comes to
 lead. `HomeRows` keeps every copy apart, and home folds them again each time it is built.
 With several servers that includes each time playback reports how far a title got, so the
 copy just played leads Continue Watching at once, with its own position and file. Titles
@@ -342,10 +346,10 @@ server before any error, since it is cut at the width of the terminal. `Screen::
 "All Movies" and the like (`src/app/everywhere.rs`) are such a screen too. Every library of the
 kind is read whole, in pages of 500 and all at once, and nothing is shown until each has answered
 or failed. The copies are folded, the one on the server listed first leading, and sorted by
-`titleSort`, or the title without one, ignoring case. Libraries of home videos are left out. A
-Recently Added heading reads the lists its servers' shelves open (`Shelf::key`) in the same way,
-newest first. Plex mixes shows, seasons and episodes there and dates them by what is new in them, so
-no listing of a library would hold the same rows. Which libraries and shelves to ask comes from
+`titleSort`, or the title without one, ignoring case. Libraries of home videos are left out. The
+heading of a shared shelf reads the lists its servers' shelves open (`Shelf::key`) in the same way.
+In Recently Added, Plex mixes shows, seasons and episodes there and dates them by what is new in
+them, so no listing of a library would hold the same rows. Which libraries and shelves to ask comes from
 `HomeRows` each time (`App::parts`). A server with a library that failed is named as in a search,
 and when the list was asked again the rows it had are kept, from `Screen::copies`.
 

@@ -3,8 +3,10 @@ use std::collections::{HashMap, HashSet};
 
 const SHELF_LIMIT: i64 = 12;
 const CONTINUE_WATCHING: &str = "home.continue";
+const POPULAR: &str = "home.popular";
 /// Several servers share one shelf of each of these.
-const RECENTLY_ADDED: [(&str, &str); 3] = [
+const SHARED: [(&str, &str); 4] = [
+    (POPULAR, "Popular in Your Libraries"),
     ("movie.recentlyadded", "Recently Added Movies"),
     ("tv.recentlyadded", "Recently Added TV"),
     ("music.recent.added", "Recently Added Music"),
@@ -99,6 +101,25 @@ impl HomeRows {
     }
 }
 
+/// The shelf of this name from `items` of every server, which are in the order of the servers.
+pub(super) fn as_one_shelf(name: &str, items: Vec<Item>) -> Vec<Item> {
+    if name == POPULAR {
+        let mut turns: HashMap<ServerId, usize> = HashMap::new();
+        let mut items: Vec<_> = (items.into_iter())
+            .map(|item| {
+                let turn = turns.entry(item.server).or_default();
+                *turn += 1;
+                (*turn, item)
+            })
+            .collect();
+        items.sort_by_key(|(turn, _)| *turn);
+        return fold(items.into_iter().map(|(_, item)| item));
+    }
+    let mut items = fold(items);
+    items.sort_by_key(|item| std::cmp::Reverse(item.added_at));
+    items
+}
+
 fn shelves_of(server: ServerId, mut shelves: Vec<Shelf>) -> Vec<Shelf> {
     for shelf in &mut shelves {
         shelf.items = owned_by(server, std::mem::take(&mut shelf.items)).collect();
@@ -163,25 +184,22 @@ impl App {
             rows.append(&mut watching);
         }
         let mut merged = Vec::new();
-        for (name, title) in RECENTLY_ADDED.into_iter().filter(|_| several) {
-            let mut added = Vec::new();
+        for (name, title) in SHARED.into_iter().filter(|_| several) {
+            let mut items = Vec::new();
             for (id, known) in known() {
                 let shelves = known.home.all_shelves().into_iter();
                 for shelf in shelves.filter(|shelf| shelf.is_called(name) && !self.hides(shelf)) {
-                    added.extend(shelf.items.iter().cloned());
+                    items.extend(shelf.items.iter().cloned());
                     merged.extend(shelf.key.clone().map(|key| ((id, key), title)));
                 }
             }
-            let mut added = fold(added);
-            added.sort_by_key(|item| std::cmp::Reverse(item.added_at));
-            added.truncate(SHELF_LIMIT as usize);
-            let added = added.into_iter().map(Row::Item).collect();
+            let items = as_one_shelf(name, items).into_iter();
+            let items = items.take(SHELF_LIMIT as usize).map(Row::Item).collect();
             let key = Some((NOBODY, Listing::new(name)));
-            rows.extend(under(title, None, key, added));
+            rows.extend(under(title, None, key, items));
         }
-        let is_merged = |shelf: &Shelf| {
-            several && (RECENTLY_ADDED.iter()).any(|(name, _)| shelf.is_called(name))
-        };
+        let is_merged =
+            |shelf: &Shelf| several && (SHARED.iter()).any(|(name, _)| shelf.is_called(name));
         let mut libraries: Vec<Row> = (EVERYWHERE.into_iter())
             .filter(|(kind, _)| {
                 several && self.parts(&Source::Everywhere((*kind).into())).len() > 1
@@ -717,8 +735,14 @@ mod tests {
             }
             assert_eq!(headings(&app), expected, "turned by {turned}");
         }
-        let expected =
-            ["poemu", "uwu"].map(|name| expected.map(|title| format!("{title} · {name}")));
+        let mut both = vec!["Popular in Your Libraries".to_string()];
+        for name in ["poemu", "uwu"] {
+            both.extend(
+                expected[1..]
+                    .iter()
+                    .map(|title| format!("{title} · {name}")),
+            );
+        }
         for turned in 0..8 {
             let (mut app, _rx) = beside(test_app(), test_app());
             let mut parts = given(ServerId::default());
@@ -727,7 +751,7 @@ mod tests {
             for part in parts {
                 app.handle(part);
             }
-            assert_eq!(headings(&app), expected.concat(), "turned by {turned}");
+            assert_eq!(headings(&app), both, "turned by {turned}");
         }
     }
 
@@ -810,7 +834,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(Load::Libraries(sections(LIBRARIES)))));
         app.handle(promoted_in(ServerId::default(), "1", empty));
         assert_eq!(headings(&app), ["On Deck"]);
-        let added = Source::AddedEverywhere("movie.recentlyadded".into());
+        let added = Source::ShelfEverywhere("movie.recentlyadded".into());
         assert!(app.parts(&added).is_empty());
     }
 
@@ -1643,26 +1667,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_server_merges_into_the_shelf_shown_and_the_cursor_stays() {
-        let (mut app, rx) = test_app();
-        let shelf = recent(
-            "movie.recentlyadded",
-            &[("1", "Both", 20), ("2", "Old", 10)],
-        );
-        app.handle(promoting(ServerId::default(), &[shelf]));
-        assert_eq!(labels(&app)[1], "# New in movie.recentlyadded");
-        select(&mut app, "Old");
+    async fn popular_titles_take_turns_in_the_order_of_the_servers() {
+        let first = [("1", "One", 0), ("2", "Two", 0), ("3", "Both", 0)];
+        let second = [("1", "Uno", 0), ("2", "Both", 0), ("3", "Tres", 99)];
+        let popular = [first, second].map(|films| recent("home.popular", &films));
+        let added = recent("movie.recentlyadded", &[("9", "Added", 1)]);
+        for turned in [false, true] {
+            let (mut app, _rx) = beside(test_app(), test_app());
+            let mut parts = vec![
+                promoting(ServerId::default(), &[added.clone(), popular[0].clone()]),
+                promoting(SECOND, &[popular[1].clone()]),
+            ];
+            if turned {
+                parts.reverse();
+            }
+            for part in parts {
+                app.handle(part);
+            }
+            assert_eq!(
+                labels(&app)[1..9],
+                [
+                    "# Popular in Your Libraries",
+                    "One",
+                    "Uno",
+                    "Two",
+                    "Both",
+                    "Tres",
+                    "# Recently Added Movies",
+                    "Added",
+                ]
+            );
+            let Row::Item(both) = &app.stack[0].rows[5] else {
+                panic!("a film");
+            };
+            assert_eq!(both.server, SECOND, "the copy at the best place leads");
 
-        let (mut app, _rx) = beside((app, rx), test_app());
-        let shelf = recent(
-            "movie.recentlyadded",
-            &[("8", "New", 30), ("9", "Both", 25)],
-        );
-        app.handle(promoting(SECOND, &[shelf]));
-        assert_eq!(
-            labels(&app)[1..5],
-            ["# Recently Added Movies", "New", "Both", "Old"]
-        );
-        assert_eq!(selected(&app), "Old");
+            app.hidden_shelves = vec!["home.popular".into()];
+            app.rebuild_home(None);
+            assert_eq!(headings(&app), ["Recently Added Movies"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_server_merges_into_the_shelf_shown_and_the_cursor_stays() {
+        for (name, title, merged) in [
+            (
+                "movie.recentlyadded",
+                "# Recently Added Movies",
+                ["New", "Both", "Old"],
+            ),
+            (
+                "home.popular",
+                "# Popular in Your Libraries",
+                ["Both", "New", "Old"],
+            ),
+        ] {
+            let alone = format!("# New in {name}");
+            for (row, renamed) in [("Old", "Old"), (alone.as_str(), title)] {
+                let (mut app, rx) = test_app();
+                app.handle(from(
+                    ServerId::default(),
+                    Load::ContinueWatching(page(WATCHING_SECOND)),
+                ));
+                let shelf = recent(name, &[("1", "Both", 20), ("2", "Old", 10)]);
+                app.handle(promoting(ServerId::default(), &[shelf]));
+                select(&mut app, row);
+
+                let (mut app, _rx) = beside((app, rx), test_app());
+                app.handle(from(SECOND, Load::ContinueWatching(page(WATCHING_FIRST))));
+                assert_eq!(selected(&app), renamed);
+                let shelf = recent(name, &[("8", "New", 30), ("9", "Both", 25)]);
+                app.handle(promoting(SECOND, &[shelf]));
+                let shown = labels(&app);
+                let at = shown.iter().position(|label| label == title);
+                assert_eq!(shown[at.expect("the shelf") + 1..][..3], merged);
+                assert_eq!(selected(&app), renamed);
+            }
+        }
     }
 }
