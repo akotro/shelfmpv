@@ -99,6 +99,13 @@ pub(crate) fn started(title: &str) -> Msg {
     )
 }
 
+pub(crate) fn start(app: &mut App, title: &str) {
+    let Msg::Playback(_, playing) = started(title) else {
+        unreachable!()
+    };
+    app.handle(Msg::Playback(app.epoch, playing));
+}
+
 pub(crate) fn labels(app: &App) -> Vec<String> {
     app.screen()
         .expect("a screen is loaded")

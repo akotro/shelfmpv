@@ -35,7 +35,11 @@ pub struct Playing {
 impl App {
     // The task behind a stopped or replaced playback finishes in its own time and reports as
     // it goes. How far it got is still true; everything else would land on its successor.
+    // After a switch not even that is: the same id is another title on the new server.
     pub(super) fn on_playback(&mut self, epoch: Epoch, playback: Playback) {
+        if epoch < self.switched_at {
+            return;
+        }
         let current = epoch == self.epoch;
         match playback {
             Playback::Started { .. } | Playback::Queued(_) | Playback::Progress { .. }

@@ -75,6 +75,7 @@ pub struct App {
     pub casting: Option<cast::plex::Setup>,
     plex_target: Option<cast::plex::Cast>,
     epoch: Epoch,
+    switched_at: Epoch,
     asked: u64,
     switches: u64,
     again: Option<u64>,
@@ -119,6 +120,7 @@ impl App {
             hidden_shelves: Vec::new(),
             how: playback::How::default(),
             epoch: 0,
+            switched_at: 0,
             asked: 0,
             switches: 0,
             again: None,
@@ -703,6 +705,8 @@ impl App {
                 cast,
             } => {
                 self.switches += 1;
+                self.stop_player();
+                self.switched_at = self.epoch;
                 self.lookups = Arc::new(Semaphore::new(LOOKUPS));
                 match (&*server, cast) {
                     (_, Some(cast)) => self.hold(cast),
@@ -1838,10 +1842,75 @@ mod tests {
         app.cast = Some(castable());
 
         app.handle(switched_to("spare", "server-2", "http://spare:32400"));
-        app.handle(started("Andor"));
+        start(&mut app, "Andor");
 
         let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
         assert!(video.contains("machineIdentifier=\"server-2\""), "{video}");
+    }
+
+    #[tokio::test]
+    async fn a_switch_landing_during_playback_stops_it() {
+        let (mut app, _rx) = test_app();
+        app.cast = Some(castable());
+        start(&mut app, "Andor");
+
+        app.handle(switched_to("spare", "server-2", "http://spare:32400"));
+
+        assert!(app.playing.is_none());
+        let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
+        assert!(video.contains("state=\"stopped\""), "{video}");
+    }
+
+    #[tokio::test]
+    async fn a_switch_landing_before_mpv_reports_a_start_stops_it_too() {
+        let (mut app, mut rx) = test_app();
+        app.how.mpv.binary = "/no/such/mpv".into();
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Films".into(),
+            source: Source::Children("9".into()),
+            page: page(
+                r#"{"MediaContainer":{"Metadata":[
+                    {"type":"movie","title":"Stalker","ratingKey":"7",
+                     "Media":[{"Part":[{"id":1,"key":"/library/parts/1/file.mkv"}]}]}]}}"#,
+            ),
+        })));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.player.is_some() && app.playing.is_none());
+
+        app.handle(switched_to("spare", "server-2", "http://spare:32400"));
+
+        assert!(app.player.is_none());
+        while app.writes.join_next().await.is_some() {}
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, Msg::Playback(..)) {
+                app.handle(msg);
+            }
+        }
+        assert!(app.playing.is_none());
+        assert_eq!(app.status.as_deref(), Some("on spare"));
+    }
+
+    #[tokio::test]
+    async fn a_playback_from_before_a_switch_cannot_touch_the_new_servers_rows() {
+        let (mut app, _rx) = test_app();
+        start(&mut app, "Andor");
+        let before = app.epoch;
+        app.handle(switched_to("spare", "server-2", "http://spare:32400"));
+        fill_home(&mut app);
+
+        app.handle(Msg::Playback(
+            before,
+            Playback::Ended {
+                id: "55".into(),
+                position_ms: 950,
+                duration_ms: 1000,
+            },
+        ));
+
+        let Some(Row::Item(item)) = app.screen().and_then(Screen::selected) else {
+            panic!("the movie should still be selected");
+        };
+        assert_eq!((item.is_watched(), item.offset_ms), (false, Some(500)));
     }
 
     fn loopback() -> cast::plex::Setup {
@@ -1874,7 +1943,7 @@ mod tests {
             app.plex_target.is_some(),
             "the target started for the switch is kept"
         );
-        app.handle(started("Andor"));
+        start(&mut app, "Andor");
         let video = line(
             &app.cast.as_ref().expect("mirrored").timeline(None),
             "video",

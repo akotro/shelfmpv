@@ -514,8 +514,13 @@ swapped, so a remote controller looks the next item up where it now lives. Switc
 Jellyfin shuts the Plex cast target down, since Plex controllers would send items we can no
 longer play, and the new server's event socket offers us instead. Switching back to Plex
 starts a target again from the `Setup` the app kept at launch, which is why `App` rather
-than `ui::run` owns the running `Cast`. Switching is refused outright while anything is
-playing, rather than stranding an mpv process pointed at a server the app has forgotten.
+than `ui::run` owns the running `Cast`.
+
+Asking for a switch is refused while anything is playing. Playback started while the switch
+is still loading is stopped when it lands, before casting moves: the choice is already in
+the state file, so refusing it then would leave the run on another server than the file
+names. The old playback keeps its own `Server`, so its last position still reaches the
+server it came from, but anything it reports to the app is dropped (`switched_at`).
 
 ### Playing something
 
