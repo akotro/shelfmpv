@@ -10,6 +10,7 @@ pub struct Hits {
     pub list: Rect,
     pub first: usize,
     pub logs: Option<Rect>,
+    pub versions: Rect,
     pub crumbs: Vec<(Rect, usize)>,
     pub hints: Vec<(Rect, KeyCode)>,
 }
@@ -40,6 +41,10 @@ impl App {
             }
             return;
         }
+        if self.versions.is_some() {
+            self.move_version(delta);
+            return;
+        }
         self.move_by(delta);
     }
 
@@ -52,6 +57,10 @@ impl App {
             if !self.hits.logs.is_some_and(|pane| pane.contains(at)) {
                 self.close_logs();
             }
+            return;
+        }
+        if self.versions.is_some() {
+            self.click_version(at);
             return;
         }
         if let Some(depth) = self.crumb_at(at) {
@@ -70,7 +79,7 @@ impl App {
             self.help = false;
         } else if self.logs_open {
             self.close_logs();
-        } else {
+        } else if self.versions.take().is_none() {
             self.back();
         }
     }
@@ -138,6 +147,7 @@ mod tests {
             list: Rect::new(0, 1, 48, 22),
             first: 0,
             logs: None,
+            versions: Rect::default(),
             crumbs: vec![(Rect::new(2, 0, 7, 1), 0)],
             hints: vec![(Rect::new(1, 23, 8, 1), KeyCode::Char('?'))],
         };

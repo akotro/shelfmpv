@@ -28,6 +28,8 @@ from Wikimedia Commons.
 ## Features
 
 - Direct play in mpv, resuming where you left off.
+- Choose which version to play when a title is on several servers, in several libraries or in
+  several files.
 - Progress reporting to the server.
 - Audio and subtitle track syncing with the server backend.
 - Skippable markers (intros/credits etc.) support, also added as mpv chapters.
@@ -174,7 +176,7 @@ a newer version needs them, and the options stay where they are.
 | `j` / `k`         | move down / up                  |
 | `ctrl-d`/`ctrl-u` | move by ten                     |
 | `g` / `G`         | first / last row                |
-| `enter`, `l`      | play, or open a show or shelf   |
+| `enter`, `l`      | play, or open a show or shelf. With several versions, choose one first |
 | `esc`, `h`        | clear filter, then go back      |
 | `/`               | filter rows on screen           |
 | `f`               | search the whole library        |

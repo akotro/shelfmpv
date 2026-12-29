@@ -1062,6 +1062,7 @@ mod tests {
             media_index,
             part_index,
             source: None,
+            chosen: false,
             quality,
             file: Some("/library/parts/2/file.mkv"),
             start_ms: 0,

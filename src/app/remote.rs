@@ -76,10 +76,16 @@ impl App {
             // means the bottom of the stack.
             cast::Nav::Home => {
                 self.stack.truncate(1);
+                self.versions = None;
                 return;
             }
         };
+        let was_open = self.versions.is_some();
         self.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        // A controller is not asked which version, so it gets the first.
+        if !was_open {
+            self.play_version();
+        }
     }
 }
 

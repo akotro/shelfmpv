@@ -82,6 +82,8 @@ pub enum Playback {
         key: String,
         kind: Kind,
         duration_ms: i64,
+        /// The id of the part that plays.
+        version: Option<String>,
         queued: Option<Slot>,
     },
     Queued(Option<Slot>),
@@ -267,6 +269,7 @@ pub enum Load {
     StartAt {
         asked: u64,
         page: PageItems,
+        version: Option<String>,
         offset_ms: i64,
     },
     Chosen {

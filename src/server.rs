@@ -86,10 +86,6 @@ impl Server {
         each!(self, server => server.sessions_listing())
     }
 
-    pub async fn at(&self, path: &str) -> Result<PageItems> {
-        each!(self, server => server.at(path).await)
-    }
-
     pub async fn named(&self, key: &str) -> Result<PageItems> {
         match self {
             Self::Plex(plex) => plex.at(key).await,

@@ -89,6 +89,7 @@ pub struct App {
     retry: Option<Retry>,
     pub prompt: Option<Prompt>,
     pub help: bool,
+    pub versions: Option<Versions>,
     pub hits: Hits,
     pub logs: crate::logging::Records,
     pub logs_open: bool,
@@ -144,6 +145,7 @@ impl App {
             retry: None,
             prompt: None,
             help: false,
+            versions: None,
             hits: Hits::default(),
             logs: crate::logging::Records::default(),
             logs_open: false,
@@ -261,7 +263,7 @@ impl App {
         let status = self.status.clone()?;
         let retry = self.retry.as_ref().filter(|retry| retry.status == status);
         let helps = retry.is_some_and(|retry| match self.asked_again() {
-            _ if self.help || self.logs_open => false,
+            _ if self.help || self.logs_open || self.versions.is_some() => false,
             Some(front) => {
                 front.server == retry.server
                     && front.source == retry.source
@@ -929,16 +931,20 @@ impl App {
             Load::Chosen { asked, .. } | Load::StartAt { asked, .. } if asked != self.asked => {}
             Load::Chosen { page, chosen, .. } => self.play_chosen(from, page, &chosen),
             Load::StartAt {
-                page, offset_ms, ..
+                page,
+                version,
+                offset_ms,
+                ..
             } => {
-                let Some(item) = page.items.first() else {
+                let Some(mut item) = page.items.into_iter().next() else {
                     self.status = Some("that item is not on this server".into());
                     return;
                 };
+                item.version = version.and_then(|part| item.version_with(&part));
                 let Some(server) = self.server(from) else {
                     return;
                 };
-                match playback::Request::starting_at(server, item, offset_ms) {
+                match playback::Request::starting_at(server, &item, offset_ms) {
                     Err(reason) => self.status = Some(reason),
                     Ok(request) => self.launch(from, request),
                 }
@@ -1189,6 +1195,8 @@ mod pins;
 mod playing;
 mod remote;
 mod search;
+mod versions;
+pub use versions::{Version, Versions};
 async fn reach(
     state: &mut State,
     kind: Backend,

@@ -18,6 +18,11 @@ impl App {
             return;
         }
 
+        if self.versions.is_some() {
+            self.on_version_key(key);
+            return;
+        }
+
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             KeyCode::Char('q') => self.quit = true,

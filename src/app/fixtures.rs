@@ -98,6 +98,7 @@ pub(crate) fn started(title: &str) -> Msg {
             key: "/library/metadata/1".into(),
             kind: Kind::Video,
             duration_ms: 0,
+            version: None,
             queued: None,
         },
     )

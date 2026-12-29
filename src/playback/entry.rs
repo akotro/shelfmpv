@@ -23,6 +23,7 @@ pub struct Entry {
     pub kind: Kind,
     pub part_id: Option<String>,
     pub media_index: usize,
+    pub chosen: bool,
     pub part_index: usize,
     pub segments: Vec<Segment>,
     pub queue_item_id: Option<String>,
@@ -64,6 +65,7 @@ impl Entry {
             kind,
             part_id: item.best_part().and_then(|part| part.id.clone()),
             media_index,
+            chosen: item.version.is_some(),
             part_index: 0,
             segments: Skipper::segments_of(item),
             queue_item_id: item.queue_id.clone(),
@@ -80,6 +82,7 @@ impl Entry {
             media_index: self.media_index,
             part_index: self.part_index,
             source: self.part_id.as_deref(),
+            chosen: self.chosen,
             quality: asked_of(self.kind, quality),
             file: self.file.as_deref(),
             start_ms: self.start_ms,
@@ -148,6 +151,7 @@ impl Entry {
             key: self.item.key.clone(),
             kind: self.kind,
             duration_ms: self.duration_ms,
+            version: self.item.settled.source.clone(),
             queued,
         }
     }
@@ -230,26 +234,32 @@ impl Request {
 }
 
 pub(super) async fn with_tracks(server: &Server, entry: &mut Entry) {
-    if entry.tracks.is_some() && entry.file.is_some() {
+    if entry.tracks.is_some() && entry.file.is_some() && entry.part_id.is_some() {
         return;
     }
     match server.metadata(&entry.item.id).await {
         Ok(container) => {
-            let item = container.items.first();
+            let Some(mut item) = container.items.into_iter().next() else {
+                return;
+            };
+            if entry.file.is_some() {
+                let named = entry.part_id.as_deref();
+                let found = named.and_then(|part| item.version_with(part));
+                item.version = found.or(Some(entry.media_index));
+            }
+            let part = item.best_part();
+            entry.media_index = item.best_media_index().unwrap_or(0);
+            entry.tracks = part.and_then(|part| Tracks::from_part(server, part));
+            entry.segments = Skipper::segments_of(&item);
+            if entry.part_id.is_none() {
+                entry.part_id = part.and_then(|part| part.id.clone());
+            }
             if entry.file.is_none() {
-                if let Some(item) = item {
-                    entry.file = item.best_part().and_then(|part| part.path.clone());
-                    entry.part_id = item.best_part().and_then(|part| part.id.clone());
-                    entry.media_index = item.best_media_index().unwrap_or(0);
-                    if entry.duration_ms == 0 {
-                        entry.duration_ms = item.duration_ms.unwrap_or(0);
-                    }
+                entry.file = part.and_then(|part| part.path.clone());
+                if entry.duration_ms == 0 {
+                    entry.duration_ms = item.duration_ms.unwrap_or(0);
                 }
             }
-            entry.tracks = item
-                .and_then(Item::best_part)
-                .and_then(|part| Tracks::from_part(server, part));
-            entry.segments = item.map(Skipper::segments_of).unwrap_or_default();
         }
         Err(e) => tracing::warn!("could not load the tracks for {}: {e:#}", entry.title),
     }
@@ -418,6 +428,22 @@ mod tests {
             let opened = entry.opened().expect("settled");
             assert_eq!(opened.converted, converted, "{method:?}");
         }
+    }
+
+    #[test]
+    fn the_version_that_plays_is_the_one_the_server_settled() {
+        let mut entry = playing(None);
+        entry.settle(conversion("abc"));
+        assert!(
+            matches!(entry.started(None), Playback::Started { version, .. } if version == entry.part_id)
+        );
+        entry.settle(Playable {
+            source: Some("other".into()),
+            ..conversion("abc")
+        });
+        assert!(
+            matches!(entry.started(None), Playback::Started { version: Some(it), .. } if it == "other")
+        );
     }
 
     #[test]

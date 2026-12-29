@@ -26,6 +26,13 @@ pub struct Container {
     pub machine_identifier: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     pub friendly_name: Option<String>,
+    /// Of all its items, where they do not say themselves.
+    #[serde(
+        default,
+        rename = "librarySectionID",
+        deserialize_with = "de::opt_string"
+    )]
+    pub library_section_id: Option<String>,
 
     // `camelCase` would not produce `playQueueID`; a wrong rename is silently absent.
     #[serde(default, rename = "playQueueID", deserialize_with = "de::opt_i64")]
@@ -64,8 +71,13 @@ impl Container {
     }
 
     pub fn page(self) -> media::PageItems {
+        let library = self.library_section_id;
+        let of_library = |item: media::Item| media::Item {
+            library: item.library.or_else(|| library.clone()),
+            ..item
+        };
         media::PageItems {
-            items: self.items,
+            items: self.items.into_iter().map(of_library).collect(),
             size: self.size,
             total_size: self.total_size,
             offset: self.offset,
@@ -423,6 +435,7 @@ impl From<Metadata> for media::Item {
             backdrop: wire.art.map(media::Art::new),
             mosaic: wire.composite.map(media::Art::new),
             media: wire.media.into_iter().map(media::Media::from).collect(),
+            version: None,
             files_unknown: false,
             markers: wire.marker.into_iter().map(media::Marker::from).collect(),
             user: wire.user.map(media::User::from),

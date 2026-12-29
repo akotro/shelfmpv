@@ -90,6 +90,7 @@ on Jellyfin it is always absent.
 | `src/app/keys.rs` | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | Following a playback, what has been watched, and quality |
+| `src/app/versions.rs` | Playing what is under the cursor, and the popup that asks which version |
 | `src/app/remote.rs` | Doing as a controller asks, by the route a keypress takes |
 | `src/app/search.rs` | Searching every Plex server at once, as one list |
 | `src/app/everywhere.rs` | A kind of library, or a shelf that servers share, on every server as one list, and narrowing it |
@@ -417,10 +418,11 @@ reach their titles and pinning one again shows them at once. The pins are applie
 (`App::shelves_of`, `App::pinned`) and when it says what a merged list is made of (`App::parts`).
 Only pinned libraries are asked for their shelves, but the answer of the whole server, Continue
 Watching and the whole Popular list hold titles of all. Those are dropped by `Item::library`, Plex's
-`librarySectionID`, and stay if it is missing. A shelf that this empties is taken for one of an
-unpinned library and dropped, except Popular: it is of the whole server, and pinned titles can be
-further down the list that its heading opens. "More libraries" is a screen made from the same rows,
-and made again whenever home is, so asking it again asks for home.
+`librarySectionID`, which some lists say once for all their items, and stay if it is missing. A
+shelf that this empties is taken for one of an unpinned library and dropped, except Popular: it is
+of the whole server, and pinned titles can be further down the list that its heading opens. "More
+libraries" is a screen made from the same rows, and made again whenever home is, so asking it again
+asks for home.
 
 The layout is kept in `Pins` too, so that it goes wherever they go. `m` covers no server and moves
 no pin.
@@ -489,7 +491,8 @@ only part worth aiming at. The right button is `esc`.
 
 The panes come first, and each of them in the way it already behaves for keys: a prompt
 takes the mouse entirely, help goes away on any click but ignores the wheel, and the log
-pane keeps the wheel to itself while a click beside it puts it down.
+pane keeps the wheel to itself while a click beside it puts it down. The popup of versions
+takes clicks and the wheel like the list, and a click beside it closes it.
 
 Reporting is asked for by `ui::Grabbed`, which is a guard rather than a pair of calls so
 that unwinding out of a panic still ends the mode. It is off under `--no-mouse`, because a
@@ -716,9 +719,9 @@ was opened with: rows of one user must not lead to requests made as another.
 
 ```
  Enter ─► activate() ─► play() ─► Request::new() ─► playback::play() ─► Handle
-          opens a folder            picks the best                     │
-          or plays an item          Media/Part, builds    ┌────────────┘
-                                    an Entry              ▼
+          opens a folder  may ask   picks the chosen                   │
+          or plays an     which     or best Media/Part,   ┌────────────┘
+          item            version   builds an Entry       ▼
                                                   session()  (own task)
                                                       │
                                         ┌─────────────┼──────────────┐
@@ -730,6 +733,22 @@ was opened with: rows of one user must not lead to requests made as another.
                                         │             write queue ──► server
                                         └──► Msg::Playback ──► App
 ```
+
+`play` (`src/app/versions.rs`) asks which version to play if there is more than one. A version is
+one entry of `Item::media` of one copy. The popup asks no server: it takes the row, the other
+copies kept whole for a folded one (`App::kept`), and the files in `App::details` where those have
+arrived, which on Jellyfin is the only place that has any. With fewer than two known it plays at
+once. The versions of the leading copy come first, each copy's tallest first. On Plex the first
+line is what plays unasked. Jellyfin chooses for itself if no version is named, and may prefer a
+smaller one that it need not convert. `App::versions` holds the copies as they were when it opened,
+so a refresh behind it changes nothing, and a switch of servers closes it. A controller is never
+asked: a popup that its command opened plays its first line at once (`App::navigate`).
+
+The choice travels as `Item::version`, a place in `Item::media`, whose other entries stay because
+Plex is asked by that place. `best_media_index` and all that is built on it answer for that version
+instead of the tallest. Jellyfin is asked by the id of the part, and picks among the versions
+itself unless one is named, so `Wanted::chosen` has it named. What follows in the queue is played
+in its tallest version.
 
 `session` (`src/playback/session.rs`) first fills in what the listing may have left out -
 the file and its tracks (`with_tracks`), and on Jellyfin where the intro and credits are
@@ -799,8 +818,11 @@ which is the server's to set up and is asked for as the first one was.
 
 Changing quality is therefore a restart rather than a switch - the stream carries exactly
 one variant, so there is nothing for mpv to choose between - and `App::choose_quality`
-(`src/app/playing.rs`) fetches what was playing again and starts it at the point reached. A
-subtitle inside the file is kept by the server, named by the server's own id for it,
+(`src/app/playing.rs`) fetches what was playing again and starts it at the point reached, in
+the version that was playing. That is known by the id of its part (`Playback::Started`), which
+is the one the server settled, not always the one it was asked for.
+
+A subtitle inside the file is kept by the server, named by the server's own id for it,
 because a conversion throws the track numbering `--sid` counts in away: Plex burns it in,
 and Jellyfin burns in a picture subtitle and hands text back as a file mpv fetches, which
 is `handed_over` in `src/jellyfin/play.rs`. Sidecars are untouched.

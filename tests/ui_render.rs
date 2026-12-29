@@ -26,6 +26,7 @@ fn started(title: &str) -> Msg {
             key: "/library/metadata/1".into(),
             kind: Kind::Video,
             duration_ms: 0,
+            version: None,
             queued: None,
         },
     )
@@ -744,4 +745,116 @@ async fn clicking_a_name_in_the_header_walks_back_to_it() {
         home[0]
     );
     assert!(home.iter().any(|line| line.contains("CONTINUE WATCHING")));
+}
+
+/// Asks which of these versions to play.
+fn asking(app: &mut App, item: &str, media: &[String]) {
+    app.handle(Msg::Loaded(Box::new(Load::Screen {
+        title: "Films".into(),
+        source: Source::Section("1".into()),
+        page: page(&format!(
+            r#"{{"MediaContainer":{{"Metadata":[{{{item},"ratingKey":"1","duration":1000,
+                "viewOffset":420,"Media":[{}]}}]}}}}"#,
+            media.join(",")
+        )),
+    })));
+    press(app, KeyCode::Enter);
+}
+
+fn files(count: i64) -> Vec<String> {
+    let file = |n| format!(r#"{{"width":{0},"height":{0},"Part":[{{}}]}}"#, 100 + n);
+    (0..count).map(file).collect()
+}
+
+#[tokio::test]
+async fn the_versions_are_told_apart_by_what_is_known_of_them() {
+    let (mut app, _rx) = test_app();
+    fill_home(&mut app);
+    let film = r#""type":"movie","title":"Stalker","librarySectionID":1"#;
+    let media = [
+        r#"{"width":1920,"height":1080,"Part":[{}]}"#.to_string(),
+        r#"{"width":3840,"height":2160,"videoCodec":"hevc","Part":[{"size":2147483648,
+            "Stream":[{"streamType":1,"colorTrc":"smpte2084"}]},{"size":1073741824}]}"#
+            .to_string(),
+    ];
+    asking(&mut app, film, &media);
+    let screen = render(&mut app, 100, 12);
+    for (row, expected) in [
+        (4, "┌ Stalker ─"),
+        (5, "│▌  42% Movies · 3840x2160 · hevc · HDR10 · 3.0 GiB│"),
+        (6, "│   42% Movies · 1920x1080 "),
+        (7, "└ enter: play  esc: close ─"),
+    ] {
+        assert!(screen[row].contains(expected), "{screen:#?}");
+    }
+
+    let (mut app, _rx) = test_app();
+    let song = r#""type":"track","title":"Change""#;
+    let media = [("mp3", 320), ("flac", 1411)].map(|(codec, bitrate)| {
+        format!(r#"{{"audioCodec":"{codec}","bitrate":{bitrate},"Part":[{{}}]}}"#)
+    });
+    asking(&mut app, song, &media);
+    let screen = render(&mut app, 100, 12);
+    assert!(screen[5].contains("42% flac · 1411 kbps "), "{screen:#?}");
+    assert!(screen[6].contains("42% mp3 · 320 kbps "), "{screen:#?}");
+}
+
+#[tokio::test]
+async fn the_versions_scroll_and_are_cut_to_stay_in_a_small_frame() {
+    let (mut app, _rx) = test_app();
+    asking(&mut app, r#""type":"movie","title":"Stalker""#, &files(9));
+    for (width, height) in [(1, 1), (3, 2), (12, 5)] {
+        render(&mut app, width, height);
+    }
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Down);
+    }
+    let screen = render(&mut app, 12, 5);
+    assert_eq!(screen[0], "┌ Stalker ─┐");
+    assert_eq!(screen[1], "│   42% 102│");
+    assert_eq!(screen[3], "│▌  42% 100│", "the last of nine");
+    assert_eq!(screen[4].chars().count(), 12);
+
+    click(&mut app, 3, 1);
+    let screen = render(&mut app, 12, 5);
+    assert_eq!(screen[1], "│▌  42% 102│", "the line that was drawn there");
+    wheel(&mut app, 3, 1, MouseEventKind::ScrollUp);
+    let screen = render(&mut app, 12, 5);
+    assert_eq!(screen[1], "│▌  42% 105│");
+    click(&mut app, 0, 0);
+    assert!(app.versions.is_some(), "its border is not beside it");
+    render(&mut app, 80, 24);
+    click(&mut app, 0, 0);
+    assert!(app.versions.is_none());
+}
+
+#[tokio::test]
+async fn a_second_click_plays_the_version_and_the_right_button_closes() {
+    let (mut app, _rx) = test_app();
+    app.how.mpv.binary = "shelfmpv-no-such-player".into();
+    let film = r#""type":"movie","title":"Stalker""#;
+    asking(&mut app, film, &files(2));
+    render(&mut app, 80, 24);
+    app.handle(Msg::Input(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: 40,
+        row: 12,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert!(app.versions.is_none());
+    assert_eq!(app.stack.len(), 1);
+
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&mut app, 80, 24);
+    let row = screen.iter().position(|line| line.contains("100x100"));
+    let row = row.expect("the second line") as u16;
+    click(&mut app, 40, row);
+    assert!(app.versions.is_some(), "the first click selects");
+    click(&mut app, 40, row);
+    assert!(app.versions.is_none());
+    assert_eq!(
+        app.status.as_deref(),
+        Some("no playable file for Stalker"),
+        "it was asked to play"
+    );
 }

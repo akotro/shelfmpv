@@ -127,6 +127,7 @@ impl App {
         self.posters.clear();
         self.details.clear();
         self.stack.clear();
+        self.versions = None;
     }
 }
 

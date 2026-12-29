@@ -9,9 +9,9 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use super::theme;
-use crate::app::{App, Hits};
+use crate::app::{App, Hits, Version};
 use crate::details::Details;
-use crate::media::{Item, Media, Stream};
+use crate::media::{Item, Kind, Media, Stream};
 use crate::screen::{Pick, Row, Screen};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -31,6 +31,9 @@ const HINTS: [(&str, KeyCode); 10] = [
 const CATALOGUE: &str = "? keys";
 
 const GAP: &str = "  ";
+
+/// Before the row under the cursor.
+const MARK: &str = "▌ ";
 
 const POSTER_SHARE: u16 = 45;
 const POSTER_MAX: u16 = 20;
@@ -88,6 +91,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help {
         draw_help(frame);
     }
+    draw_versions(frame, app);
     skip_after_vs16(frame.buffer_mut());
 }
 
@@ -362,6 +366,63 @@ fn draw_help(frame: &mut Frame) {
     );
 }
 
+fn draw_versions(frame: &mut Frame, app: &mut App) {
+    let Some(versions) = app.versions.as_mut() else {
+        return;
+    };
+    let lines: Vec<Line> = versions.lines.iter().map(version_line).collect();
+    let title = format!(" {} ", versions.lines[0].item.display_title());
+    let title = Span::styled(title, Style::new().fg(theme::accent()).bold());
+    let keys = Span::styled(" enter: play  esc: close ", Style::new().fg(theme::FAINT));
+    let widest = lines
+        .iter()
+        .map(|line| line.width() + Span::raw(MARK).width());
+    let widest = widest
+        .max()
+        .unwrap_or(0)
+        .max(title.width())
+        .max(keys.width());
+    // Laying it out cuts what does not fit the frame.
+    let popup = frame.area().centered(
+        Constraint::Length(widest as u16 + 2),
+        Constraint::Length(lines.len() as u16 + 2),
+    );
+    let block = Block::bordered()
+        .border_style(Style::new().fg(theme::rule()))
+        .title(title)
+        .title_bottom(keys);
+
+    frame.render_widget(Clear, popup);
+    frame.render_stateful_widget(cursored(lines).block(block), popup, &mut versions.state);
+    app.hits.versions = popup;
+}
+
+fn version_line(version: &Version) -> Line<'static> {
+    let item = &version.item;
+    let mut about = version.place.clone();
+    if let Some(media) = item.best_media() {
+        let size: Option<i64> = media.parts.iter().map(|part| part.size).sum();
+        let picture = [
+            resolution(media),
+            media.video_codec.clone(),
+            item.video_stream().and_then(|stream| stream.range.clone()),
+        ];
+        let sound = [
+            media.audio_codec.clone(),
+            media.bitrate.map(|kbps| rate(kbps, true)),
+        ];
+        match Kind::of(item) {
+            Kind::Video => about.extend(picture.into_iter().flatten()),
+            Kind::Music => about.extend(sound.into_iter().flatten()),
+        }
+        about.extend(size.filter(|size| *size > 0).map(bytes));
+    }
+    Line::from(vec![
+        marker(item),
+        Span::styled(about.join(" · "), Style::new().fg(theme::TEXT)),
+    ])
+}
+
 fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let Some(screen) = app.stack.last() else {
         frame.render_widget(
@@ -405,10 +466,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
             ListItem::new(line)
         })
         .collect();
-    let list = List::new(items)
-        .block(Block::new().padding(Padding::new(1, 1, 0, 0)))
-        .highlight_style(Style::new().bg(theme::surface()).fg(theme::accent()).bold())
-        .highlight_symbol("▌ ");
+    let list = cursored(items).block(Block::new().padding(Padding::new(1, 1, 0, 0)));
 
     frame.render_stateful_widget(list, area, &mut state);
 
@@ -420,6 +478,12 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(screen) = app.stack.last_mut() {
         screen.state = state;
     }
+}
+
+fn cursored<'a>(rows: Vec<impl Into<ListItem<'a>>>) -> List<'a> {
+    List::new(rows)
+        .highlight_style(Style::new().bg(theme::surface()).fg(theme::accent()).bold())
+        .highlight_symbol(MARK)
 }
 
 /// An item with the names of its servers at the right edge of `width` columns.
@@ -697,10 +761,7 @@ fn specs(item: &Item, contents: &[Item]) -> Vec<String> {
     let music = video.is_none();
 
     [
-        media
-            .width
-            .zip(media.height)
-            .map(|(w, h)| format!("{w}x{h}")),
+        resolution(media),
         media.aspect_ratio.map(|ratio| format!("{ratio:.2}:1")),
         media.frame_rate.clone(),
         video.and_then(|stream| stream.range.clone()),
@@ -719,6 +780,11 @@ fn specs(item: &Item, contents: &[Item]) -> Vec<String> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn resolution(media: &Media) -> Option<String> {
+    let (width, height) = media.width.zip(media.height)?;
+    Some(format!("{width}x{height}"))
 }
 
 fn sound(item: &Item, media: &Media, music: bool) -> Option<String> {

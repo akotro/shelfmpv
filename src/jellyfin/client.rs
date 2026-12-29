@@ -370,10 +370,6 @@ impl Server {
         Listing::new(SESSIONS)
     }
 
-    pub async fn at(&self, path: &str) -> Result<PageItems> {
-        self.page(path, LISTING_FIELDS, None).await
-    }
-
     pub async fn metadata(&self, id: &str) -> Result<PageItems> {
         let item = self.item(id).await?;
         Ok(PageItems {

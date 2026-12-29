@@ -44,11 +44,11 @@ impl WatchState {
 pub struct Playing {
     pub title: String,
     pub id: String,
-    pub key: String,
     pub kind: Kind,
     pub position_ms: i64,
     pub duration_ms: i64,
     pub paused: bool,
+    pub version: Option<String>,
     pub queued: Option<Slot>,
 }
 
@@ -74,6 +74,7 @@ impl App {
                 key,
                 kind,
                 duration_ms,
+                version,
                 queued,
             } => {
                 self.status = None;
@@ -87,7 +88,7 @@ impl App {
                         }),
                         kind,
                         id: id.clone(),
-                        key: key.clone(),
+                        key,
                         time_ms: 0,
                         duration_ms,
                         paused: false,
@@ -97,11 +98,11 @@ impl App {
                 self.playing = Some(Playing {
                     title,
                     id,
-                    key,
                     kind,
                     position_ms: 0,
                     duration_ms,
                     paused: false,
+                    version,
                     queued,
                 });
             }
@@ -273,7 +274,7 @@ impl App {
     }
 
     /// What was last heard of this copy, which a folded row may not show.
-    fn kept(&mut self, key: &Key) -> Option<&Item> {
+    pub(super) fn kept(&mut self, key: &Key) -> Option<&Item> {
         let found = self.stack.last_mut()?.copies.iter_mut();
         let home = &mut self.servers.get_mut(key.server.0)?.home;
         found
@@ -346,14 +347,16 @@ impl App {
             self.status = Some(format!("quality: {}", quality.describe()));
             return;
         };
-        let (key, offset_ms) = (playing.key.clone(), playing.position_ms);
+        let (id, offset_ms) = (playing.id.clone(), playing.position_ms);
+        let version = playing.version.clone();
         self.status = Some(format!("restarting at {}", quality.describe()));
         self.asked += 1;
         let asked = self.asked;
         self.spawn(self.epoch.server, None, move |server| async move {
             Ok(Load::StartAt {
                 asked,
-                page: server.at(&key).await?,
+                page: server.metadata(&id).await?,
+                version,
                 offset_ms,
             })
         });
@@ -364,20 +367,14 @@ impl App {
             .then(|| "stop playback before switching servers".into())
     }
 
-    pub(super) fn play(&mut self) {
-        let Some(screen) = self.stack.last() else {
-            return;
-        };
-        let Some(Row::Item(item)) = screen.selected() else {
-            return;
-        };
+    pub(super) fn play_item(&mut self, item: &Item, playlist: Option<String>) {
         let id = item.server;
         let Some(server) = self.server(id) else {
             return;
         };
-        let request = match &screen.source {
-            Source::Playlist(id) => playback::Request::from_playlist(server, item, id.clone()),
-            _ => playback::Request::new(server, item),
+        let request = match playlist {
+            Some(playlist) => playback::Request::from_playlist(server, item, playlist),
+            None => playback::Request::new(server, item),
         };
         match request {
             Err(reason) => self.status = Some(reason),

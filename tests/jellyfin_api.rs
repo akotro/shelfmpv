@@ -793,6 +793,7 @@ fn wanted(id: &str) -> Wanted<'_> {
         kind: Kind::Video,
         id,
         media_index: 0,
+        chosen: false,
         part_index: 0,
         source: Some("src"),
         quality: Quality::Original,

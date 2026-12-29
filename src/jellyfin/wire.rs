@@ -538,6 +538,7 @@ impl From<Item> for media::Item {
             backdrop,
             mosaic: None,
             media,
+            version: None,
             files_unknown,
             markers: Vec::new(),
             user: None,

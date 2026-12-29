@@ -282,7 +282,8 @@ impl Server {
 }
 
 /// An index without its version is silently ignored; a version is pinned only with an
-/// index, since naming one otherwise throws away the server's choice for nothing.
+/// index or if the viewer chose it, since naming one otherwise throws away the server's
+/// choice for nothing.
 fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
     let mut body = Map::new();
     body.insert("UserId".into(), json!(user));
@@ -297,7 +298,9 @@ fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
     let index = |id: Option<&str>| id.and_then(|id| id.parse::<i64>().ok());
     let audio = index(wanted.audio.as_deref());
     let subtitle = index(wanted.subtitle.as_deref());
-    if let (Some(source), true) = (wanted.source, audio.is_some() || subtitle.is_some()) {
+    let pinned = wanted.chosen || audio.is_some() || subtitle.is_some();
+    let source = wanted.source.filter(|_| pinned);
+    if let Some(source) = source {
         body.insert("MediaSourceId".into(), json!(source));
         if let Some(audio) = audio {
             body.insert("AudioStreamIndex".into(), json!(audio));
@@ -309,7 +312,9 @@ fn asking(user: &str, wanted: &Wanted<'_>) -> Value {
         if let Some(subtitle) = subtitle {
             body.insert("SubtitleStreamIndex".into(), json!(subtitle));
         }
-    } else if wanted.tracks_known && wanted.subtitle.is_none() && wanted.quality.converts() {
+    }
+    let untracked = source.is_none() || audio.is_none();
+    if untracked && wanted.tracks_known && wanted.subtitle.is_none() && wanted.quality.converts() {
         body.insert("SubtitleStreamIndex".into(), json!(-1));
     }
     Value::Object(body)
@@ -547,6 +552,7 @@ mod tests {
             media_index: 0,
             part_index: 0,
             source: Some("src"),
+            chosen: false,
             quality: Quality::Original,
             file: None,
             start_ms: 61_000,
@@ -619,6 +625,20 @@ mod tests {
             body_lacks(&burned, "AlwaysBurnInSubtitleWhenTranscoding"),
             "the server's own choice, which its answer describes"
         );
+    }
+
+    #[test]
+    fn a_version_that_was_chosen_is_named_even_without_a_track() {
+        let body = asking(
+            "u",
+            &Wanted {
+                chosen: true,
+                quality: "4 Mbps".parse().unwrap(),
+                ..wanted()
+            },
+        );
+        assert_eq!(body["MediaSourceId"], "src");
+        assert_eq!(body["SubtitleStreamIndex"], -1);
     }
 
     #[test]

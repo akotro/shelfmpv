@@ -88,6 +88,8 @@ pub struct Wanted<'a> {
     pub media_index: usize,
     pub part_index: usize,
     pub source: Option<&'a str>,
+    /// The server may not play another version instead.
+    pub chosen: bool,
     pub quality: Quality,
     pub file: Option<&'a str>,
     pub start_ms: i64,
@@ -318,6 +320,8 @@ pub struct Item {
     pub mosaic: Option<Art>,
 
     pub media: Vec<Media>,
+    /// The place in `media` of the version to play, if one was chosen.
+    pub version: Option<usize>,
     pub files_unknown: bool,
     pub markers: Vec<Marker>,
 
@@ -417,12 +421,19 @@ impl Item {
         self.media.get(self.best_media_index()?)
     }
 
+    /// The version that was chosen, or else the tallest.
     pub fn best_media_index(&self) -> Option<usize> {
-        self.media
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, m)| m.height.unwrap_or(0))
-            .map(|(index, _)| index)
+        let tallest = || {
+            (self.media.iter().enumerate())
+                .max_by_key(|(_, m)| m.height.unwrap_or(0))
+                .map(|(index, _)| index)
+        };
+        self.version.or_else(tallest)
+    }
+
+    pub fn version_with(&self, part: &str) -> Option<usize> {
+        let has = |media: &Media| media.parts.iter().any(|p| p.id.as_deref() == Some(part));
+        self.media.iter().position(has)
     }
 
     pub fn best_part(&self) -> Option<&Part> {
