@@ -4,7 +4,9 @@ impl App {
     pub(super) fn refine(&self) -> Option<(ServerId, Refine)> {
         let screen = self.stack.last()?;
         let refine = match &screen.source {
-            Source::Section(section) => Refine::new(section.clone(), screen.title.clone()),
+            Source::Section(section) | Source::Everywhere(section) => {
+                Refine::new(section.clone(), screen.title.clone())
+            }
             Source::Refined(refine)
             | Source::Sorts(refine)
             | Source::Filters(refine)
@@ -105,10 +107,10 @@ impl App {
     }
 }
 
-pub(super) fn sort_rows(sorts: Vec<Sort>, refine: &Refine) -> Vec<Row> {
+pub(super) fn sort_rows(plain: &str, sorts: Vec<Sort>, refine: &Refine) -> Vec<Row> {
     let mut rows = vec![Row::Choice {
         pick: Pick::ClearSort,
-        title: "Server\'s own order".into(),
+        title: plain.into(),
         current: refine.sort.is_none(),
     }];
     rows.extend(sorts.into_iter().map(|sort| {
@@ -194,6 +196,8 @@ pub(super) fn value_rows(choices: Vec<Choice>, refine: &Refine, param: &str) -> 
 mod tests {
     use super::super::fixtures::*;
     use super::*;
+    use wiremock::matchers::{header, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn movies_refine() -> Refine {
         Refine::new("1".into(), "Movies".into())
@@ -580,5 +584,83 @@ mod tests {
         assert_eq!(app.pending, 0);
         assert_eq!(app.stack.len(), 1);
         assert!(app.status.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_film_watched_from_a_search_leaves_the_narrowed_list_below() {
+        let films = |ids: std::ops::Range<i64>| {
+            let films: Vec<_> = ids
+                .map(|id| {
+                    serde_json::json!({ "type": "movie", "ratingKey": format!("{id}"),
+                        "title": format!("Film {id}") })
+                })
+                .collect();
+            serde_json::json!({ "MediaContainer": {
+                "size": films.len(), "totalSize": films.len(), "Metadata": films } })
+        };
+        for marked in [true, false] {
+            let mock = MockServer::start().await;
+            let found = serde_json::json!({ "MediaContainer": { "Hub": [
+                { "title": "Movies", "Metadata": [
+                    { "type": "movie", "title": "Film 10", "ratingKey": "10" }] }] } });
+            for (at, body) in [("/hubs/search", found), ("/:/scrobble", films(0..0))] {
+                Mock::given(path(at))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&mock)
+                    .await;
+            }
+            Mock::given(path("/library/sections/1/all"))
+                .and(query_param("unwatched", "1"))
+                .and(header("X-Plex-Container-Size", "60"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(films(11..70)))
+                .expect(1)
+                .mount(&mock)
+                .await;
+            let (mut app, mut rx) = app_against(&mock);
+            fill_home(&mut app);
+            app.handle(Msg::Loaded(Box::new(library_load())));
+            let unwatched = Refine {
+                filter: Some(Narrowing {
+                    param: "unwatched".into(),
+                    value: "1".into(),
+                    label: "Unwatched".into(),
+                }),
+                ..movies_refine()
+            };
+            app.handle(Msg::Loaded(Box::new(Load::Screen {
+                title: unwatched.title(),
+                source: Source::Refined(unwatched),
+                page: page(&films(10..70).to_string()),
+            })));
+            type_in(&mut app, "/film 6");
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::Char('j'));
+
+            type_in(&mut app, "ffilm");
+            press(&mut app, KeyCode::Enter);
+            settle(&mut app, &mut rx, "the search", |app| app.pending == 0).await;
+            if marked {
+                press(&mut app, KeyCode::Char('w'));
+                settle(&mut app, &mut rx, "the mark", |app| app.marks.is_empty()).await;
+            } else {
+                app.handle(Msg::Playback(
+                    Epoch::default(),
+                    Playback::Ended {
+                        id: "10".into(),
+                        position_ms: 950,
+                        duration_ms: 1000,
+                    },
+                ));
+            }
+            settle(&mut app, &mut rx, "the lists", |app| app.pending == 0).await;
+            assert_eq!((labels(&app).len(), app.stack.len()), (2, 4));
+
+            press(&mut app, KeyCode::Esc);
+            let screen = app.screen().expect("the narrowed list");
+            assert_eq!(screen.rows.len(), 59, "without the film");
+            assert_eq!(screen.filter.as_deref(), Some("film 6"));
+            let selected = screen.selected().map(Row::label);
+            assert_eq!(selected.as_deref(), Some("Film 61"));
+        }
     }
 }

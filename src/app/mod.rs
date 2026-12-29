@@ -541,7 +541,18 @@ impl App {
     }
 
     fn catch_up(&mut self) {
+        let front = self.asked_again().map(|screen| screen.id);
+        // What was watched may no longer belong on a narrowed list, even one further down.
+        let mut narrowed: Vec<u64> = (self.stack.iter().enumerate())
+            .filter(|(_, screen)| matches!(screen.source, Source::Refined(_)))
+            .filter_map(|(at, _)| Some(asked_for(&self.stack[..=at])?.id))
+            .filter(|id| Some(*id) != front)
+            .collect();
+        narrowed.dedup();
         self.refresh();
+        for id in narrowed {
+            self.reload_screen(id);
+        }
         if self.stack.len() > 1 {
             self.load_home();
         }
@@ -549,13 +560,15 @@ impl App {
 
     /// News can still be on its way from a server that was left behind.
     fn catch_up_with(&mut self, id: ServerId) {
-        let Some(screen) = self.screen().filter(|_| self.server(id).is_some()) else {
+        let Some(screen) = (self.asked_again()).filter(|_| self.server(id).is_some()) else {
             return;
         };
+        let missing =
+            (self.name_of(id)).is_some_and(|name| screen.missing.iter().any(|m| m == name));
         let shows =
             |row: &Row| matches!(row, Row::Item(item) if item.keys().any(|key| key.server == id));
-        let stale =
-            screen.source != Source::Home && (screen.server == id || screen.rows.iter().any(shows));
+        let stale = screen.source != Source::Home
+            && (screen.server == id || missing || screen.rows.iter().any(shows));
         self.forgive(id);
         self.details.forget(id);
         if stale {
@@ -592,14 +605,20 @@ impl App {
     }
 
     fn reload(&mut self) {
-        let Some(screen) = self.stack.last() else {
+        if let Some(screen) = self.asked_again() {
+            self.reload_screen(screen.id);
+        }
+    }
+
+    fn reload_screen(&mut self, id: u64) {
+        let Some(screen) = self.stack.iter().find(|screen| screen.id == id) else {
             return;
         };
-        let (server, title) = (screen.server, screen.title.clone());
+        let (server, title, source) = (screen.server, screen.title.clone(), screen.source.clone());
         // As much as was paged in, or the row the viewer is on may not come back.
         let size = PAGE_SIZE.max(screen.paged as i64);
-        self.again = (screen.source != Source::Home).then_some(screen.id);
-        match screen.source.clone() {
+        self.again = (source != Source::Home).then_some(id);
+        match source {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
@@ -660,6 +679,9 @@ impl App {
     }
 
     fn open(&mut self, server: ServerId, title: String, source: Source) {
+        if server == NOBODY {
+            return self.refine_everywhere(title, source);
+        }
         self.open_sized(server, title, source, PAGE_SIZE);
     }
 
@@ -785,7 +807,8 @@ impl App {
                     }
                 };
                 let rows = match menu {
-                    Menu::Sorts(sorts) => sort_rows(sorts, &refine),
+                    Menu::Sorts(sorts) if from == NOBODY => sort_rows("Title", sorts, &refine),
+                    Menu::Sorts(sorts) => sort_rows("Server's own order", sorts, &refine),
                     Menu::Facets(facets) => filter_rows(facets, &refine),
                     Menu::Letters(letters) => letter_rows(letters, &refine),
                     Menu::Values(choices) => match &source {
@@ -1044,6 +1067,7 @@ pub async fn pump(
 mod all;
 use all::reach_all;
 mod everywhere;
+use everywhere::asked_for;
 mod home;
 mod keys;
 mod mouse;

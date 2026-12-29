@@ -250,6 +250,9 @@ impl App {
                 self.update_copy(&key, |item| confirmed.apply(item));
             }
         }
+        if !errors.is_empty() {
+            self.refine_everywhere_again();
+        }
         if worked {
             self.catch_up();
         }

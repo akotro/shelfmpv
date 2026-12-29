@@ -288,7 +288,10 @@ fn tally(app: &App) -> Line<'static> {
                 name.to_string(),
                 Style::new().fg(theme::MUTED),
             ));
-            if let Some(screen) = app.screen().filter(|screen| !screen.missing.is_empty()) {
+            if let Some(screen) = app
+                .asked_again()
+                .filter(|screen| !screen.missing.is_empty())
+            {
                 spans.push(Span::styled(
                     format!(" without {}", screen.missing.join(", ")),
                     Style::new().fg(theme::ERROR),

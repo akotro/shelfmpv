@@ -434,6 +434,11 @@ pub(super) mod tests {
         app.handle(Msg::Refresh(a));
         assert_eq!(app.status, None);
         assert_eq!(app.stack[1].missing, ["name-a"], "its results still are");
+        home_settles(&mut app, &mut rx).await;
+        assert!(
+            app.stack[1].missing.is_empty(),
+            "though it had no rows here"
+        );
 
         assert_eq!(app.stack.len(), 2);
         let selected = app.stack[1].selected().map(Row::label);

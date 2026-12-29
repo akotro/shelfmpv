@@ -126,6 +126,8 @@ do. The status line names any that could not be reached, and `r` on home tries t
 `f` searches all that are connected and names any that fails or takes longer than 5 seconds.
 "All Movies", "All TV Shows" and "All Music" list the libraries of all of them as one, except home
 videos, and the "Recently Added" headings open everything behind those shelves, newest first.
+`s`, `F` and `i` sort and narrow those "All" lists too, by title, date added or release date, to
+what is unwatched, and to a letter.
 A Plex controller can play from any of them. `serve` and the other commands, `search` included,
 keep to one server: the one chosen before. If there was none, one is picked, preferably one you own.
 

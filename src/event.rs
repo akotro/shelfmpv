@@ -115,6 +115,7 @@ pub struct Narrowing {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refine {
+    /// For a list over all servers, the kind of its libraries.
     pub section: String,
     pub library: String,
     pub sort: Option<Sort>,

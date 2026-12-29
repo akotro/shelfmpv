@@ -1,8 +1,10 @@
 use super::*;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 const CHUNK: i64 = 500;
+const ADDED: &str = "addedAt";
+const RELEASED: &str = "originallyAvailableAt";
 
 impl App {
     /// The libraries or shelves behind one of these lists, in the order of the servers.
@@ -79,10 +81,7 @@ impl App {
         let mut items = fold(copies.iter().cloned());
         match source {
             Source::AddedEverywhere(_) => items.sort_by_key(|item| Reverse(item.added_at)),
-            _ => items.sort_by_cached_key(|item| {
-                let title = item.sort_title.as_ref().or(item.title.as_ref());
-                title.map(|title| title.to_lowercase())
-            }),
+            _ => items.sort_by_cached_key(|item| sorts_by(item).to_lowercase()),
         }
         let total = items.len() as i64;
         let rows = items.into_iter().map(Row::Item).collect();
@@ -90,6 +89,120 @@ impl App {
         screen.copies = copies;
         screen.missing = self.names_of(&missing);
         self.place(screen);
+        self.refine_everywhere_again();
+    }
+
+    /// Everything that was made from a merged list, now that the list has changed.
+    pub(super) fn refine_everywhere_again(&mut self) {
+        let made: Vec<_> = (self.stack.iter())
+            .filter(|screen| screen.is_from_everywhere())
+            .map(|screen| (screen.id, screen.title.clone(), screen.source.clone()))
+            .collect();
+        for (id, title, source) in made {
+            self.again = Some(id);
+            self.refine_everywhere(title, source);
+        }
+        self.again = None;
+    }
+
+    /// The screen that is asked again for the one in front.
+    pub(crate) fn asked_again(&self) -> Option<&Screen> {
+        asked_for(&self.stack)
+    }
+
+    /// A menu, or what was chosen in one, from the list that is already here.
+    pub(super) fn refine_everywhere(&mut self, title: String, source: Source) {
+        self.clear_to_open();
+        let (Source::Sorts(refine)
+        | Source::Filters(refine)
+        | Source::Letters(refine)
+        | Source::Refined(refine)) = &source
+        else {
+            return;
+        };
+        let whole = Source::Everywhere(refine.section.clone());
+        let Some(list) = self.stack.iter().rev().find(|list| list.source == whole) else {
+            return;
+        };
+        let filtered = list.rows.iter().filter_map(|row| match row {
+            Row::Item(item) if refine.filter.is_none() || !item.is_watched() => Some(item),
+            _ => None,
+        });
+        let menu = match &source {
+            Source::Sorts(_) => Menu::Sorts(
+                [(ADDED, "Date Added"), (RELEASED, "Release Date")]
+                    .map(|(key, label)| Sort {
+                        key: key.into(),
+                        label: label.into(),
+                        descending_by_default: true,
+                    })
+                    .into(),
+            ),
+            Source::Filters(_) => Menu::Facets(vec![Facet {
+                param: "unwatched".into(),
+                label: "Unwatched".into(),
+                values: None,
+            }]),
+            Source::Letters(_) => {
+                let letters: BTreeSet<String> = filtered.map(letter).collect();
+                let letters = letters.into_iter().map(|letter| Letter {
+                    key: letter.clone(),
+                    label: letter,
+                });
+                Menu::Letters(letters.collect())
+            }
+            _ => {
+                let chosen = refine.letter.as_ref();
+                let mut items: Vec<Item> = filtered
+                    .filter(|item| chosen.is_none_or(|chosen| chosen.key == letter(item)))
+                    .cloned()
+                    .collect();
+                match refine.sort.as_ref().map(|sort| sort.key.as_str()) {
+                    Some(ADDED) => items.sort_by_key(|item| Reverse(item.added_at)),
+                    Some(RELEASED) => items.sort_by(|a, b| b.released.cmp(&a.released)),
+                    _ => {}
+                }
+                let total = items.len() as i64;
+                let rows = items.into_iter().map(Row::Item).collect();
+                let copies = list.copies.clone();
+                let mut screen = Screen::new(NOBODY, title, source, rows, total);
+                screen.copies = copies;
+                return self.place(screen);
+            }
+        };
+        self.apply(
+            NOBODY,
+            Load::Menu {
+                title,
+                source,
+                menu,
+            },
+        );
+    }
+}
+
+impl Screen {
+    /// Made from a merged list further down, without asking a server.
+    fn is_from_everywhere(&self) -> bool {
+        self.server == NOBODY && self.source.is_refinement()
+    }
+}
+
+/// The screen that is asked again for the last of these.
+pub(super) fn asked_for(stack: &[Screen]) -> Option<&Screen> {
+    let mut screens = stack.iter().rev();
+    screens.find(|screen| !screen.is_from_everywhere())
+}
+
+fn sorts_by(item: &Item) -> &str {
+    let title = item.sort_title.as_ref().or(item.title.as_ref());
+    title.map_or("", String::as_str)
+}
+
+fn letter(item: &Item) -> String {
+    match sorts_by(item).chars().next() {
+        Some(first) if first.is_alphabetic() => first.to_uppercase().collect(),
+        _ => "#".into(),
     }
 }
 
@@ -160,9 +273,6 @@ mod tests {
         };
         assert_eq!(app.sharing(shared), ["name-a", "name-b"]);
         assert_eq!(shared.server, ServerId(0), "the server listed first leads");
-
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!((app.pending, app.stack.len()), (0, 2));
     }
 
     #[tokio::test]
@@ -294,5 +404,233 @@ mod tests {
         assert_eq!(app.stack[1].title, "Recently Added TV");
         let expected = ["Andor - S02E03 - Harvest", "Dark - Season 1", "The Bear"];
         assert_eq!(labels(&app), expected);
+        for menu in ['s', 'F', 'i'] {
+            press(&mut app, KeyCode::Char(menu));
+        }
+        assert_eq!((app.pending, app.stack.len()), (0, 2));
+    }
+
+    const DATED: [&str; 2] = [
+        r#"{"MediaContainer":{"Metadata":[
+            {"type":"movie","title":"The Mirror","titleSort":"Mirror","ratingKey":"1",
+             "addedAt":60,"originallyAvailableAt":"1975-03-07"},
+            {"type":"movie","title":"Solaris","ratingKey":"2","guid":"plex://movie/s",
+             "addedAt":30,"originallyAvailableAt":"1972-03-20","viewOffset":100},
+            {"type":"movie","title":"12 Monkeys","ratingKey":"3","viewCount":1,
+             "addedAt":20,"originallyAvailableAt":"1995-12-27"}]}}"#,
+        r#"{"MediaContainer":{"Metadata":[
+            {"type":"movie","title":"alien","ratingKey":"2","addedAt":40},
+            {"type":"movie","title":"Solaris","ratingKey":"8","guid":"plex://movie/s",
+             "addedAt":70,"viewOffset":200},
+            {"type":"movie","title":"Memories","ratingKey":"4",
+             "addedAt":50,"originallyAvailableAt":"1995-12-23"}]}}"#,
+    ];
+
+    fn choose(app: &mut App, menu: char, choice: &str) {
+        press(app, KeyCode::Char(menu));
+        select(app, choice);
+        press(app, KeyCode::Enter);
+        assert_eq!(app.pending, 0, "no server is asked");
+    }
+
+    fn title(app: &App) -> &str {
+        &app.screen().expect("a screen").title
+    }
+
+    #[tokio::test]
+    async fn a_merged_list_is_sorted_and_narrowed_without_asking_a_server() {
+        let (first, second) = (holding(DATED[0]).await, holding(DATED[1]).await);
+        let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
+        open(&mut app, &mut rx, "[All Movies]").await;
+        let plain = ["12 Monkeys", "alien", "Memories", "The Mirror", "Solaris"];
+        assert_eq!(labels(&app), plain);
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(labels(&app), ["* Title", "Date Added", "Release Date"]);
+        press(&mut app, KeyCode::Esc);
+        choose(&mut app, 's', "Date Added");
+        let added = ["The Mirror", "Memories", "alien", "Solaris", "12 Monkeys"];
+        assert_eq!(labels(&app), added);
+        choose(&mut app, 's', "Release Date");
+        let released = ["12 Monkeys", "Memories", "The Mirror", "Solaris", "alien"];
+        assert_eq!(labels(&app), released, "one without a date is last");
+        choose(&mut app, 's', "Title");
+        assert_eq!(
+            (labels(&app), app.stack.len()),
+            (plain.map(String::from).into(), 2)
+        );
+
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(labels(&app), ["* From the top", "#", "A", "M", "S"]);
+        press(&mut app, KeyCode::Esc);
+        choose(&mut app, 'i', "#");
+        assert_eq!(labels(&app), ["12 Monkeys"]);
+
+        choose(&mut app, 'F', "Unwatched");
+        assert!(labels(&app).is_empty());
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(labels(&app), ["From the top", "A", "M", "S"]);
+        select(&mut app, "M");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(labels(&app), ["Memories", "The Mirror"]);
+        choose(&mut app, 's', "Date Added");
+        assert_eq!(labels(&app), ["The Mirror", "Memories"]);
+        assert_eq!(title(&app), "All Movies · M · Unwatched by Date Added");
+        choose(&mut app, 'i', "From the top");
+        assert_eq!(labels(&app), added[..4]);
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            (labels(&app), app.stack.len()),
+            (plain.map(String::from).into(), 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mark_and_news_change_a_narrowed_list_and_the_one_below_it() {
+        let (first, second) = (holding(DATED[0]).await, holding(DATED[1]).await);
+        let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
+        let films = item_rows(ServerId(1), page(DATED[1]).items).collect();
+        let source = Source::Section("1".into());
+        app.place(Screen::new(ServerId(1), "Films".into(), source, films, 3));
+        app.list_everywhere("All Movies".into(), Source::Everywhere("movie".into()));
+        home_settles(&mut app, &mut rx).await;
+        choose(&mut app, 'F', "Unwatched");
+        choose(&mut app, 's', "Date Added");
+        let shown = ["The Mirror", "Memories", "alien", "Solaris"];
+        assert_eq!(labels(&app), shown);
+
+        select(&mut app, "Solaris");
+        press(&mut app, KeyCode::Char('w'));
+        for screen in &app.stack[1..] {
+            assert_eq!(offset(screen, "Solaris"), None, "at once");
+        }
+        settle(&mut app, &mut rx, "the marks", |app| app.marks.is_empty()).await;
+        let offsets = [1, 2, 3].map(|at: usize| offset(&app.stack[at], "Solaris"));
+        assert_eq!(offsets, [Some(200), Some(100), Some(100)], "each its own");
+
+        let seen = |films: &str| films.replace("\"viewOffset\"", "\"viewCount\"");
+        for (mock, films) in [(&first, DATED[0]), (&second, DATED[1])] {
+            mock.reset().await;
+            answer(mock, "/library/sections/all", LIBRARIES).await;
+            answer(mock, "/library/sections/1/all", &seen(films)).await;
+            answer(mock, "/:/scrobble", "").await;
+        }
+        press(&mut app, KeyCode::Char('w'));
+        settle(&mut app, &mut rx, "the marks", |app| app.marks.is_empty()).await;
+        assert_eq!(app.pending, 7, "the list once, and home of both servers");
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!(labels(&app), shown[..3], "it is watched now");
+
+        select(&mut app, "Memories");
+        press(&mut app, KeyCode::Char('i'));
+        second.reset().await;
+        let more = DATED[1].replace("Solaris", "Zodiac").replace("/s", "/z");
+        answer(&second, "/library/sections/1/all", &more).await;
+        app.handle(Msg::Refresh(ServerId(1)));
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!(labels(&app), ["* From the top", "A", "M", "Z"]);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(labels(&app), ["Zodiac", "The Mirror", "Memories", "alien"]);
+        let selected = app.stack[3].selected().map(Row::label);
+        assert_eq!(selected.as_deref(), Some("Memories"));
+        assert_eq!(title(&app), "All Movies · Unwatched by Date Added");
+        press(&mut app, KeyCode::Esc);
+        assert!(labels(&app).contains(&"Zodiac".into()));
+    }
+
+    #[tokio::test]
+    async fn news_from_a_missing_server_asks_a_narrowed_list_again() {
+        let (first, second) = (holding(DATED[0]).await, holding(DATED[1]).await);
+        let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
+        second.reset().await;
+        open(&mut app, &mut rx, "[All Movies]").await;
+        choose(&mut app, 'i', "M");
+        assert_eq!(labels(&app), ["The Mirror"]);
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw::draw(frame, &mut app))
+            .unwrap();
+        let drawn = terminal.backend().to_string();
+        assert!(drawn.contains("without name-b"), "{drawn}");
+
+        answer(&second, "/library/sections/1/all", DATED[1]).await;
+        app.handle(Msg::Refresh(ServerId(1)));
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!(labels(&app), ["Memories", "The Mirror"]);
+        assert!(app.stack[1].missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_mark_from_a_search_reaches_the_narrowed_list_and_the_menu_below() {
+        let (first, second) = (holding(DATED[0]).await, holding(DATED[1]).await);
+        let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
+        open(&mut app, &mut rx, "[All Movies]").await;
+        choose(&mut app, 'F', "Unwatched");
+        select(&mut app, "Memories");
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(labels(&app), ["* From the top", "A", "M", "S"]);
+        select(&mut app, "M");
+
+        for (mock, films, id) in [(&first, DATED[0], "2"), (&second, DATED[1], "8")] {
+            let found = format!(
+                r#"{{"MediaContainer":{{"Hub":[{{"title":"Movies","Metadata":[
+                    {{"type":"movie","title":"Sun","ratingKey":"9{id}"}},
+                    {{"type":"movie","title":"Solaris","ratingKey":"{id}",
+                      "guid":"plex://movie/s"}}]}}]}}}}"#
+            );
+            mock.reset().await;
+            answer(mock, "/hubs/search", &found).await;
+            answer(mock, "/:/scrobble", "").await;
+            let seen = films.replace("\"viewOffset\"", "\"viewCount\"");
+            Mock::given(path("/library/sections/1/all"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(seen))
+                .expect(1)
+                .mount(mock)
+                .await;
+        }
+        press(&mut app, KeyCode::Char('f'));
+        type_in(&mut app, "s");
+        press(&mut app, KeyCode::Enter);
+        home_settles(&mut app, &mut rx).await;
+        let found = labels(&app);
+        select(&mut app, "Solaris");
+        press(&mut app, KeyCode::Char('w'));
+        settle(&mut app, &mut rx, "the marks", |app| app.marks.is_empty()).await;
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!((labels(&app), app.stack.len()), (found, 5));
+        let selected = |app: &App| app.screen()?.selected().map(Row::label);
+        assert_eq!(selected(&app).as_deref(), Some("Solaris"));
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(labels(&app), ["* From the top", "A", "M"]);
+        assert_eq!(selected(&app).as_deref(), Some("M"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(labels(&app), ["alien", "Memories", "The Mirror"]);
+        assert_eq!(selected(&app).as_deref(), Some("Memories"));
+    }
+
+    #[tokio::test]
+    async fn a_mark_that_fails_brings_the_film_back_to_a_list_made_meanwhile() {
+        let (first, second) = (holding(DATED[0]).await, holding(DATED[1]).await);
+        let (mut app, mut rx) = asking(&[("a", &first), ("b", &second)]).await;
+        open(&mut app, &mut rx, "[All Movies]").await;
+        choose(&mut app, 'F', "Unwatched");
+        select(&mut app, "Solaris");
+        press(&mut app, KeyCode::Char('w'));
+        choose(&mut app, 's', "Date Added");
+        assert_eq!(labels(&app), ["The Mirror", "Memories", "alien"]);
+        select(&mut app, "Memories");
+
+        settle(&mut app, &mut rx, "the marks", |app| app.marks.is_empty()).await;
+        assert_eq!(app.pending, 0, "no server is asked");
+        let whole = ["The Mirror", "Memories", "alien", "Solaris"];
+        assert_eq!(labels(&app), whole);
+        assert_eq!(offset(&app.stack[2], "Solaris"), Some(100));
+        let selected = app.stack[2].selected().map(Row::label);
+        assert_eq!(selected.as_deref(), Some("Memories"));
+        let status = app.status.clone().expect("the failure");
+        assert!(status.starts_with("marking failed on "), "{status}");
     }
 }

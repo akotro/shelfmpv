@@ -88,20 +88,20 @@ declares a test-only fixtures module thirty lines above its own tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 1143 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/mod.rs` | 1167 | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
 | `src/app/home.rs` | 237 | Assembling the home screen from three fetches per server |
 | `src/app/keys.rs` | 246 | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
-| `src/app/playing.rs` | 412 | Following a playback, what has been watched, and quality |
+| `src/app/playing.rs` | 415 | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | 93 | Doing as a controller asks, by the route a keypress takes |
 | `src/app/search.rs` | 123 | Searching every Plex server at once, as one list |
-| `src/app/everywhere.rs` | 109 | A kind of library, or what was recently added, on every server as one list |
-| `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
+| `src/app/everywhere.rs` | 222 | A kind of library, or what was recently added, on every server as one list, and narrowing it |
+| `src/app/refine.rs` | 194 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
 | `src/screen.rs` | 364 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 119 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 943 | Rendering, and noting down where a click would land |
+| `src/ui/draw.rs` | 946 | Rendering, and noting down where a click would land |
 | `src/ui/mod.rs` | 152 | TUI startup and teardown, and the splash while connecting |
 | `src/ui/poster.rs` | 108 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 10 | Colours |
@@ -148,7 +148,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
 | `src/connect.rs` | 183 | Reaching the server in use, whichever kind it is, or all Plex servers |
-| `src/event.rs` | 310 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 311 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
@@ -249,7 +249,7 @@ backends never see it. Plex servers share item ids, so items, marks, posters and
 are told apart by a `Key`: the server and the id. What says that two servers have the same
 title is Plex's `guid`, and `media::fold` makes one row of them. Opening a row asks the
 row's server, and so do its details, poster, marks and playback. Paging, refreshing,
-sorting and filtering ask the screen's. A change of quality asks the one playback came
+sorting and filtering ask the screen's, except on a merged library. A change of quality asks the one playback came
 from, which its `Epoch` names. Home and, with all Plex servers chosen, search and the merged
 libraries ask every server that is connected. A controller can name the server to play from (see
 [Casting](#casting)). One that names none asks the primary (`App::primary`), and the status line
@@ -285,7 +285,8 @@ library screens are the items alone.
 
 Marking something watched and finishing a video both go through `App::catch_up`, which
 refreshes the screen in front of the viewer and, if that is not home, home underneath it
-too. The write waits for the server to acknowledge before asking for the refetch, or the
+too. So is every narrowed list in between (`Source::Refined`), since a watched film may no longer
+belong on it. Other lists in between keep their rows, which the edit itself has corrected. The write waits for the server to acknowledge before asking for the refetch, or the
 reply would hand back the very rows just corrected in memory. On a folded row the edit
 goes to every copy, and the refetch waits for all of them: each copy keeps or loses its
 own mark, and the status line names the servers that failed. An edit to any copy shows on
@@ -530,6 +531,15 @@ while the sort and filter stay in the query after it. On Jellyfin a letter is on
 narrowing (`nameStartsWith`), and the letters are a fixed alphabet, with everything before
 `A` as a letter of its own (`nameLessThan=A`).
 
+"All Movies" and the like are already here whole, so their menus and what is chosen in them are
+made in memory (`App::refine_everywhere`), always from the rows of the full list further down
+the stack. The menus and the `Refine` are the same, with the kind of library as its section.
+Genres are not offered, because listings carry only some of them, and the letters are those the
+filtered list has. Whatever asks such a screen again asks for the full list instead
+(`App::asked_again`), and when that arrives every screen above it that was made from it is made
+again. So are they when a mark failed, since a list made while it was pending lacks the film. The full list also holds the names of missing servers, which the header shows on all of
+them. Each has its own `Screen::copies`, so marks work there as on the full list.
+
 ### Being told instead of asking
 
 `App::watch_server` starts `Server::listen` for every connected server, a task holding that
@@ -542,7 +552,7 @@ names the server it is from.
 `App::catch_up_with` asks only that server again: for its part of home, and for the open
 screen if that is the server's or has a row with a copy there (`Item::keys`). Only its
 descriptions are dropped from the cache (`Bounded::forget`). A search or library over all servers
-with such a row is asked again as a whole. A finished playback or a mark still asks every server
+with such a row, or that names the server as missing, is asked again as a whole. A finished playback or a mark still asks every server
 (`App::catch_up`).
 
 The two kinds are sorted apart because they are worth different treatment.
