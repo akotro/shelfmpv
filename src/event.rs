@@ -6,7 +6,9 @@ use tokio::sync::mpsc;
 use crate::cast;
 use crate::details::Detail;
 use crate::media::events::News;
-use crate::media::{Choice, Facet, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort};
+use crate::media::{
+    Choice, Facet, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
+};
 use crate::playback::Kind;
 use crate::plex::timeline::Slot;
 use crate::screen::Row;
@@ -21,7 +23,7 @@ pub enum Msg {
     Loaded(Box<Load>),
     Failed(String),
     Marked {
-        id: String,
+        key: Key,
         task: tokio::task::Id,
         error: Option<String>,
     },
@@ -29,12 +31,12 @@ pub enum Msg {
     Cast(cast::Remote),
     Poster {
         round: u64,
-        key: String,
+        key: Key,
         image: Option<Box<image::DynamicImage>>,
     },
     Details {
         round: u64,
-        key: String,
+        key: Key,
         detail: Option<Box<Detail>>,
     },
     Named {
@@ -84,7 +86,12 @@ pub enum Playback {
     Failed(String),
 }
 
-pub type Epoch = u64;
+/// Which playback, and the server it plays from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Epoch {
+    pub count: u64,
+    pub server: ServerId,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {

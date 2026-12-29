@@ -7,9 +7,9 @@ use tokio::sync::mpsc;
 
 use image::{DynamicImage, Rgb, RgbImage};
 use shelfmpv::app::App;
-use shelfmpv::event::{Load, Msg, Playback, Source};
+use shelfmpv::event::{Epoch, Load, Msg, Playback, Source};
 use shelfmpv::logging::Record;
-use shelfmpv::media::PageItems;
+use shelfmpv::media::{Key, PageItems, ServerId};
 use shelfmpv::playback::Kind;
 use shelfmpv::plex::{Http, Server};
 use shelfmpv::screen::{Prompt, PromptKind};
@@ -19,7 +19,7 @@ use tracing::Level;
 
 fn started(title: &str) -> Msg {
     Msg::Playback(
-        0,
+        Epoch::default(),
         Playback::Started {
             title: title.into(),
             id: "1".into(),
@@ -288,7 +288,7 @@ async fn the_status_bar_shows_the_position_while_mpv_plays() {
     fill_home(&mut app);
     app.handle(started("Stalker (1979)"));
     app.handle(Msg::Playback(
-        0,
+        Epoch::default(),
         Playback::Progress {
             position_ms: 3_723_000,
             duration_ms: 9_660_000,
@@ -320,7 +320,7 @@ async fn a_paused_player_looks_different_from_a_playing_one() {
     fill_home(&mut app);
     app.handle(started("Stalker"));
     app.handle(Msg::Playback(
-        0,
+        Epoch::default(),
         Playback::Progress {
             position_ms: 65_000,
             duration_ms: 600_000,
@@ -515,7 +515,10 @@ async fn a_poster_fills_its_slot_once_it_arrives() {
     let waiting = detail_pane(&mut app);
     app.handle(Msg::Poster {
         round: 0,
-        key: "1".into(),
+        key: Key {
+            server: ServerId::default(),
+            id: "1".into(),
+        },
         image: Some(Box::new(swatch())),
     });
     let arrived = detail_pane(&mut app);

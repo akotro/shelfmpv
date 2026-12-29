@@ -238,8 +238,25 @@ impl Shelf {
 }
 
 /// Which of the servers in use, as a place in `App`'s list of them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ServerId(pub(crate) usize);
+
+/// Tells items apart: Plex numbers them from one, so servers share ids.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub server: ServerId,
+    pub id: String,
+}
+
+#[cfg(test)]
+impl Key {
+    pub(crate) fn on_first(id: &str) -> Self {
+        Self {
+            server: ServerId::default(),
+            id: id.into(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Item {
@@ -296,6 +313,14 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn key(&self) -> Option<Key> {
+        let id = self.id.clone()?;
+        Some(Key {
+            server: self.server,
+            id,
+        })
+    }
+
     pub fn display_title(&self) -> String {
         let title = self.title.as_deref().unwrap_or("Untitled");
         match self.kind.as_deref() {

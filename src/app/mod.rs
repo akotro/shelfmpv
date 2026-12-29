@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use crate::cast;
 use crate::details::{Detail, Details};
 use crate::event::{Epoch, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
-use crate::media::{Choice, Facet, Item, Letter, Listing, PageItems, ServerId, Shelf, Sort};
+use crate::media::{Choice, Facet, Item, Key, Letter, Listing, PageItems, ServerId, Shelf, Sort};
 use crate::playback::{self, Kind};
 use crate::plex::timeline::Slot;
 use crate::plex::{self, Http, Page};
@@ -53,9 +53,8 @@ pub struct App {
     servers: Vec<Known>,
     tx: mpsc::Sender<Msg>,
     player: Option<playback::Handle>,
-    playing_on: ServerId,
     writes: JoinSet<()>,
-    marks: std::collections::HashMap<String, playing::PendingMark>,
+    marks: std::collections::HashMap<Key, playing::PendingMark>,
     pub stack: Vec<Screen>,
     pub status: Option<String>,
     pub prompt: Option<Prompt>,
@@ -75,7 +74,7 @@ pub struct App {
     pub casting: Option<cast::plex::Setup>,
     plex_target: Option<cast::plex::Cast>,
     epoch: Epoch,
-    switched_at: Epoch,
+    switched_at: u64,
     asked: u64,
     switches: u64,
     again: Option<u64>,
@@ -95,7 +94,6 @@ impl App {
             }],
             tx,
             player: None,
-            playing_on: ServerId::default(),
             writes: JoinSet::new(),
             marks: Default::default(),
             stack: Vec::new(),
@@ -119,7 +117,7 @@ impl App {
             plex_target: None,
             hidden_shelves: Vec::new(),
             how: playback::How::default(),
-            epoch: 0,
+            epoch: Epoch::default(),
             switched_at: 0,
             asked: 0,
             switches: 0,
@@ -245,7 +243,7 @@ impl App {
                 self.pending = self.pending.saturating_sub(1);
                 self.status = Some(error);
             }
-            Msg::Marked { id, task, error } => self.marked(id, task, error),
+            Msg::Marked { key, task, error } => self.marked(key, task, error),
             Msg::Playback(epoch, playback) => self.on_playback(epoch, playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster { round, .. } if round != self.posters.round() => {}
@@ -285,7 +283,7 @@ impl App {
         if !missing {
             return;
         }
-        let (Some(key), Some(server)) = (item.id.clone(), self.server(item.server).cloned()) else {
+        let (Some(key), Some(server)) = (item.key(), self.server(item.server).cloned()) else {
             return;
         };
         let Ok(turn) = self.lookups.clone().try_acquire_owned() else {
@@ -299,14 +297,17 @@ impl App {
         let round = self.details.round();
         tokio::spawn(async move {
             let _turn = turn;
-            let item = server.metadata(&key).await.and_then(|container| {
+            let item = server.metadata(&key.id).await.and_then(|container| {
                 let item = container.items.into_iter().next();
                 item.context("the server returned no item")
             });
             let item = match item {
-                Ok(item) => item,
+                Ok(item) => Item {
+                    server: key.server,
+                    ..item
+                },
                 Err(e) => {
-                    tracing::warn!(key, "details: {e:#}");
+                    tracing::warn!(key = key.id, "details: {e:#}");
                     let detail = None;
                     let _ = tx.send(Msg::Details { round, key, detail }).await;
                     return;
@@ -319,21 +320,17 @@ impl App {
                 && item.leaves.is_some()
                 && item.kind.as_deref() != Some("show")
             {
-                true => match server.children_described(&key).await {
-                    Ok(container) => container.items,
+                true => match server.children_described(&key.id).await {
+                    Ok(container) => owned_by(key.server, container.items).collect(),
                     Err(e) => {
-                        tracing::warn!(key, "details: contents: {e:#}");
+                        tracing::warn!(key = key.id, "details: contents: {e:#}");
                         Vec::new()
                     }
                 },
                 false => Vec::new(),
             };
 
-            let detail = Some(Box::new(Detail {
-                key: key.clone(),
-                item,
-                contents,
-            }));
+            let detail = Some(Box::new(Detail { item, contents }));
             let _ = tx.send(Msg::Details { round, key, detail }).await;
         });
     }
@@ -342,7 +339,7 @@ impl App {
         let Some(Row::Item(item)) = self.screen().and_then(|s| s.selected()) else {
             return;
         };
-        let (Some(key), Some(art)) = (item.id.clone(), item.artwork().cloned()) else {
+        let (Some(key), Some(art)) = (item.key(), item.artwork().cloned()) else {
             return;
         };
         let Some(server) = self.server(item.server).cloned() else {
@@ -365,7 +362,7 @@ impl App {
             };
             let image = decoded
                 .await
-                .inspect_err(|e| tracing::warn!(key, "poster: {e:#}"))
+                .inspect_err(|e| tracing::warn!(key = key.id, "poster: {e:#}"))
                 .ok()
                 .map(Box::new);
             let _ = tx.send(Msg::Poster { round, key, image }).await;
@@ -706,7 +703,7 @@ impl App {
             } => {
                 self.switches += 1;
                 self.stop_player();
-                self.switched_at = self.epoch;
+                self.switched_at = self.epoch.count;
                 self.lookups = Arc::new(Semaphore::new(LOOKUPS));
                 match (&*server, cast) {
                     (_, Some(cast)) => self.hold(cast),
@@ -822,10 +819,12 @@ async fn fetch(server: &Server, title: String, source: Source, size: i64) -> Res
     })
 }
 
+fn owned_by(server: ServerId, items: Vec<Item>) -> impl Iterator<Item = Item> {
+    items.into_iter().map(move |item| Item { server, ..item })
+}
+
 fn item_rows(server: ServerId, items: Vec<Item>) -> impl Iterator<Item = Row> {
-    items
-        .into_iter()
-        .map(move |item| Row::Item(Item { server, ..item }))
+    owned_by(server, items).map(Row::Item)
 }
 
 fn group(server: ServerId, title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
@@ -1015,7 +1014,7 @@ mod tests {
         app.cast = Some(castable());
         app.handle(started("Kassa"));
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Progress {
                 position_ms: 61_000,
                 duration_ms: 9_660_000,
@@ -1024,7 +1023,7 @@ mod tests {
         ));
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Queued(Some(Slot {
                 queue_id: 1684,
                 version: 1,
@@ -1122,7 +1121,7 @@ mod tests {
         );
 
         assert!(
-            app.details.claim("9499"),
+            app.details.claim(&Key::on_first("9499")),
             "the session row was looked up anyway"
         );
     }
@@ -1196,7 +1195,7 @@ mod tests {
         let browsing = app.screen().expect("a library screen").title.clone();
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Ended {
                 id: "55".into(),
                 position_ms: 300,
@@ -1284,7 +1283,7 @@ mod tests {
         app.writes.spawn(async move {
             let _ = tx
                 .send(Msg::Playback(
-                    0,
+                    Epoch::default(),
                     Playback::Ended {
                         id: "55".into(),
                         position_ms: 500,
@@ -1796,7 +1795,10 @@ mod tests {
         fill_home(&mut app);
         app.handle(Msg::Loaded(Box::new(library_load())));
         app.posters = Posters::halfblocks();
-        assert!(app.posters.claim("20472"), "first ask goes through");
+        assert!(
+            app.posters.claim(&Key::on_first("20472")),
+            "first ask goes through"
+        );
         assert_eq!(app.stack.len(), 2);
 
         app.handle(switched_to("spare", "server-2", "http://spare:32400"));
@@ -1805,7 +1807,7 @@ mod tests {
         assert!(app.stack.is_empty(), "screens belonged to the old server");
         assert_eq!(app.status.as_deref(), Some("on spare"));
         assert!(
-            app.posters.claim("20472"),
+            app.posters.claim(&Key::on_first("20472")),
             "the same rating key means something else now, so it must be asked about again"
         );
     }
@@ -2152,7 +2154,7 @@ mod tests {
 
         let range = app
             .details
-            .get("21192")
+            .get(&Key::on_first("21192"))
             .and_then(|held| held.item.video_stream())
             .and_then(|stream| stream.range.clone());
         assert_eq!(
@@ -2202,7 +2204,7 @@ mod tests {
 
         let depth = app
             .details
-            .get("8432")
+            .get(&Key::on_first("8432"))
             .and_then(|held| held.item.audio_stream())
             .and_then(|stream| stream.bit_depth);
         assert_eq!(
@@ -2263,13 +2265,15 @@ mod tests {
         app.handle(msg);
 
         assert_eq!(
-            app.details.get("229").and_then(|held| held.item.leaves),
+            app.details
+                .get(&Key::on_first("229"))
+                .and_then(|held| held.item.leaves),
             Some(11),
             "what the listing left out is the count of what is inside"
         );
         assert_eq!(
             app.details
-                .get("229")
+                .get(&Key::on_first("229"))
                 .map(|held| held.contents.len())
                 .unwrap_or_default(),
             2,
@@ -2277,7 +2281,7 @@ mod tests {
         );
         assert_eq!(
             app.details
-                .get("229")
+                .get(&Key::on_first("229"))
                 .and_then(|held| held.contents.first())
                 .and_then(|track| track.audio_stream())
                 .and_then(|stream| stream.sample_rate),
@@ -2312,7 +2316,7 @@ mod tests {
         })));
 
         assert!(
-            app.details.claim("31000"),
+            app.details.claim(&Key::on_first("31000")),
             "the item was never asked about, so the question is still open"
         );
 
@@ -2327,7 +2331,7 @@ mod tests {
             ),
         })));
         assert!(
-            app.details.claim("40000"),
+            app.details.claim(&Key::on_first("40000")),
             "a listing that counted the episodes left nothing to ask"
         );
 
@@ -2346,7 +2350,7 @@ mod tests {
             ),
         })));
         assert!(
-            app.details.claim("230"),
+            app.details.claim(&Key::on_first("230")),
             "a track whose streams the listing carried has nothing left to ask"
         );
     }
@@ -2407,7 +2411,10 @@ mod tests {
             app.stack.iter().all(|screen| screen.title != "Film"),
             "a listing of the first server"
         );
-        let told = app.details.get("1").and_then(|d| d.item.title.as_deref());
+        let told = app
+            .details
+            .get(&Key::on_first("1"))
+            .and_then(|d| d.item.title.as_deref());
         assert_eq!(told, Some("From the second"));
     }
 
@@ -2451,7 +2458,8 @@ mod tests {
                 Mock::given(path("/library/metadata/50/children")),
                 episode.clone(),
             ),
-            (Mock::given(path("/library/metadata/90")), episode),
+            (Mock::given(path("/library/metadata/90")), episode.clone()),
+            (Mock::given(path("/library/metadata/1")), episode),
             (Mock::given(path("/:/scrobble")), serde_json::json!({})),
         ] {
             request
@@ -2484,8 +2492,12 @@ mod tests {
         .await;
         press(&mut app, KeyCode::End);
         press(&mut app, KeyCode::Enter);
+        let pilot = Key {
+            server: ServerId(1),
+            id: "90".into(),
+        };
         settle(&mut app, &mut rx, "the show", |app| {
-            app.stack.len() == 3 && app.details.get("90").is_some()
+            app.stack.len() == 3 && app.details.get(&pilot).is_some()
         })
         .await;
 
@@ -2503,7 +2515,10 @@ mod tests {
         app.navigate(cast::Nav::Home);
         app.open_quality();
         app.choose_quality(Quality::Original);
-        settle(&mut app, &mut rx, "the restart", |app| app.pending == 0).await;
+        settle(&mut app, &mut rx, "the restart", |app| {
+            app.pending == 0 && app.player.is_none()
+        })
+        .await;
 
         let requests = second.received_requests().await.expect("recorded");
         for asked in [
@@ -2511,11 +2526,13 @@ mod tests {
             "/library/metadata/90",
             "/photo/:/transcode",
             "/:/scrobble",
-            "/video/:/transcode/universal/decision",
             "/library/metadata/1",
         ] {
             assert!(requests.iter().any(|r| r.url.path() == asked), "{asked}");
         }
+        let started = "/video/:/transcode/universal/decision";
+        let started = requests.iter().filter(|r| r.url.path() == started);
+        assert_eq!(started.count(), 2, "played, then played again");
         // A mark asks for home again, which is the first server's.
         let home = [
             "/hubs/continueWatching",
@@ -2525,6 +2542,100 @@ mod tests {
         let mut requests = first.received_requests().await.expect("recorded");
         requests.retain(|r| !home.contains(&r.url.path()));
         assert!(requests.is_empty(), "{requests:?}");
+    }
+
+    #[tokio::test]
+    async fn the_detail_pane_never_shows_the_other_servers_film_of_the_same_id() {
+        use ratatui::style::Color;
+
+        async fn describing(story: &str, colour: [u8; 3]) -> MockServer {
+            let mock = MockServer::start().await;
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(40, 60, image::Rgb(colour))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .expect("encoded");
+            Mock::given(path("/photo/:/transcode"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(png.into_inner()))
+                .mount(&mock)
+                .await;
+            let film = serde_json::json!({"MediaContainer": {"Metadata": [
+                {"type": "movie", "title": "Film", "ratingKey": "55", "summary": story}]}});
+            Mock::given(path("/library/metadata/55"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(film))
+                .mount(&mock)
+                .await;
+            mock
+        }
+        fn shown(app: &mut App) -> [bool; 4] {
+            let backend = ratatui::backend::TestBackend::new(160, 30);
+            let mut terminal = ratatui::Terminal::new(backend).expect("a terminal");
+            terminal
+                .draw(|frame| crate::ui::draw::draw(frame, app))
+                .expect("drawn");
+            let cells = &terminal.backend().buffer().content;
+            let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+            let painted = |colour| {
+                cells
+                    .iter()
+                    .any(|cell| [cell.fg, cell.bg].contains(&colour))
+            };
+            [
+                text.contains("Told by the first"),
+                painted(Color::Rgb(250, 0, 0)),
+                text.contains("Told by the second"),
+                painted(Color::Rgb(0, 0, 250)),
+            ]
+        }
+
+        let first = describing("Told by the first", [250, 0, 0]).await;
+        let second = describing("Told by the second", [0, 0, 250]).await;
+        let (mut app, mut rx) = app_against(&first);
+        let (other, _) = app_against(&second);
+        app.servers.extend(other.servers);
+        app.posters = Posters::halfblocks();
+        let films = r#"{"MediaContainer":{"Metadata":[
+            {"type":"movie","title":"Film","ratingKey":"55","thumb":"/thumb"}]}}"#;
+        let mut rows: Vec<Row> = item_rows(ServerId::default(), page(films).items).collect();
+        rows.extend(item_rows(ServerId(1), page(films).items));
+        let source = Source::Children("1".into());
+        app.stack = vec![Screen::new(
+            ServerId::default(),
+            "Films".into(),
+            source,
+            rows,
+            2,
+        )];
+
+        for (key, whole) in [
+            (KeyCode::Up, [true, true, false, false]),
+            (KeyCode::Down, [false, false, true, true]),
+        ] {
+            press(&mut app, key);
+            loop {
+                let now = shown(&mut app);
+                if now == whole {
+                    break;
+                }
+                assert!(
+                    now.iter().zip(whole).all(|(now, own)| !now || own),
+                    "{now:?}"
+                );
+                let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("the film is described")
+                    .expect("the channel stays open");
+                app.handle(msg);
+            }
+        }
+        press(&mut app, KeyCode::Up);
+        assert_eq!(shown(&mut app), [true, true, false, false]);
+
+        let key = Key {
+            server: ServerId(1),
+            id: "55".into(),
+        };
+        let held = app.details.get(&key).expect("still held");
+        assert_eq!(held.item.server, ServerId(1));
     }
 
     #[tokio::test]
@@ -2551,7 +2662,7 @@ mod tests {
             press(&mut app, KeyCode::Char('j'));
         }
         settle(&mut app, &mut rx, "the row stopped on", |app| {
-            app.details.get("39").is_some()
+            app.details.get(&Key::on_first("39")).is_some()
         })
         .await;
         let asked = plex.received_requests().await.unwrap().len();
@@ -2600,16 +2711,19 @@ mod tests {
             .expect("the film is described in full")
             .expect("the channel stays open");
         app.handle(msg);
-        assert!(app.details.get("77").is_some(), "it arrived");
+        assert!(
+            app.details.get(&Key::on_first("77")).is_some(),
+            "it arrived"
+        );
 
         press(&mut app, KeyCode::Char('r'));
         assert!(
-            app.details.get("77").is_none(),
+            app.details.get(&Key::on_first("77")).is_none(),
             "what was fetched before the refresh cannot speak for what is after it"
         );
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        while app.details.get("77").is_none() {
+        while app.details.get(&Key::on_first("77")).is_none() {
             let msg = tokio::time::timeout_at(deadline, rx.recv())
                 .await
                 .expect("the film is described again")
@@ -2657,7 +2771,7 @@ mod tests {
 
         assert!(
             app.details
-                .get("300")
+                .get(&Key::on_first("300"))
                 .is_some_and(|held| held.contents.is_empty()),
             "nothing was asked for and nothing came back"
         );

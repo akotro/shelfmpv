@@ -37,10 +37,14 @@ impl App {
     // it goes. How far it got is still true; everything else would land on its successor.
     // After a switch not even that is: the same id is another title on the new server.
     pub(super) fn on_playback(&mut self, epoch: Epoch, playback: Playback) {
-        if epoch < self.switched_at {
+        if epoch.count < self.switched_at {
             return;
         }
         let current = epoch == self.epoch;
+        let played = |id| Key {
+            server: epoch.server,
+            id,
+        };
         match playback {
             Playback::Started { .. } | Playback::Queued(_) | Playback::Progress { .. }
                 if !current => {}
@@ -101,13 +105,13 @@ impl App {
                 id,
                 position_ms,
                 duration_ms,
-            } => self.mark_progress(&id, position_ms, duration_ms),
+            } => self.mark_progress(played(id), position_ms, duration_ms),
             Playback::Ended {
                 id,
                 position_ms,
                 duration_ms,
             } => {
-                self.mark_progress(&id, position_ms, duration_ms);
+                self.mark_progress(played(id), position_ms, duration_ms);
                 if current {
                     self.player = None;
                     self.clear_playing();
@@ -124,10 +128,10 @@ impl App {
         }
     }
 
-    pub(super) fn mark_progress(&mut self, id: &str, position_ms: i64, duration_ms: i64) {
-        self.marks.remove(id);
+    pub(super) fn mark_progress(&mut self, key: Key, position_ms: i64, duration_ms: i64) {
+        self.marks.remove(&key);
         let finished = duration_ms > 0 && position_ms * 100 >= duration_ms * 90;
-        self.update_item(id, |item| {
+        self.update_item(&key, |item| {
             if finished {
                 item.offset_ms = None;
                 item.play_count = Some(item.play_count.unwrap_or(0) + 1);
@@ -141,7 +145,7 @@ impl App {
         let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
             return;
         };
-        let Some(id) = item.id.clone() else {
+        let Some(key) = item.key() else {
             self.status = Some("item has no ratingKey".into());
             return;
         };
@@ -164,12 +168,12 @@ impl App {
             }),
             played_leaves: item.leaves.map(|total| if watched { total } else { 0 }),
         };
-        self.update_item(&id, |item| desired.apply(item));
+        self.update_item(&key, |item| desired.apply(item));
 
         let tx = self.tx.clone();
-        let previous = self.marks.remove(&id);
+        let previous = self.marks.remove(&key);
         let (done, confirmed) = oneshot::channel();
-        let key = id.clone();
+        let marked = key.clone();
         let task = self.writes.spawn(async move {
             // Only edits to the same item wait for each other. A failed edit passes
             // on the last confirmed state, not the optimistic one on screen.
@@ -178,14 +182,14 @@ impl App {
                 None => before,
             };
             let error = server
-                .mark(&id, watched)
+                .mark(&marked.id, watched)
                 .await
                 .err()
                 .map(|e| format!("{title}: {e:#}"));
             let _ = done.send(if error.is_some() { before } else { desired });
             let _ = tx
                 .send(Msg::Marked {
-                    id,
+                    key: marked,
                     task: tokio::task::id(),
                     error,
                 })
@@ -200,27 +204,27 @@ impl App {
         );
     }
 
-    pub(super) fn marked(&mut self, id: String, task: tokio::task::Id, error: Option<String>) {
-        let Some(mark) = self.marks.get_mut(&id).filter(|mark| mark.task == task) else {
+    pub(super) fn marked(&mut self, key: Key, task: tokio::task::Id, error: Option<String>) {
+        let Some(mark) = self.marks.get_mut(&key).filter(|mark| mark.task == task) else {
             return;
         };
         let confirmed = mark.confirmed.try_recv();
-        self.marks.remove(&id);
+        self.marks.remove(&key);
         if let Some(error) = error {
             self.status = Some(error);
             if let Ok(confirmed) = confirmed {
-                self.update_item(&id, |item| confirmed.apply(item));
+                self.update_item(&key, |item| confirmed.apply(item));
             }
         } else {
             self.catch_up();
         }
     }
 
-    pub(super) fn update_item(&mut self, id: &str, edit: impl Fn(&mut Item)) {
+    pub(super) fn update_item(&mut self, key: &Key, edit: impl Fn(&mut Item)) {
         for screen in &mut self.stack {
             for row in &mut screen.rows {
                 if let Row::Item(item) = row {
-                    if item.id.as_deref() == Some(id) {
+                    if item.server == key.server && item.id.as_ref() == Some(&key.id) {
                         edit(item);
                     }
                 }
@@ -262,7 +266,7 @@ impl App {
         self.status = Some(format!("restarting at {}", quality.describe()));
         self.asked += 1;
         let asked = self.asked;
-        self.spawn(self.playing_on, move |server| async move {
+        self.spawn(self.epoch.server, move |server| async move {
             Ok(Load::StartAt {
                 asked,
                 page: server.at(&key).await?,
@@ -303,7 +307,7 @@ impl App {
         };
         self.status = Some(format!("starting {}", request.entry.title));
         self.stop_player();
-        self.playing_on = id;
+        self.epoch.server = id;
         self.player = Some(playback::play(
             server,
             self.how.clone(),
@@ -314,7 +318,7 @@ impl App {
     }
 
     pub(super) fn stop_player(&mut self) {
-        self.epoch += 1;
+        self.epoch.count += 1;
         self.asked += 1;
         if let Some(player) = self.player.take() {
             self.writes.spawn(player.shutdown());
@@ -343,7 +347,7 @@ mod tests {
         assert!(app.cast.is_none());
         app.handle(started("Stalker"));
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Progress {
                 position_ms: 1_000,
                 duration_ms: 9_660_000,
@@ -380,7 +384,7 @@ mod tests {
         assert!(app.playing.is_some());
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Progress {
                 position_ms: 61_000,
                 duration_ms: 9_660_000,
@@ -401,7 +405,7 @@ mod tests {
         app.handle(started("Andor - S01E01"));
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Advanced {
                 id: "55".into(),
                 position_ms: 950,
@@ -428,7 +432,7 @@ mod tests {
         let (mut app, _rx) = test_app();
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Ended {
                 id: "55".into(),
                 position_ms: 1,
@@ -436,7 +440,7 @@ mod tests {
             },
         ));
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Progress {
                 position_ms: 61_000,
                 duration_ms: 9_660_000,
@@ -453,7 +457,7 @@ mod tests {
         fill_home(&mut app);
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Ended {
                 id: "55".into(),
                 position_ms: 950,
@@ -561,7 +565,7 @@ mod tests {
         fill_home(&mut app);
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Ended {
                 id: "55".into(),
                 position_ms: 300,
@@ -582,7 +586,7 @@ mod tests {
         app.handle(started("Stalker"));
 
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Failed("could not start mpv".into()),
         ));
 
@@ -625,7 +629,7 @@ mod tests {
         app.handle(started("Andor"));
 
         let replaced = app.epoch;
-        app.epoch += 1;
+        app.epoch.count += 1;
         app.handle(started("Andor"));
 
         app.handle(Msg::Playback(
@@ -707,13 +711,68 @@ mod tests {
         assert_eq!(item.offset_ms, Some(300));
     }
 
+    /// Home with film 55 of the first server, then film 55 of a second.
+    fn two_films() -> (App, mpsc::Receiver<Msg>) {
+        let (mut app, rx) = test_app();
+        let (other, _) = test_app();
+        app.servers.extend(other.servers);
+        let [Load::ContinueWatching(films), ..] = home_loads() else {
+            unreachable!()
+        };
+        let mut rows: Vec<Row> = item_rows(ServerId::default(), films.items.clone()).collect();
+        rows.extend(item_rows(ServerId(1), films.items));
+        let first = ServerId::default();
+        app.stack = vec![Screen::new(first, "Home".into(), Source::Home, rows, 0)];
+        (app, rx)
+    }
+
+    fn offsets(app: &App) -> Vec<Option<i64>> {
+        let rows = app.screen().expect("a screen").visible();
+        rows.filter_map(|row| match row {
+            Row::Item(item) => Some(item.offset_ms),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn marking_a_film_leaves_the_other_servers_film_of_the_same_id_alone() {
+        let (mut app, _rx) = two_films();
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('w'));
+        assert_eq!(offsets(&app), [Some(500), None]);
+
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('w'));
+        assert_eq!(app.marks.len(), 2, "neither waits for the other");
+    }
+
+    #[tokio::test]
+    async fn late_progress_lands_on_the_server_it_was_played_from() {
+        let (mut app, _rx) = two_films();
+        let replaced = Epoch {
+            count: 1,
+            server: ServerId(1),
+        };
+        app.epoch.count = 2;
+        app.handle(Msg::Playback(
+            replaced,
+            Playback::Advanced {
+                id: "55".into(),
+                position_ms: 300,
+                duration_ms: 1000,
+            },
+        ));
+        assert_eq!(offsets(&app), [Some(500), Some(300)]);
+    }
+
     #[tokio::test]
     async fn a_failure_from_a_replaced_playback_does_not_stop_the_new_one_either() {
         let (mut app, _rx) = test_app();
         fill_home(&mut app);
         app.handle(started("Andor"));
         let replaced = app.epoch;
-        app.epoch += 1;
+        app.epoch.count += 1;
         app.handle(started("Andor"));
 
         app.handle(Msg::Playback(
@@ -772,7 +831,7 @@ mod tests {
         fill_home(&mut app);
         app.handle(started("Andor"));
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Progress {
                 position_ms: 61_000,
                 duration_ms: 120_000,

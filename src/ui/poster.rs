@@ -6,6 +6,7 @@ use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 
 use crate::details::Bounded;
+use crate::media::Key;
 
 pub const WIDTH: u32 = 400;
 pub const HEIGHT: u32 = 600;
@@ -68,7 +69,7 @@ impl Posters {
         self.picker.is_some()
     }
 
-    pub fn claim(&mut self, key: &str) -> bool {
+    pub fn claim(&mut self, key: &Key) -> bool {
         self.picker.is_some() && self.ready.claim(key)
     }
 
@@ -76,17 +77,17 @@ impl Posters {
         self.ready.round()
     }
 
-    pub fn failed(&mut self, key: &str) {
+    pub fn failed(&mut self, key: &Key) {
         self.ready.failed(key);
     }
 
-    pub fn insert(&mut self, key: String, image: DynamicImage) {
+    pub fn insert(&mut self, key: Key, image: DynamicImage) {
         let Some(picker) = &self.picker else { return };
 
         self.ready.insert(key, picker.new_resize_protocol(image));
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, key: &str, area: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, key: &Key, area: Rect) {
         let Some(protocol) = self.ready.get_mut(key) else {
             return;
         };

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::media::Item;
+use crate::media::{Item, Key};
 
 const CAPACITY: usize = 64;
 
@@ -10,7 +10,6 @@ const RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Detail {
-    pub key: String,
     pub item: Item,
     pub contents: Vec<Item>,
 }
@@ -18,9 +17,9 @@ pub struct Detail {
 pub type Details = Bounded<Detail, CAPACITY>;
 
 pub struct Bounded<V, const CAP: usize> {
-    ready: HashMap<String, V>,
-    order: VecDeque<String>,
-    asked: HashMap<String, Asked>,
+    ready: HashMap<Key, V>,
+    order: VecDeque<Key>,
+    asked: HashMap<Key, Asked>,
     round: u64,
 }
 
@@ -41,18 +40,18 @@ impl<V, const CAP: usize> Default for Bounded<V, CAP> {
 }
 
 impl<V, const CAP: usize> Bounded<V, CAP> {
-    pub fn claim(&mut self, key: &str) -> bool {
+    pub fn claim(&mut self, key: &Key) -> bool {
         self.claim_at(key, Instant::now())
     }
 
-    fn claim_at(&mut self, key: &str, now: Instant) -> bool {
+    fn claim_at(&mut self, key: &Key, now: Instant) -> bool {
         match self.asked.get_mut(key) {
             None => {
                 let asked = Asked {
                     tries: 1,
                     again: None,
                 };
-                self.asked.insert(key.to_string(), asked);
+                self.asked.insert(key.clone(), asked);
                 true
             }
             Some(asked) => {
@@ -69,17 +68,17 @@ impl<V, const CAP: usize> Bounded<V, CAP> {
         self.round
     }
 
-    pub fn failed(&mut self, key: &str) {
+    pub fn failed(&mut self, key: &Key) {
         self.failed_at(key, Instant::now());
     }
 
-    fn failed_at(&mut self, key: &str, now: Instant) {
+    fn failed_at(&mut self, key: &Key, now: Instant) {
         if let Some(asked) = self.asked.get_mut(key) {
             asked.again = (asked.tries < TRIES).then(|| now + RETRY * asked.tries);
         }
     }
 
-    pub fn insert(&mut self, key: String, value: V) {
+    pub fn insert(&mut self, key: Key, value: V) {
         if self.ready.insert(key.clone(), value).is_none() {
             self.order.push_back(key);
         }
@@ -92,11 +91,11 @@ impl<V, const CAP: usize> Bounded<V, CAP> {
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&V> {
+    pub fn get(&self, key: &Key) -> Option<&V> {
         self.ready.get(key)
     }
 
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+    pub fn get_mut(&mut self, key: &Key) -> Option<&mut V> {
         self.ready.get_mut(key)
     }
 
@@ -119,9 +118,8 @@ mod tests {
         }
     }
 
-    fn detail(key: &str, title: &str) -> Detail {
+    fn detail(title: &str) -> Detail {
         Detail {
-            key: key.to_string(),
             item: item(title),
             contents: Vec::new(),
         }
@@ -131,17 +129,20 @@ mod tests {
     fn an_item_is_asked_about_once_however_often_it_is_looked_at() {
         let mut details = Details::default();
 
-        assert!(details.claim("21192"), "nobody has asked yet");
         assert!(
-            !details.claim("21192"),
+            details.claim(&Key::on_first("21192")),
+            "nobody has asked yet"
+        );
+        assert!(
+            !details.claim(&Key::on_first("21192")),
             "the second look must not fetch again"
         );
         assert!(
-            !details.claim("21192"),
+            !details.claim(&Key::on_first("21192")),
             "and an answer never arriving does not reopen the question"
         );
         assert!(
-            details.claim("10137"),
+            details.claim(&Key::on_first("10137")),
             "a different item is its own question"
         );
     }
@@ -150,22 +151,28 @@ mod tests {
     fn the_oldest_items_are_dropped_once_enough_have_been_looked_at() {
         let mut details = Details::default();
         for n in 0..CAPACITY + 2 {
-            let key = n.to_string();
+            let key = Key::on_first(&n.to_string());
             details.claim(&key);
-            details.insert(key.clone(), detail(&key, &format!("item {n}")));
+            details.insert(key, detail(&format!("item {n}")));
         }
 
-        assert!(details.get("0").is_none(), "the oldest two are gone");
-        assert!(details.get("1").is_none());
-        assert!(details.get("2").is_some(), "the rest are still here");
+        assert!(
+            details.get(&Key::on_first("0")).is_none(),
+            "the oldest two are gone"
+        );
+        assert!(details.get(&Key::on_first("1")).is_none());
+        assert!(
+            details.get(&Key::on_first("2")).is_some(),
+            "the rest are still here"
+        );
         assert_eq!(
             details
-                .get(&(CAPACITY + 1).to_string())
+                .get(&Key::on_first(&(CAPACITY + 1).to_string()))
                 .and_then(|held| held.item.title.as_deref()),
             Some(&*format!("item {}", CAPACITY + 1)),
         );
         assert!(
-            details.claim("0"),
+            details.claim(&Key::on_first("0")),
             "an item dropped to make room can be asked about again"
         );
     }
@@ -174,29 +181,32 @@ mod tests {
     fn an_answer_given_twice_takes_one_place() {
         let mut details = Details::default();
         for n in 0..CAPACITY {
-            details.insert(n.to_string(), detail("", ""));
+            details.insert(Key::on_first(&n.to_string()), detail(""));
         }
-        details.insert("5".into(), detail("5", "again"));
-        assert!(details.get("0").is_some(), "nothing had to make room");
+        details.insert(Key::on_first("5"), detail("again"));
+        assert!(
+            details.get(&Key::on_first("0")).is_some(),
+            "nothing had to make room"
+        );
     }
 
     #[test]
     fn a_failure_is_asked_about_again_later_and_only_so_often() {
         let mut details = Details::default();
         let start = Instant::now();
-        assert!(details.claim_at("1", start));
-        details.failed_at("1", start);
-        assert!(!details.claim_at("1", start), "not at once");
-        assert!(details.claim_at("1", start + RETRY));
+        assert!(details.claim_at(&Key::on_first("1"), start));
+        details.failed_at(&Key::on_first("1"), start);
+        assert!(!details.claim_at(&Key::on_first("1"), start), "not at once");
+        assert!(details.claim_at(&Key::on_first("1"), start + RETRY));
         assert!(
-            !details.claim_at("1", start + RETRY * 9),
+            !details.claim_at(&Key::on_first("1"), start + RETRY * 9),
             "it is on its way"
         );
-        details.failed_at("1", start + RETRY);
-        assert!(details.claim_at("1", start + RETRY * 3));
-        details.failed_at("1", start + RETRY * 3);
+        details.failed_at(&Key::on_first("1"), start + RETRY);
+        assert!(details.claim_at(&Key::on_first("1"), start + RETRY * 3));
+        details.failed_at(&Key::on_first("1"), start + RETRY * 3);
         assert!(
-            !details.claim_at("1", start + RETRY * 99),
+            !details.claim_at(&Key::on_first("1"), start + RETRY * 99),
             "that was enough"
         );
     }
@@ -204,14 +214,14 @@ mod tests {
     #[test]
     fn nothing_survives_a_change_of_server() {
         let mut details = Details::default();
-        details.claim("21192");
-        details.insert("21192".into(), detail("21192", "Tony"));
+        details.claim(&Key::on_first("21192"));
+        details.insert(Key::on_first("21192"), detail("Tony"));
 
         details.clear();
 
-        assert!(details.get("21192").is_none());
+        assert!(details.get(&Key::on_first("21192")).is_none());
         assert!(
-            details.claim("21192"),
+            details.claim(&Key::on_first("21192")),
             "the key is free to be asked about on the new server"
         );
     }

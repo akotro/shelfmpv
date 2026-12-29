@@ -223,9 +223,11 @@ and turns the result into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply
 `App` keeps its servers in a list, though so far it only ever holds one, and a `ServerId` is
 a place in it. The answer names the server that was asked (`Msg::From`), and `App::apply`
 puts that id on the screen and on every row that leads to a request. The backends never see
-it. Opening a row asks the row's server, and so do its details, poster, marks and playback.
-Paging, refreshing, sorting and filtering ask the screen's. A change of quality asks the one
-playback came from. Home, search and what a controller sends ask the first.
+it. Plex servers share item ids, so items, marks, posters and details are told apart by a
+`Key`: the server and the id. Opening a row asks the row's server, and so do its details,
+poster, marks and playback. Paging, refreshing, sorting and filtering ask the screen's. A
+change of quality asks the one playback came from, which its `Epoch` names. Home, search and
+what a controller sends ask the first.
 
 `stack: Vec<Screen>` is the navigation history — `Esc` pops. A `Screen` owns its rows, its
 filter, and its cursor, so going back restores exactly what you left.
@@ -376,7 +378,7 @@ would not be asked about anyway; the guard is what makes that true of any sessio
 than of the ones observed.
 
 Being preferred is what decides when the cache has to go. It is cleared on a server change,
-because an id means nothing on a server it did not come from; and it is cleared in
+because the new server takes the old one's `ServerId`; and it is cleared in
 `App::refresh`, because a refresh is the server saying something changed, and a description
 fetched before that would otherwise be drawn in place of the listing that just corrected it
 - a film watched to the end would go on showing the progress it had when it was first
@@ -679,8 +681,9 @@ at face value it clears the playback that replaced it, and clearing `player` dro
 so the symptom is a new playback dying a moment after it starts. Every playback therefore
 has an `Epoch` (`src/event.rs`), carried by each `Msg::Playback` it sends. Stopping or
 replacing a playback moves the epoch on, and from then on the old one can only record how
-far it got. Naming the item cannot do this job: restarting the same item at a different
-quality is the case that most needs telling apart.
+far it got. The epoch also names the server, so that is recorded on the right server's row.
+After a switch of servers not even that is recorded. Naming the item cannot do this job:
+restarting the same item at a different quality is the case that most needs telling apart.
 
 A controller's choice and a change of quality are looked up before they play. `App::asked`
 numbers those lookups, and one overtaken by a newer request, a stop or a change of server

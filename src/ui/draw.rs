@@ -463,7 +463,7 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(panel, area);
 
     let key = match app.screen().and_then(|s| s.selected()) {
-        Some(Row::Item(item)) => item.id.clone(),
+        Some(Row::Item(item)) => item.key(),
         _ => None,
     };
 
@@ -602,7 +602,7 @@ fn described<'a>(listed: &'a Item, details: &'a Details) -> (&'a Item, &'a [Item
     if listed.is_session() {
         return (listed, &[]);
     }
-    match listed.id.as_deref().and_then(|key| details.get(key)) {
+    match listed.key().and_then(|key| details.get(&key)) {
         Some(detail) => (&detail.item, &detail.contents),
         None => (listed, &[]),
     }
@@ -995,7 +995,7 @@ mod tests {
 
     use super::*;
     use crate::details::Detail;
-    use crate::media::{Credit, Player, User};
+    use crate::media::{Credit, Key, Player, User};
 
     fn drawn(listed: &Item, details: &Details) -> Vec<String> {
         let (item, contents) = described(listed, details);
@@ -1003,12 +1003,7 @@ mod tests {
     }
 
     fn hold(details: &mut Details, key: &str, item: Item, contents: Vec<Item>) {
-        let detail = Detail {
-            key: key.to_string(),
-            item,
-            contents,
-        };
-        details.insert(key.to_string(), detail);
+        details.insert(Key::on_first(key), Detail { item, contents });
     }
 
     #[test]

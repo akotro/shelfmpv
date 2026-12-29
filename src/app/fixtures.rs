@@ -87,7 +87,7 @@ pub(crate) fn sessions_load() -> Load {
 
 pub(crate) fn started(title: &str) -> Msg {
     Msg::Playback(
-        0,
+        Epoch::default(),
         Playback::Started {
             title: title.into(),
             id: "1".into(),

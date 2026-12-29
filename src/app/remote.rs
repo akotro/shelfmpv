@@ -283,7 +283,7 @@ mod tests {
         app.cast = Some(castable());
         app.handle(started("Stalker"));
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Progress {
                 position_ms: 61_000,
                 duration_ms: 9_660_000,
@@ -303,7 +303,7 @@ mod tests {
         app.cast = Some(castable());
         app.handle(started("Stalker"));
         app.handle(Msg::Playback(
-            0,
+            Epoch::default(),
             Playback::Ended {
                 id: "1".into(),
                 position_ms: 9_660_000,
@@ -321,7 +321,10 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.cast = Some(castable());
         app.handle(started("Stalker"));
-        app.handle(Msg::Playback(0, Playback::Failed("no such file".into())));
+        app.handle(Msg::Playback(
+            Epoch::default(),
+            Playback::Failed("no such file".into()),
+        ));
 
         assert!(
             line(&app.cast.as_ref().unwrap().timeline(None), "video").contains("state=\"stopped\"")

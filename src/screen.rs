@@ -105,8 +105,17 @@ impl Row {
 
     fn is_same(&self, other: &Row) -> bool {
         match (self, other) {
-            (Row::Item(a), Row::Item(b)) if a.id.is_some() => a.id == b.id,
-            (Row::Section { key: a, .. }, Row::Section { key: b, .. }) => a == b,
+            (Row::Item(a), Row::Item(b)) if a.id.is_some() => {
+                (a.server, &a.id) == (b.server, &b.id)
+            }
+            (
+                Row::Section {
+                    server: from, key, ..
+                },
+                Row::Section {
+                    server, key: other, ..
+                },
+            ) => (from, key) == (server, other),
             (Row::Server { id: a, .. }, Row::Server { id: b, .. }) => a == b,
             (Row::Choice { pick: a, .. }, Row::Choice { pick: b, .. }) => a == b,
             _ => {
@@ -392,6 +401,30 @@ mod tests {
         assert_eq!(after(&old, &["b", "a", "c"]), Some(0), "the only b left");
         assert_eq!(after(&old, &["a", "c"]), Some(1), "the end, not the top");
         assert_eq!(after(&old, &[]), None);
+    }
+
+    #[test]
+    fn a_refresh_does_not_take_another_servers_row_for_the_one_left() {
+        let film = |server| {
+            Row::Item(Item {
+                server: ServerId(server),
+                id: Some("55".into()),
+                ..Item::default()
+            })
+        };
+        let library = |server| Row::Section {
+            server: ServerId(server),
+            key: "1".into(),
+            title: "Movies".into(),
+            kind: "movie".into(),
+        };
+        let screen = |rows| Screen::new(ServerId(0), "Mix".into(), Source::Home, rows, 0);
+        for (first, second) in [(film(0), film(1)), (library(0), library(1))] {
+            let old = screen(vec![second.clone()]);
+            let mut new = screen(vec![first, second]);
+            new.succeed(&old);
+            assert_eq!(new.state.selected(), Some(1));
+        }
     }
 
     #[test]

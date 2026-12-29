@@ -702,7 +702,7 @@ mod tests {
             let (commands, commands_rx) = mpsc::unbounded_channel();
             let mut ties = Ties {
                 tx,
-                epoch: 1,
+                epoch: Epoch::default(),
                 stop: stop_rx,
                 commands: commands_rx,
             };
@@ -985,7 +985,7 @@ mod tests {
             follow: None,
         };
         let (tx, rx) = mpsc::channel(8);
-        (play(server.clone(), how, request, tx, 1), rx)
+        (play(server.clone(), how, request, tx, Epoch::default()), rx)
     }
 
     #[tokio::test]
