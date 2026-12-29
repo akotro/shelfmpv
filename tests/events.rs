@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use shelfmpv::event::Msg;
+use shelfmpv::media::ServerId;
 use shelfmpv::plex::{events, Http, Server};
 use tokio::sync::mpsc;
 use wiremock::matchers::{header, method, path};
@@ -46,7 +47,7 @@ async fn streaming(body: String) -> (MockServer, mpsc::Receiver<Msg>) {
         Some("test-machine".into()),
     );
     let (tx, rx) = mpsc::channel(16);
-    tokio::spawn(events::listen(server, tx));
+    tokio::spawn(events::listen(server, ServerId::default(), tx));
     (stub, rx)
 }
 
@@ -55,11 +56,11 @@ async fn message(rx: &mut mpsc::Receiver<Msg>, within: Duration) -> Option<Msg> 
 }
 
 async fn refreshed(rx: &mut mpsc::Receiver<Msg>, within: Duration) -> bool {
-    matches!(message(rx, within).await, Some(Msg::Refresh))
+    matches!(message(rx, within).await, Some(Msg::Refresh(_)))
 }
 
 async fn sessions_moved_on(rx: &mut mpsc::Receiver<Msg>, within: Duration) -> bool {
-    matches!(message(rx, within).await, Some(Msg::Sessions))
+    matches!(message(rx, within).await, Some(Msg::Sessions(_)))
 }
 
 #[tokio::test]
@@ -145,7 +146,7 @@ async fn a_stream_that_never_answers_is_not_fatal() {
         Some("test-machine".into()),
     );
     let (tx, mut rx) = mpsc::channel(16);
-    let listening = tokio::spawn(events::listen(server, tx));
+    let listening = tokio::spawn(events::listen(server, ServerId::default(), tx));
 
     assert!(!refreshed(&mut rx, Duration::from_millis(500)).await);
     assert!(!listening.is_finished(), "the listener keeps trying");

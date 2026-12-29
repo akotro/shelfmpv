@@ -58,6 +58,8 @@ struct Known {
     /// Missing until it is connected to.
     server: Option<Server>,
     home: HomeRows,
+    /// Holds the listener, which ends when this is dropped.
+    events: JoinSet<()>,
 }
 
 pub struct App {
@@ -95,7 +97,6 @@ pub struct App {
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
     watching: bool,
-    events: Option<tokio::task::AbortHandle>,
 }
 
 impl App {
@@ -148,7 +149,6 @@ impl App {
             again: None,
             lookups: Arc::new(Semaphore::new(LOOKUPS)),
             watching: false,
-            events: None,
         }
     }
 
@@ -200,10 +200,16 @@ impl App {
 
     pub fn watch_server(&mut self) {
         self.watching = true;
-        let listening = (self.server(self.primary()).cloned())
-            .map(|server| tokio::spawn(server.listen(self.tx.clone())).abort_handle());
-        if let Some(previous) = std::mem::replace(&mut self.events, listening) {
-            previous.abort();
+        for id in (0..self.servers.len()).map(ServerId) {
+            self.listen_to(id);
+        }
+    }
+
+    fn listen_to(&mut self, id: ServerId) {
+        let known = &mut self.servers[id.0];
+        known.events = JoinSet::new();
+        if let Some(server) = known.server.clone() {
+            known.events.spawn(server.listen(id, self.tx.clone()));
         }
     }
 
@@ -234,8 +240,8 @@ impl App {
     pub async fn shutdown(&mut self, rx: mpsc::Receiver<Msg>) {
         // The pump has stopped. Wake senders before waiting for them to finish.
         drop(rx);
-        if let Some(events) = self.events.take() {
-            events.abort();
+        for known in &mut self.servers {
+            known.events.abort_all();
         }
         if let Some(player) = self.player.take() {
             player.shutdown().await;
@@ -268,7 +274,7 @@ impl App {
         let depth = self.stack.len();
         match msg {
             Msg::Tick => self.tick = self.tick.wrapping_add(1),
-            Msg::Refresh => self.catch_up(),
+            Msg::Refresh(server) => self.catch_up_with(server),
             Msg::Named { base, name } => {
                 let answered = self.servers.iter_mut().find(|known| {
                     (known.server.as_ref()).is_some_and(|server| server.base() == base)
@@ -277,12 +283,12 @@ impl App {
                     known.name = Some(name);
                 }
             }
-            Msg::Sessions => {
-                if matches!(
-                    self.screen().map(|screen| &screen.source),
-                    Some(Source::Sessions)
-                ) {
-                    self.refresh();
+            Msg::Sessions(server) => {
+                if (self.screen())
+                    .is_some_and(|open| open.source == Source::Sessions && open.server == server)
+                {
+                    self.details.forget(server);
+                    self.reload();
                 }
             }
             Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
@@ -321,12 +327,12 @@ impl App {
             Msg::Marked { task, copies } => self.marked(task, copies),
             Msg::Playback(epoch, playback) => self.on_playback(epoch, playback),
             Msg::Cast(remote) => self.on_cast(remote),
-            Msg::Poster { round, .. } if round != self.posters.round() => {}
+            Msg::Poster { round, ref key, .. } if round != self.posters.round(key.server) => {}
             Msg::Poster { key, image, .. } => match image {
                 Some(image) => self.posters.insert(key, *image),
                 None => self.posters.failed(&key),
             },
-            Msg::Details { round, .. } if round != self.details.round() => {}
+            Msg::Details { round, ref key, .. } if round != self.details.round(key.server) => {}
             Msg::Details { key, detail, .. } => match detail {
                 Some(detail) => self.details.insert(key, *detail),
                 None => self.details.failed(&key),
@@ -369,7 +375,7 @@ impl App {
         }
 
         let tx = self.tx.clone();
-        let round = self.details.round();
+        let round = self.details.round(key.server);
         tokio::spawn(async move {
             let _turn = turn;
             let item = server.metadata(&key.id).await.and_then(|container| {
@@ -428,7 +434,7 @@ impl App {
         }
 
         let tx = self.tx.clone();
-        let round = self.posters.round();
+        let round = self.posters.round(key.server);
         tokio::spawn(async move {
             let _turn = turn;
             let decoded = async {
@@ -538,13 +544,39 @@ impl App {
         }
     }
 
-    fn refresh(&mut self) {
-        let Some(screen) = self.stack.last() else {
+    /// News can still be on its way from a server that was left behind.
+    fn catch_up_with(&mut self, id: ServerId) {
+        let Some(screen) = self.screen().filter(|_| self.server(id).is_some()) else {
             return;
         };
+        let shows =
+            |row: &Row| matches!(row, Row::Item(item) if item.keys().any(|key| key.server == id));
+        let stale =
+            screen.source != Source::Home && (screen.server == id || screen.rows.iter().any(shows));
+        // What went wrong with another server still stands.
+        let blamed = (self.name_among_several(id).zip(self.status.as_deref()))
+            .is_some_and(|(name, status)| status.starts_with(&format!("{name}: ")));
+        if blamed {
+            self.status = None;
+        }
+        self.details.forget(id);
+        if stale {
+            self.reload();
+        }
+        self.load_home_of(id);
+    }
+
+    fn refresh(&mut self) {
         // A description fetched before the change is preferred over the listing when
         // drawing, so keeping it would hide the very correction being fetched.
         self.details.clear();
+        self.reload();
+    }
+
+    fn reload(&mut self) {
+        let Some(screen) = self.stack.last() else {
+            return;
+        };
         let (server, title) = (screen.server, screen.title.clone());
         // As much as was paged in, or the row the viewer is on may not come back.
         let size = PAGE_SIZE.max(screen.paged as i64);
@@ -823,9 +855,6 @@ impl App {
                     (None, None) => {}
                 }
                 self.open_all(*reaching);
-                if self.watching {
-                    self.watch_server();
-                }
             }
             Load::Reached(listed) => self.reached(listed),
             Load::Again { screen, load } => {
@@ -1197,7 +1226,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(sessions_load())));
         app.pending = 0;
 
-        app.handle(Msg::Sessions);
+        app.handle(Msg::Sessions(ServerId::default()));
 
         assert_eq!(app.pending, 1, "the list was asked for again");
     }
@@ -1209,7 +1238,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(library_load())));
         app.pending = 0;
 
-        app.handle(Msg::Sessions);
+        app.handle(Msg::Sessions(ServerId::default()));
 
         assert_eq!(app.pending, 0, "the library was left as it was");
     }
@@ -1270,7 +1299,7 @@ mod tests {
         fill_home(&mut app);
         let before = app.pending;
 
-        app.handle(Msg::Refresh);
+        app.handle(Msg::Refresh(ServerId::default()));
 
         assert_eq!(
             app.pending,
@@ -1287,7 +1316,7 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(library_load())));
         app.pending = 0;
 
-        app.handle(Msg::Refresh);
+        app.handle(Msg::Refresh(ServerId::default()));
 
         assert_eq!(
             app.pending, 4,
@@ -1301,7 +1330,7 @@ mod tests {
         fill_home(&mut app);
         app.pending = 0;
 
-        app.handle(Msg::Refresh);
+        app.handle(Msg::Refresh(ServerId::default()));
 
         assert_eq!(app.pending, 3, "home is both the screen and the backdrop");
     }

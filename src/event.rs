@@ -51,16 +51,18 @@ pub enum Msg {
         base: String,
         name: String,
     },
-    Refresh,
-    Sessions,
+    /// Something this server showed has changed.
+    Refresh(ServerId),
+    /// What is playing on this server has moved on.
+    Sessions(ServerId),
     Tick,
 }
 
-impl From<News> for Msg {
-    fn from(news: News) -> Self {
+impl Msg {
+    pub(crate) fn news(server: ServerId, news: News) -> Self {
         match news {
-            News::Settled => Msg::Refresh,
-            News::Playing => Msg::Sessions,
+            News::Settled => Msg::Refresh(server),
+            News::Playing => Msg::Sessions(server),
         }
     }
 }

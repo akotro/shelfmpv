@@ -9,7 +9,7 @@ impl App {
         app
     }
 
-    /// The one asked by searches and by controllers that name none, and whose changes are followed.
+    /// The one asked by searches and by controllers that name none.
     pub(super) fn primary(&self) -> ServerId {
         let Some(account) = &self.all_plex else {
             return ServerId::default();
@@ -95,9 +95,9 @@ impl App {
                 if let Some(cast) = &self.cast {
                     cast.retarget(cast::plex::Target::new(&known.id, &base));
                 }
-                if self.watching {
-                    self.watch_server();
-                }
+            }
+            if self.watching {
+                self.listen_to(id);
             }
             self.load_home_of(id);
         }
@@ -159,11 +159,12 @@ pub(super) async fn reach_all(
 mod tests {
     use super::super::fixtures::*;
     use super::*;
-    use wiremock::matchers::any;
+    use wiremock::matchers::{any, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // Port 1 needs privileges to bind, so nothing answers.
     const DEAD: &str = "http://127.0.0.1:1";
+    const FEED: &str = "/:/eventsource/notifications";
 
     fn known(id: &str) -> PlexServer {
         PlexServer {
@@ -297,6 +298,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn news_from_one_server_asks_only_that_server() {
+        let (first, second) = (with_a_library().await, with_a_library().await);
+        let (mut app, mut rx) = choosing_all(&["a", "b"]);
+        app.handle(joined(0, "a", &first.uri()));
+        app.handle(joined(0, "b", &second.uri()));
+        home_settles(&mut app, &mut rx).await;
+        first.reset().await;
+
+        let scanned = "event: activity\ndata: {\"ActivityNotification\":{\"event\":\"ended\",\
+                       \"Activity\":{\"type\":\"library.update.section\"}}}\n\n";
+        Mock::given(path(FEED))
+            .respond_with(ResponseTemplate::new(200).set_body_string(scanned))
+            .with_priority(1)
+            .expect(1)
+            .mount(&second)
+            .await;
+        app.watch_server();
+        settle(&mut app, &mut rx, "the news", |app| app.pending == 3).await;
+        home_settles(&mut app, &mut rx).await;
+        let asked = first.received_requests().await.expect("recorded");
+        assert!(asked.iter().all(|request| request.url.path() == FEED));
+    }
+
+    #[tokio::test]
+    async fn news_reloads_the_open_screen_only_if_it_shows_that_server() {
+        let (mut app, _rx) = choosing_all(&["a", "b", "c"]);
+        for id in ["a", "b"] {
+            app.handle(joined(0, id, DEAD));
+        }
+        let [first, second, unconnected] = [0, 1, 2].map(ServerId);
+        let film = Item {
+            id: Some("1".into()),
+            ..Item::default()
+        };
+        let folded = Item {
+            copies: vec![Key {
+                server: second,
+                id: "2".into(),
+            }],
+            ..film.clone()
+        };
+        let children = Source::Children("9".into());
+        for (source, item, news, asked) in [
+            (children.clone(), &film, Msg::Refresh(first), 4),
+            (children.clone(), &film, Msg::Refresh(second), 3),
+            (children.clone(), &folded, Msg::Refresh(second), 4),
+            (children, &film, Msg::Refresh(unconnected), 0),
+            (Source::Sessions, &film, Msg::Sessions(first), 1),
+            (Source::Sessions, &film, Msg::Sessions(second), 0),
+        ] {
+            app.stack.truncate(1);
+            let rows = vec![Row::Item(item.clone())];
+            app.stack
+                .push(Screen::new(first, "Open".into(), source, rows, 1));
+            app.pending = 0;
+            app.handle(news);
+            assert_eq!(app.pending, asked);
+            assert_eq!(app.status, None);
+        }
+
+        for (status, kept) in [("name-a: gone", true), ("name-b: gone", false)] {
+            app.status = Some(status.into());
+            app.handle(Msg::Refresh(second));
+            assert_eq!(app.status.is_some(), kept, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn news_from_one_server_keeps_what_another_said_of_its_items() {
+        let second = ServerId(1);
+        for (news, under_way) in [
+            (Msg::Refresh(second), false),
+            (Msg::Refresh(second), true),
+            (Msg::Sessions(second), false),
+            (Msg::Sessions(second), true),
+        ] {
+            let first = with_a_library().await;
+            let film = r#"{"MediaContainer":{"Metadata":[
+                {"type":"movie","title":"Solaris","ratingKey":"1"}]}}"#;
+            Mock::given(path("/library/metadata/1"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(film))
+                .with_priority(1)
+                .expect(1)
+                .mount(&first)
+                .await;
+            let (mut app, mut rx) = choosing_all(&["a", "b"]);
+            app.handle(joined(0, "a", &first.uri()));
+            app.handle(joined(0, "b", DEAD));
+            home_settles(&mut app, &mut rx).await;
+
+            let described = |app: &App| app.details.get(&Key::on_first("1")).is_some();
+            let films = Source::Children("9".into());
+            let rows = item_rows(ServerId(0), page(film).items).collect();
+            app.stack
+                .push(Screen::new(ServerId(0), "Films".into(), films, rows, 1));
+            app.handle(Msg::Tick);
+            if !under_way {
+                settle(&mut app, &mut rx, "the description", described).await;
+            }
+            let (title, source) = ("Now Playing".into(), Source::Sessions);
+            app.stack
+                .push(Screen::new(second, title, source, Vec::new(), 0));
+            app.handle(news);
+            press(&mut app, KeyCode::Esc);
+            settle(&mut app, &mut rx, "the description", described).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn every_server_has_one_listener_until_it_is_left() {
+        async fn listeners(app: &mut App, rx: &mut mpsc::Receiver<Msg>) -> usize {
+            home_settles(app, rx).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            // The app holds one sender itself, and each listener another.
+            app.tx.strong_count() - 1
+        }
+        let better = MockServer::start().await;
+        let (mut app, mut rx) = choosing_all(&["a", "b"]);
+        app.handle(joined(0, "a", DEAD));
+        app.watch_server();
+        assert_eq!(listeners(&mut app, &mut rx).await, 1);
+        app.handle(joined(0, "b", DEAD));
+        assert_eq!(listeners(&mut app, &mut rx).await, 2, "it came late");
+        app.handle(joined(0, "b", &better.uri()));
+        assert_eq!(listeners(&mut app, &mut rx).await, 2, "in place of the old");
+        let asked = better.received_requests().await.expect("recorded");
+        assert!(asked.iter().any(|request| request.url.path() == FEED));
+
+        app.handle(switched_to("spare", "server-2", DEAD));
+        assert_eq!(listeners(&mut app, &mut rx).await, 1, "only the new one");
+        app.shutdown(rx).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(app.tx.strong_count(), 1);
+    }
+
+    #[tokio::test]
     async fn only_servers_still_on_the_account_are_called_unreachable() {
         let (mut app, _rx) = choosing_all(&["a", "gone"]);
         for (listed, status) in [
@@ -314,7 +451,6 @@ mod tests {
         let second = with_a_library().await;
         let (mut app, mut rx) = choosing_all(&["b", "a"]);
         app.cast = Some(castable());
-        app.watch_server();
         app.handle(joined(0, "b", &second.uri()));
         home_settles(&mut app, &mut rx).await;
         app.pending = 1;
@@ -325,7 +461,6 @@ mod tests {
         ])))));
         let status = app.status.as_deref();
         assert_eq!(status, Some("could not reach name-a, name-new"));
-        assert!(app.events.is_none(), "only the primary is followed");
 
         press(&mut app, KeyCode::Char('f'));
         type_in(&mut app, "bear");
@@ -338,7 +473,6 @@ mod tests {
         assert_eq!(app.server_name(), Some("name-b"));
 
         app.handle(joined(0, "a", DEAD));
-        assert!(app.events.is_some());
         app.epoch.server = app.primary();
         start(&mut app, "Andor");
         let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");

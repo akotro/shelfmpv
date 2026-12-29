@@ -6,7 +6,7 @@ use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 
 use crate::details::Bounded;
-use crate::media::Key;
+use crate::media::{Key, ServerId};
 
 pub const WIDTH: u32 = 400;
 pub const HEIGHT: u32 = 600;
@@ -73,8 +73,8 @@ impl Posters {
         self.picker.is_some() && self.ready.claim(key)
     }
 
-    pub fn round(&self) -> u64 {
-        self.ready.round()
+    pub fn round(&self, server: ServerId) -> u64 {
+        self.ready.round(server)
     }
 
     pub fn failed(&mut self, key: &Key) {

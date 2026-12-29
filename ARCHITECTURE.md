@@ -88,7 +88,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 1076 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/mod.rs` | 1111 | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
 | `src/app/home.rs` | 218 | Assembling the home screen from three fetches per server |
 | `src/app/keys.rs` | 243 | What a keypress does, and the two prompts that swallow keys |
@@ -98,13 +98,13 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
 | `src/screen.rs` | 358 | One list: its rows, its filter, its cursor |
-| `src/details.rs` | 63 | The whole of items whose listing gave only part |
+| `src/details.rs` | 119 | The whole of items whose listing gave only part |
 | `src/ui/draw.rs` | 937 | Rendering, and noting down where a click would land |
 | `src/ui/mod.rs` | 152 | TUI startup and teardown, and the splash while connecting |
-| `src/ui/poster.rs` | 85 | Artwork decoding and terminal graphics detection |
+| `src/ui/poster.rs` | 108 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 10 | Colours |
 | `src/logging.rs` | 244 | Where logs go, and the recent ones the log pane reads |
-| `src/server.rs` | 233 | `Server`: a server in use, either kind, and every verb asked of it |
+| `src/server.rs` | 255 | `Server`: a server in use, either kind, and every verb asked of it |
 | `src/media/mod.rs` | 548 | The neutral model: what is browsed and played, in no one server's words |
 | `src/media/progress.rs` | 66 | A position and a state, which is all either server wants told |
 | `src/media/events.rs` | 32 | What a change feed amounts to, and the quiet window per kind |
@@ -126,7 +126,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/plex/auth.rs` | 87 | PIN login flow |
 | `src/plex/discover.rs` | 48 | Finding the chosen server, or all of them: where each last answered, else via plex.tv |
 | `src/plex/timeline.rs` | 64 | The progress-reporting request |
-| `src/plex/events.rs` | 110 | The server's change feed, and what is worth waking up for |
+| `src/plex/events.rs` | 122 | The server's change feed, and what is worth waking up for |
 | `src/jellyfin/client.rs` | 618 | HTTP to a Jellyfin server, and browsing it |
 | `src/jellyfin/wire.rs` | 694 | Jellyfin's JSON, and how it becomes `media` |
 | `src/jellyfin/auth.rs` | 193 | Signing in: QuickConnect, a password, or an API key |
@@ -134,7 +134,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/jellyfin/menus.rs` | 267 | Orderings, facets and letters over a library |
 | `src/jellyfin/play.rs` | 502 | Asking how to play, queues, markers, and progress reports |
 | `src/jellyfin/profile.rs` | 79 | What mpv is said to be able to play |
-| `src/jellyfin/events.rs` | 180 | The WebSocket: change feed, keepalives, and controllers' commands |
+| `src/jellyfin/events.rs` | 183 | The WebSocket: change feed, keepalives, and controllers' commands |
 | `src/cast/mod.rs` | 173 | What a remote asks for, whichever server it came through, and options |
 | `src/cast/plex/mod.rs` | 416 | Being a Plex cast target: identity, shared state, lifecycle |
 | `src/cast/plex/http.rs` | 319 | The control API a remote talks to (axum) |
@@ -146,7 +146,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
 | `src/connect.rs` | 183 | Reaching the server in use, whichever kind it is, or all Plex servers |
-| `src/event.rs` | 290 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 292 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
@@ -507,12 +507,17 @@ narrowing (`nameStartsWith`), and the letters are a fixed alphabet, with everyth
 
 ### Being told instead of asking
 
-`App::watch_server` starts `Server::listen`, a task holding the server's change feed open.
+`App::watch_server` starts `Server::listen` for every connected server, a task holding that
+server's change feed open.
 Plex publishes server-sent events on a long-lived GET (`src/plex/events.rs`); Jellyfin
 publishes over a WebSocket (`src/jellyfin/events.rs`). Either way a frame worth anything
-amounts to one of two kinds of `News` (`src/media/events.rs`), and news that something we
-show has changed sends the same `Msg::Refresh` that finishing a write does, so the feed
-needs no handling of its own at the far end - it presses `r` for you.
+amounts to one of two kinds of `News` (`src/media/events.rs`), and the message it becomes
+names the server it is from.
+
+`App::catch_up_with` asks only that server again: for its part of home, and for the open
+screen if that is the server's or has a row with a copy there (`Item::keys`). Only its
+descriptions are dropped from the cache (`Bounded::forget`). A finished playback or a mark
+still asks every server (`App::catch_up`).
 
 The two kinds are sorted apart because they are worth different treatment.
 
@@ -528,9 +533,9 @@ entries, all of which asking again handles and patching rows in place would each
 
 `News::Playing` is news for one screen only. A session merely playing, paused or buffering
 changes the list of what is playing and nothing else, so it travels as `Msg::Sessions`,
-which `App::handle` acts on only when the sessions screen is the one on top. That is what
-makes a few-second heartbeat useful rather than ruinous: on the sessions screen it is a live
-list keeping itself up to date, and anywhere else it is discarded before it can rebuild
+which `App::handle` acts on only when that server's sessions screen is the one on top. That
+is what makes a few-second heartbeat useful rather than ruinous: on the sessions screen it is
+a live list keeping itself up to date, and anywhere else it is discarded before it can rebuild
 anything. Jellyfin sends `Sessions` only to a socket that asked (`SessionsStart`), because
 a play part way through changes nobody's user data and would otherwise say nothing.
 
@@ -561,8 +566,10 @@ same socket carries controllers' commands, which is why `serve` opens it too - s
 [Casting](#casting).
 
 Nothing pushes until a front end calls `watch_server`, which keeps tests off the network,
-and `Load::Switched` restarts the task because a feed only speaks for the server it was
-opened against. With several servers only the primary's feed is followed, from when it joins.
+and after that a server that joins, or answers again at another address, gets a listener as it
+does (`App::join`). The task is held beside its server in `App`'s list and ends when it is
+replaced or the list is, so a switch leaves none behind. News it had already sent may name a
+server that is gone, and is ignored.
 
 ### Switching servers
 
@@ -1065,7 +1072,7 @@ either one's `overridden_by`. Tokens are never among what it prints.
 | Terminal input | A dedicated **OS thread** — `event::read` blocks |
 | Ticks (250ms) | A tokio task |
 | Fetches | Detached tokio tasks, dropped freely on exit |
-| Change feed | One tokio task, restarted on a switch: SSE on Plex, a WebSocket on Jellyfin |
+| Change feed | One tokio task per connected server, each replaced on its own: SSE on Plex, a WebSocket on Jellyfin |
 | A playback's writes | One ordered task per session, **drained before the session ends** |
 | Marking watched | Tasks in `App.writes`, **awaited on shutdown** |
 | mpv session | One tokio task owning the IPC socket |

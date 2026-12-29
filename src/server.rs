@@ -9,7 +9,7 @@ use crate::media::progress::{Playing, Report};
 use crate::media::Page;
 use crate::media::{
     Art, Change, Choice, Facet, Follow, Letter, Listing, Marker, PageItems, Playable, Queued,
-    Section, Session, Shelf, Sort, Wanted,
+    Section, ServerId, Session, Shelf, Sort, Wanted,
 };
 use crate::plex;
 
@@ -229,10 +229,10 @@ impl Server {
         }
     }
 
-    pub async fn listen(self, tx: mpsc::Sender<Msg>) {
+    pub async fn listen(self, id: ServerId, tx: mpsc::Sender<Msg>) {
         match self {
-            Self::Plex(plex) => plex::events::listen(plex, tx).await,
-            Self::Jellyfin(jellyfin) => jellyfin::events::listen(jellyfin, tx).await,
+            Self::Plex(plex) => plex::events::listen(plex, id, tx).await,
+            Self::Jellyfin(jellyfin) => jellyfin::events::listen(jellyfin, id, tx).await,
         }
     }
 

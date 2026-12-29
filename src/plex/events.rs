@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 use crate::event::Msg;
 use crate::media::events::{Debounce, News};
+use crate::media::ServerId;
 use crate::plex::Server;
 
 // The `filters` param is only a hint, so client-side filtering below is still needed.
@@ -21,16 +22,16 @@ const RETRY: Duration = Duration::from_secs(5);
 
 const LONGEST_FRAME: usize = 64 * 1024;
 
-pub async fn listen(server: Server, tx: mpsc::Sender<Msg>) {
+pub async fn listen(server: Server, id: ServerId, tx: mpsc::Sender<Msg>) {
     while !tx.is_closed() {
-        if let Err(e) = follow(&server, &tx).await {
+        if let Err(e) = follow(&server, id, &tx).await {
             tracing::debug!("event stream ended: {e:#}");
         }
         tokio::time::sleep(RETRY).await;
     }
 }
 
-async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
+async fn follow(server: &Server, id: ServerId, tx: &mpsc::Sender<Msg>) -> Result<()> {
     let mut response = server
         .get(PATH)?
         .header(reqwest::header::ACCEPT, "text/event-stream")
@@ -61,7 +62,7 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
                 event = field(&frame, "event").unwrap_or("?"),
                 "the server says something we show has changed"
             );
-            if tx.send(news.into()).await.is_err() {
+            if tx.send(Msg::news(id, news)).await.is_err() {
                 return Ok(());
             }
         }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::media::{Item, Key};
+use crate::media::{Item, Key, ServerId};
 
 const CAPACITY: usize = 64;
 
@@ -21,6 +21,8 @@ pub struct Bounded<V, const CAP: usize> {
     order: VecDeque<Key>,
     asked: HashMap<Key, Asked>,
     round: u64,
+    /// How often each server was forgotten on its own.
+    forgotten: HashMap<ServerId, u64>,
 }
 
 struct Asked {
@@ -35,6 +37,7 @@ impl<V, const CAP: usize> Default for Bounded<V, CAP> {
             order: VecDeque::new(),
             asked: HashMap::new(),
             round: 0,
+            forgotten: HashMap::new(),
         }
     }
 }
@@ -63,9 +66,9 @@ impl<V, const CAP: usize> Bounded<V, CAP> {
     }
 
     /// Named by whoever asks and handed back with the answer: one from before the last
-    /// `clear` is about another server, or older than the change that cleared it.
-    pub fn round(&self) -> u64 {
-        self.round
+    /// `clear` or `forget` is about another server, or older than the change behind it.
+    pub fn round(&self, server: ServerId) -> u64 {
+        self.round + self.forgotten.get(&server).unwrap_or(&0)
     }
 
     pub fn failed(&mut self, key: &Key) {
@@ -104,6 +107,13 @@ impl<V, const CAP: usize> Bounded<V, CAP> {
         self.order.clear();
         self.asked.clear();
         self.round += 1;
+    }
+
+    pub fn forget(&mut self, server: ServerId) {
+        self.ready.retain(|key, _| key.server != server);
+        self.order.retain(|key| key.server != server);
+        self.asked.retain(|key, _| key.server != server);
+        *self.forgotten.entry(server).or_default() += 1;
     }
 }
 
@@ -209,6 +219,29 @@ mod tests {
             !details.claim_at(&Key::on_first("1"), start + RETRY * 99),
             "that was enough"
         );
+    }
+
+    #[test]
+    fn forgetting_one_server_leaves_the_others_and_what_they_were_asked() {
+        let mut details = Details::default();
+        let (first, second) = (ServerId(0), ServerId(1));
+        let on = |server| Key {
+            server,
+            id: "1".into(),
+        };
+        for server in [first, second] {
+            details.claim(&on(server));
+            details.insert(on(server), detail(""));
+        }
+        let before = [first, second].map(|server| details.round(server));
+
+        details.forget(second);
+
+        assert!(details.get(&on(first)).is_some());
+        assert!(details.get(&on(second)).is_none());
+        assert!(details.claim(&on(second)), "it can be asked about again");
+        assert_eq!(details.round(first), before[0]);
+        assert_ne!(details.round(second), before[1]);
     }
 
     #[test]

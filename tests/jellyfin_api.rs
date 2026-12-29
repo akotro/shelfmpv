@@ -1485,7 +1485,8 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
         "TOKEN".into(),
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let listening = tokio::spawn(shelfmpv::server::Server::from(server).listen(tx));
+    let listening =
+        tokio::spawn(shelfmpv::server::Server::from(server).listen(Default::default(), tx));
 
     let (stream, _) = listener.accept().await.unwrap();
     let (asked_path, asked_auth) = (
@@ -1550,8 +1551,8 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
             .expect("passed on")
             .expect("open");
         news.push(match msg {
-            Msg::Refresh => "refresh",
-            Msg::Sessions => "sessions",
+            Msg::Refresh(_) => "refresh",
+            Msg::Sessions(_) => "sessions",
             _ => "something else",
         });
     }
@@ -1621,7 +1622,8 @@ async fn a_castable_player_offers_itself_and_takes_commands_off_its_socket() {
     let server =
         Server::new(http(), base, "s".into(), "user-1".into(), "TOKEN".into()).castable("Den TV");
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let listening = tokio::spawn(shelfmpv::server::Server::from(server).listen(tx));
+    let listening =
+        tokio::spawn(shelfmpv::server::Server::from(server).listen(Default::default(), tx));
 
     let mut socket = socket_on(&listener).await;
     let first = socket.next().await.unwrap().unwrap();
@@ -1683,7 +1685,8 @@ async fn a_player_not_offered_says_nothing_of_itself_and_obeys_no_one() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = Server::new(http(), base, "s".into(), "user-1".into(), "TOKEN".into());
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let listening = tokio::spawn(shelfmpv::server::Server::from(server).listen(tx));
+    let listening =
+        tokio::spawn(shelfmpv::server::Server::from(server).listen(Default::default(), tx));
 
     let mut socket = socket_on(&listener).await;
     socket.next().await.unwrap().unwrap();
@@ -1700,7 +1703,7 @@ async fn a_player_not_offered_says_nothing_of_itself_and_obeys_no_one() {
         .await
         .expect("passed on")
         .expect("open");
-    assert!(matches!(msg, Msg::Refresh), "the stop was not passed on");
+    assert!(matches!(msg, Msg::Refresh(_)), "the stop was not passed on");
     let asked =
         tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await;
     assert!(asked.is_err(), "no capabilities were posted");

@@ -13,6 +13,7 @@ use super::Server;
 use crate::cast::{self, Remote};
 use crate::event::Msg;
 use crate::media::events::{Debounce, News};
+use crate::media::ServerId;
 
 const SOCKET: &str = "socket";
 
@@ -27,16 +28,16 @@ const CONNECT: Duration = Duration::from_secs(15);
 
 const RETRY: Duration = Duration::from_secs(5);
 
-pub async fn listen(server: Server, tx: mpsc::Sender<Msg>) {
+pub async fn listen(server: Server, id: ServerId, tx: mpsc::Sender<Msg>) {
     while !tx.is_closed() {
-        if let Err(e) = follow(&server, &tx).await {
+        if let Err(e) = follow(&server, id, &tx).await {
             tracing::debug!("event socket ended: {e:#}");
         }
         tokio::time::sleep(RETRY).await;
     }
 }
 
-async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
+async fn follow(server: &Server, id: ServerId, tx: &mpsc::Sender<Msg>) -> Result<()> {
     let mut request = socket_url(&server.base)?
         .as_str()
         .into_client_request()
@@ -103,7 +104,7 @@ async fn follow(server: &Server, tx: &mpsc::Sender<Msg>) -> Result<()> {
                     continue;
                 };
                 tracing::debug!(?news, "the server says something we show has changed");
-                if tx.send(news.into()).await.is_err() {
+                if tx.send(Msg::news(id, news)).await.is_err() {
                     return Ok(());
                 }
             }
