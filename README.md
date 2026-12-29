@@ -123,8 +123,9 @@ discovery supports QuickConnect; passwords and API keys require an explicit URL.
 With two or more Plex servers, `shelfmpv use-server --all`, or "All Plex servers" under `tab`,
 puts all of them on one home screen. It opens as soon as one answers and the others join as they
 do. The status line names any that could not be reached, and `r` on home tries those again.
-A Plex controller can play from any of them. Search, `serve` and the other commands keep to one
-server: the one chosen before. If there was none, one is picked, preferably one you own.
+`f` searches all that are connected and names any that fails or takes longer than 5 seconds.
+A Plex controller can play from any of them. `serve` and the other commands, `search` included,
+keep to one server: the one chosen before. If there was none, one is picked, preferably one you own.
 
 Tokens, the server in use and the last known address are stored in `state.json`, in
 `~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.

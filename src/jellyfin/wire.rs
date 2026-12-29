@@ -521,6 +521,7 @@ impl From<Item> for media::Item {
             smart: None,
             last_played_at: user.last_played_date.as_deref().and_then(unix_seconds),
             added_at: wire.date_created.as_deref().and_then(unix_seconds),
+            score: None,
             genres: wire.genres,
             directors,
             writers,

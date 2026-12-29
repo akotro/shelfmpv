@@ -172,6 +172,10 @@ pub struct Screen {
     pub title: String,
     pub source: Source,
     pub rows: Vec<Row>,
+    /// Each copy behind the folded rows as its own server has it. Home keeps its own.
+    pub(crate) copies: Vec<Item>,
+    /// The servers that did not answer this search.
+    pub(crate) missing: Vec<String>,
     pub state: ListState,
     /// The viewer has moved the cursor or filtered, even if its row has come to the top since.
     pub(crate) touched: bool,
@@ -200,6 +204,8 @@ impl Screen {
             title,
             source,
             rows,
+            copies: Vec::new(),
+            missing: Vec::new(),
             state: ListState::default(),
             touched: false,
             total,

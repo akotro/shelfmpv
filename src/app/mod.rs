@@ -162,7 +162,7 @@ impl App {
             !matches!(
                 screen.source,
                 Source::Home | Source::Servers | Source::Quality
-            )
+            ) && screen.server != NOBODY
         });
         match of_one {
             Some(screen) => self.name_of(screen.server),
@@ -287,6 +287,7 @@ impl App {
                 if (self.screen())
                     .is_some_and(|open| open.source == Source::Sessions && open.server == server)
                 {
+                    self.forgive(server);
                     self.details.forget(server);
                     self.reload();
                 }
@@ -553,12 +554,7 @@ impl App {
             |row: &Row| matches!(row, Row::Item(item) if item.keys().any(|key| key.server == id));
         let stale =
             screen.source != Source::Home && (screen.server == id || screen.rows.iter().any(shows));
-        // What went wrong with another server still stands.
-        let blamed = (self.name_among_several(id).zip(self.status.as_deref()))
-            .is_some_and(|(name, status)| status.starts_with(&format!("{name}: ")));
-        if blamed {
-            self.status = None;
-        }
+        self.forgive(id);
         self.details.forget(id);
         if stale {
             self.reload();
@@ -566,10 +562,30 @@ impl App {
         self.load_home_of(id);
     }
 
+    /// What went wrong with another server still stands.
+    fn forgive(&mut self, id: ServerId) {
+        let blamed = (self.name_among_several(id).zip(self.status.as_deref()))
+            .is_some_and(|(name, status)| status.starts_with(&format!("{name}: ")));
+        if blamed {
+            self.status = None;
+        }
+    }
+
+    /// With several servers, asking again because of news must not hide a failure of another.
+    fn clear_to_open(&mut self) {
+        if self.again.is_none() || self.servers.len() == 1 {
+            self.status = None;
+        }
+    }
+
     fn refresh(&mut self) {
         // A description fetched before the change is preferred over the listing when
         // drawing, so keeping it would hide the very correction being fetched.
         self.details.clear();
+        // With several, what a refresh brings leaves the status alone, so asking clears it.
+        if self.servers.len() > 1 {
+            self.status = None;
+        }
         self.reload();
     }
 
@@ -585,9 +601,9 @@ impl App {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
+            Source::Search(query) => self.search(query),
             Source::Section(section) => self.open_library(server, title, section, size),
             source @ (Source::Children(_)
-            | Source::Search(_)
             | Source::Listing(_)
             | Source::Playlist(_)
             | Source::Refined(_)
@@ -622,7 +638,7 @@ impl App {
     }
 
     fn open_library(&mut self, server: ServerId, title: String, section: String, size: i64) {
-        self.status = None;
+        self.clear_to_open();
         self.spawn(server, move |server| async move {
             let page = Page { start: 0, size };
             let (shelves, page) = tokio::try_join!(
@@ -643,7 +659,7 @@ impl App {
     }
 
     fn open_sized(&mut self, server: ServerId, title: String, source: Source, size: i64) {
-        self.status = None;
+        self.clear_to_open();
         self.spawn(server, move |server| async move {
             fetch(&server, title, source, size).await
         });
@@ -691,9 +707,11 @@ impl App {
         self.pending = self.pending.saturating_sub(1);
         let keeps_status = match load {
             Load::Page { .. } | Load::Reached(_) => true,
-            Load::ContinueWatching(_) | Load::Promoted(_) | Load::Libraries(_) => {
-                self.servers.len() > 1
-            }
+            Load::ContinueWatching(_)
+            | Load::Promoted(_)
+            | Load::Libraries(_)
+            | Load::Missing(..)
+            | Load::Again { .. } => self.servers.len() > 1,
             _ => false,
         };
         if !keeps_status {
@@ -719,7 +737,8 @@ impl App {
             }
             Load::Missing(part, error) => {
                 self.servers[from.0].home.missed(part);
-                self.status = Some(self.blaming(from, error));
+                let error = self.blaming(from, error);
+                self.status.get_or_insert(error);
             }
             Load::Screen {
                 title,
@@ -739,6 +758,7 @@ impl App {
                 let total = rows.len() as i64;
                 self.place(Screen::new(from, title, source, rows, total));
             }
+            Load::Found { query, answers } => self.found(query, answers),
             Load::Menu {
                 title,
                 source,
@@ -1019,6 +1039,7 @@ mod mouse;
 pub use mouse::Hits;
 mod playing;
 mod remote;
+mod search;
 async fn reach(
     state: &mut State,
     kind: Backend,

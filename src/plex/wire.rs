@@ -285,6 +285,8 @@ struct Metadata {
     last_viewed_at: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_i64")]
     added_at: Option<i64>,
+    #[serde(default, deserialize_with = "de::opt_f64")]
+    score: Option<f64>,
 
     #[serde(default, rename = "Genre")]
     genre: Vec<Tag>,
@@ -388,6 +390,7 @@ impl From<Metadata> for media::Item {
             smart: wire.smart,
             last_played_at: wire.last_viewed_at,
             added_at: wire.added_at,
+            score: wire.score,
             genres: names(wire.genre),
             directors: names(wire.director),
             writers: names(wire.writer),

@@ -292,6 +292,8 @@ pub struct Item {
     pub smart: Option<bool>,
     pub last_played_at: Option<i64>,
     pub added_at: Option<i64>,
+    /// How well a search matched it.
+    pub score: Option<f64>,
 
     pub genres: Vec<String>,
     pub directors: Vec<String>,

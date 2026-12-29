@@ -9,7 +9,7 @@ impl App {
         app
     }
 
-    /// The one asked by searches and by controllers that name none.
+    /// The one asked by controllers that name none.
     pub(super) fn primary(&self) -> ServerId {
         let Some(account) = &self.all_plex else {
             return ServerId::default();
@@ -156,7 +156,7 @@ pub(super) async fn reach_all(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::fixtures::*;
     use super::*;
     use wiremock::matchers::{any, path};
@@ -176,7 +176,7 @@ mod tests {
     }
 
     /// All servers chosen, with these saved. "a" is the primary.
-    fn choosing_all(saved: &[&str]) -> (App, mpsc::Receiver<Msg>) {
+    pub(in crate::app) fn choosing_all(saved: &[&str]) -> (App, mpsc::Receiver<Msg>) {
         let mut state = signed_in(serde_json::json!({ "kind": "plex" }));
         state.choose_all_plex("a");
         state.plex.servers = saved.iter().map(|id| known(id)).collect();
@@ -186,7 +186,7 @@ mod tests {
         (app, rx)
     }
 
-    fn joined(switches: u64, id: &str, base: &str) -> Msg {
+    pub(in crate::app) fn joined(switches: u64, id: &str, base: &str) -> Msg {
         Msg::Joined {
             switches,
             known: known(id),
@@ -210,7 +210,7 @@ mod tests {
         mock
     }
 
-    async fn home_settles(app: &mut App, rx: &mut mpsc::Receiver<Msg>) {
+    pub(in crate::app) async fn home_settles(app: &mut App, rx: &mut mpsc::Receiver<Msg>) {
         settle(app, rx, "home", |app| app.pending == 0).await;
     }
 
@@ -366,6 +366,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn asking_again_because_of_news_clears_only_what_blames_that_server() {
+        let (mut app, _rx) = choosing_all(&["a", "b"]);
+        app.handle(joined(0, "a", DEAD));
+        app.handle(joined(0, "b", DEAD));
+        let second = ServerId(1);
+        for (source, sessions) in [
+            (Source::Children("9".into()), false),
+            (Source::Section("1".into()), false),
+            (Source::Sessions, true),
+        ] {
+            app.stack.truncate(1);
+            app.stack
+                .push(Screen::new(second, "Open".into(), source, Vec::new(), 0));
+            for (status, kept) in [("name-a: gone", true), ("name-b: gone", false)] {
+                app.status = Some(status.into());
+                app.pending = 0;
+                app.handle(match sessions {
+                    true => Msg::Sessions(second),
+                    false => Msg::Refresh(second),
+                });
+                assert!(app.pending > 0);
+                assert_eq!(app.status.is_some(), kept, "{status}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn news_from_one_server_keeps_what_another_said_of_its_items() {
         let second = ServerId(1);
         for (news, under_way) in [
@@ -461,11 +488,6 @@ mod tests {
         ])))));
         let status = app.status.as_deref();
         assert_eq!(status, Some("could not reach name-a, name-new"));
-
-        press(&mut app, KeyCode::Char('f'));
-        type_in(&mut app, "bear");
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.status.as_deref(), Some("name-a is not connected"));
 
         press(&mut app, KeyCode::Char('g'));
         press(&mut app, KeyCode::Enter);

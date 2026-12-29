@@ -214,6 +214,11 @@ pub enum Load {
         source: Source,
         shelves: Vec<Shelf>,
     },
+    /// What each server in use found, or why it did not say.
+    Found {
+        query: String,
+        answers: Vec<(ServerId, Result<Vec<Shelf>, String>)>,
+    },
     Menu {
         title: String,
         source: Source,

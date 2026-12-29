@@ -188,10 +188,6 @@ impl App {
     }
 
     pub fn load_home(&mut self) {
-        // With several, a part that arrives leaves the status alone, so asking again clears it.
-        if self.servers.len() > 1 {
-            self.status = None;
-        }
         for id in (0..self.servers.len()).map(ServerId) {
             if self.server(id).is_some() {
                 self.load_home_of(id);

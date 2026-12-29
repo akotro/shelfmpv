@@ -134,11 +134,7 @@ impl App {
                 let text = prompt.text.trim().to_string();
                 self.prompt = None;
                 if kind == PromptKind::Search && !text.is_empty() {
-                    self.open(
-                        self.primary(),
-                        format!("Search: {text}"),
-                        Source::Search(text),
-                    );
+                    self.search(text);
                 }
             }
             _ => {}

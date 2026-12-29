@@ -186,8 +186,9 @@ impl App {
             let Some(server) = self.server(key.server).cloned() else {
                 continue;
             };
-            // A folded row may already show a mark that went to another copy.
-            let copy = match item.copies.is_empty() {
+            // A folded row may already show a mark that went to another copy, and a session
+            // shows how far someone is right now.
+            let copy = match item.copies.is_empty() && !item.is_session() {
                 true => &item,
                 false => self.kept(&key).unwrap_or(&item),
             };
@@ -232,7 +233,7 @@ impl App {
 
     pub(super) fn marked(&mut self, task: tokio::task::Id, copies: Vec<(Key, Option<String>)>) {
         let mut worked = false;
-        let mut errors = Vec::new();
+        let (mut failed, mut errors) = (Vec::new(), Vec::new());
         for (key, error) in copies {
             let Some(mark) = self.marks.get_mut(&key).filter(|mark| mark.task == task) else {
                 continue;
@@ -243,6 +244,7 @@ impl App {
                 worked = true;
                 continue;
             };
+            failed.extend(self.name_of(key.server).map(String::from));
             errors.push(self.blaming(key.server, error));
             if let Ok(confirmed) = confirmed {
                 self.update_copy(&key, |item| confirmed.apply(item));
@@ -252,33 +254,55 @@ impl App {
             self.catch_up();
         }
         // Last, because catching up clears the status.
-        if !errors.is_empty() {
-            self.status = Some(errors.join(", "));
+        let errors = errors.join(", ");
+        if failed.len() > 1 {
+            // Not led by one server's name, or news from that one would clear it for all.
+            let names = failed.join(", ");
+            self.status = Some(format!("marking failed on {names} - {errors}"));
+        } else if !errors.is_empty() {
+            self.status = Some(errors);
         }
     }
 
-    /// What home last heard of this copy, which a folded row may not show.
+    /// What was last heard of this copy, which a folded row may not show.
     fn kept(&mut self, key: &Key) -> Option<&Item> {
+        let found = self.stack.last_mut()?.copies.iter_mut();
         let home = &mut self.servers.get_mut(key.server.0)?.home;
-        home.items_mut()
+        found
+            .chain(home.items_mut())
             .find(|item| item.is(key))
             .map(|item| &*item)
     }
 
+    /// Without sessions, whose position is live and not the saved one.
     fn items_mut(&mut self) -> impl Iterator<Item = &mut Item> {
-        let shown = self.stack.iter_mut().flat_map(|screen| &mut screen.rows);
-        let shown = shown.filter_map(|row| match row {
-            Row::Item(item) => Some(item),
-            _ => None,
+        let shown = self.stack.iter_mut().flat_map(|screen| {
+            let rows = screen.rows.iter_mut().filter_map(|row| match row {
+                Row::Item(item) if !item.is_session() => Some(item),
+                _ => None,
+            });
+            rows.chain(&mut screen.copies)
         });
         // Home is built again whenever a part of it arrives, from what each server last said.
         let kept = (self.servers.iter_mut()).flat_map(|known| known.home.items_mut());
         shown.chain(kept)
     }
 
-    /// A folded row led by another copy is left to home, which may now put this one first.
+    /// A folded row led by another copy shows what that one says. On home this one may now lead.
     fn update_copy(&mut self, key: &Key, edit: impl Fn(&mut Item)) {
         self.items_mut().filter(|item| item.is(key)).for_each(edit);
+        for screen in &mut self.stack {
+            for row in &mut screen.rows {
+                let Row::Item(row) = row else { continue };
+                if !row.copies.contains(key) {
+                    continue;
+                }
+                let leading = |copy: &&Item| copy.key() == row.key();
+                if let Some(leading) = screen.copies.iter().find(leading) {
+                    WatchState::of(leading).apply(row);
+                }
+            }
+        }
         if self.servers.len() > 1 {
             self.rebuild_home(None);
         }
@@ -411,6 +435,30 @@ mod tests {
         ))));
         app.handle(Msg::Cast(cast::Remote::Stop));
         assert!(app.playing.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_mark_of_a_session_does_not_spread_its_live_position() {
+        let (mut app, mut rx) = app_against(&MockServer::start().await);
+        fill_home(&mut app);
+        let live = r#"{"MediaContainer":{"Metadata":[
+            {"type":"movie","title":"Half Watched","ratingKey":"55","viewOffset":900,
+             "Player":{"state":"playing"}}]}}"#;
+        app.handle(Msg::Loaded(Box::new(Load::Screen {
+            title: "Now Playing".into(),
+            source: Source::Sessions,
+            page: page(live),
+        })));
+        press(&mut app, KeyCode::Char('w'));
+        settle(&mut app, &mut rx, "the mark", |app| app.marks.is_empty()).await;
+        let offsets = [0, 1].map(|at: usize| {
+            let mut rows = app.stack[at].rows.iter();
+            rows.find_map(|row| match row {
+                Row::Item(item) => Some(item.offset_ms),
+                _ => None,
+            })
+        });
+        assert_eq!(offsets, [Some(Some(500)), Some(Some(900))]);
     }
 
     #[tokio::test]
