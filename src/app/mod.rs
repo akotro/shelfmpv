@@ -400,7 +400,10 @@ impl App {
             state.update(|current| {
                 current.server = next.server;
                 if kind == Backend::Plex {
+                    // A rediscovery may have saved newer servers since `next` was read.
+                    let servers = std::mem::take(&mut current.plex.servers);
                     current.plex = next.plex;
+                    current.plex.servers = servers;
                 }
             })?;
             Ok(Load::Switched {

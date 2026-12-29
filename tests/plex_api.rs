@@ -104,7 +104,7 @@ async fn connect_skips_a_dead_connection_and_keeps_the_next_one() {
     let live = connection(&stub.uri(), false);
     let resource = resource(vec![live, dead], Some("SERVER_TOKEN"));
 
-    let server = http(&stub)
+    let (server, _) = http(&stub)
         .connect(&resource)
         .await
         .expect("should fall back to the reachable connection");
@@ -118,7 +118,7 @@ async fn connect_binds_the_per_server_token_not_the_account_token() {
     identity_ok(&stub).await;
 
     let resource = resource(vec![connection(&stub.uri(), true)], Some("SERVER_TOKEN"));
-    let server = http(&stub).connect(&resource).await.expect("connects");
+    let (server, _) = http(&stub).connect(&resource).await.expect("connects");
 
     assert_eq!(server.auth_header(), "X-Plex-Token: SERVER_TOKEN");
 
@@ -147,7 +147,7 @@ async fn discovery_skips_unverified_addresses_even_when_ranked_first() {
             ],
             Some("SERVER"),
         );
-        let server = http(&right).connect(&candidates).await.unwrap();
+        let (server, _) = http(&right).connect(&candidates).await.unwrap();
         assert_eq!(server.base, right.uri());
         let requests = wrong.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
@@ -206,7 +206,7 @@ async fn connected() -> (MockServer, shelfmpv::plex::Server) {
     let stub = MockServer::start().await;
     identity_ok(&stub).await;
     let resource = resource(vec![connection(&stub.uri(), true)], Some("SERVER_TOKEN"));
-    let server = http(&stub).connect(&resource).await.expect("connects");
+    let (server, _) = http(&stub).connect(&resource).await.expect("connects");
     (stub, server)
 }
 
@@ -821,7 +821,7 @@ async fn a_slow_local_address_still_wins_over_a_quick_remote_one() {
     );
 
     let stub = MockServer::start().await;
-    let server = http(&stub).connect(&resource).await.expect("connects");
+    let (server, _) = http(&stub).connect(&resource).await.expect("connects");
 
     assert_eq!(
         server.base,
@@ -847,7 +847,7 @@ async fn the_best_ranked_answer_returns_without_waiting_for_the_rest() {
 
     let stub = MockServer::start().await;
     let started = Instant::now();
-    let server = http(&stub).connect(&resource).await.expect("connects");
+    let (server, _) = http(&stub).connect(&resource).await.expect("connects");
     let waited = started.elapsed();
 
     assert_eq!(server.base, quick.uri());
@@ -872,7 +872,7 @@ async fn a_local_address_that_hangs_gives_up_early_and_the_remote_answer_is_alre
 
     let stub = MockServer::start().await;
     let started = Instant::now();
-    let server = http(&stub).connect(&resource).await.expect("connects");
+    let (server, _) = http(&stub).connect(&resource).await.expect("connects");
     let waited = started.elapsed();
 
     assert_eq!(server.base, quick.uri());
@@ -925,7 +925,7 @@ async fn two_dead_addresses_cost_one_timeout_between_them_not_one_each() {
 
     let stub = MockServer::start().await;
     let started = Instant::now();
-    let server = http(&stub).connect(&resource).await.expect("connects");
+    let (server, _) = http(&stub).connect(&resource).await.expect("connects");
     let waited = started.elapsed();
 
     assert_eq!(server.base, quick.uri());

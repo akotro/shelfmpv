@@ -1,7 +1,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use shelfmpv::connect;
-use shelfmpv::state::{Chosen, JellyfinServer, PlexAccount, State};
+use shelfmpv::state::{Chosen, JellyfinServer, PlexAccount, PlexServer, State};
 
 // std::env::set_var is process-wide: these tests serialise on ENV rather than race.
 static ENV: Mutex<()> = Mutex::new(());
@@ -133,6 +133,7 @@ fn asking_for_a_token_before_signing_in_points_at_the_login_command() {
             server_id: None,
             server_uri: None,
             server_token: None,
+            ..PlexAccount::default()
         },
         jellyfin: Vec::new(),
     };
@@ -151,6 +152,7 @@ fn a_remembered_address_is_only_offered_with_its_token() {
             server_id: None,
             server_uri: Some("http://server:32400".into()),
             server_token: None,
+            ..PlexAccount::default()
         },
         jellyfin: Vec::new(),
     };
@@ -179,6 +181,7 @@ fn pointing_at_a_different_server_forgets_the_old_address() {
             server_id: Some("first".into()),
             server_uri: Some("http://first:32400".into()),
             server_token: Some("FIRST_TOKEN".into()),
+            ..PlexAccount::default()
         },
         jellyfin: Vec::new(),
     };
@@ -202,6 +205,7 @@ fn reselecting_the_same_server_keeps_its_address() {
             server_id: Some("first".into()),
             server_uri: Some("http://first:32400".into()),
             server_token: Some("FIRST_TOKEN".into()),
+            ..PlexAccount::default()
         },
         jellyfin: Vec::new(),
     };
@@ -243,6 +247,7 @@ fn a_pending_refresh_cannot_restore_an_account_after_logout() {
         });
         started.update(State::sign_out_of_plex).unwrap();
         connect::remember(&started, "http://old", "stale").unwrap();
+        connect::remember_all(&started, vec![plex_server("stale")]).unwrap();
         assert_eq!(State::load().unwrap().plex, PlexAccount::default());
     });
 }
@@ -369,6 +374,58 @@ fn a_refresh_that_finds_the_same_address_leaves_the_file_alone() {
             untouched, after,
             "nothing changed, so nothing should be rewritten"
         );
+    });
+}
+
+fn plex_server(id: &str) -> PlexServer {
+    PlexServer {
+        id: id.into(),
+        name: id.into(),
+        owned: true,
+        connection: None,
+    }
+}
+
+#[test]
+fn a_state_file_from_before_all_servers_loads_and_gains_no_keys() {
+    let old = serde_json::json!({
+        "client_id": "id",
+        "server": { "kind": "plex" },
+        "plex": {
+            "token": "ACCOUNT",
+            "server_id": "server-1",
+            "server_uri": "http://server:32400",
+            "server_token": "SERVER",
+        },
+    });
+
+    let state: State = serde_json::from_value(old.clone()).expect("loads");
+
+    assert!(!state.plex.all_servers);
+    assert_eq!(serde_json::to_value(&state).unwrap(), old);
+}
+
+#[test]
+fn choosing_one_server_leaves_all_servers_but_still_knows_them() {
+    with_state_dir(|_| {
+        let state = update(|state| state.plex.all_servers = true);
+        connect::remember_all(&state, vec![plex_server("a"), plex_server("b")]).unwrap();
+        update(|state| state.choose_plex("b"));
+
+        let plex = State::load().unwrap().plex;
+        assert!(!plex.all_servers);
+        assert_eq!(plex.servers, [plex_server("a"), plex_server("b")]);
+    });
+}
+
+#[test]
+fn a_stale_switch_cannot_undo_a_newer_choice_of_all_servers() {
+    with_state_dir(|_| {
+        let stale = update(|state| state.choose_plex("a"));
+        let all = update(|state| state.plex.all_servers = true);
+
+        assert!(stale.update(|state| state.choose_plex("b")).is_err());
+        assert_eq!(State::load().unwrap(), all);
     });
 }
 

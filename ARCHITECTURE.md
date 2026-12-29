@@ -123,7 +123,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/plex/wire.rs` | 576 | Plex's wire shapes, and how they become `media` |
 | `src/plex/de.rs` | 67 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 87 | PIN login flow |
-| `src/plex/discover.rs` | 48 | Finding the chosen server: where it last answered, else via plex.tv |
+| `src/plex/discover.rs` | 48 | Finding the chosen server, or all of them: where each last answered, else via plex.tv |
 | `src/plex/timeline.rs` | 64 | The progress-reporting request |
 | `src/plex/events.rs` | 110 | The server's change feed, and what is worth waking up for |
 | `src/jellyfin/client.rs` | 618 | HTTP to a Jellyfin server, and browsing it |
@@ -202,7 +202,19 @@ A **Plex** server has to be found (`src/plex/discover.rs`):
    concurrently but are *read in rank order*, so a fast relay never beats a slow LAN
    address. Write the winner down.
 
-Both paths ask `/identity` without a token and require the expected machine ID before
+`discover::reach_all` does this for **every** Plex server on the account. It probes the saved
+addresses together and asks plex.tv at the same time, and hands each server over as it answers.
+Once the list arrives, servers that are new, did not answer, or answered at an address that is
+not local are looked for at the addresses it lists. Each waits only for its own saved address,
+so a dead server delays nobody. One already in use is handed over a second time only if a
+better route wins.
+
+The result is every server on the account, most preferred first: owned, then local, remote and
+relay, then those never reached. A server that could not be reached keeps its last connection,
+and one that left the account is dropped. `connect::remember_all` saves the result. Nothing
+calls either yet.
+
+Every path asks `/identity` without a token and requires the expected machine ID before
 sending credentials. This catches stale addresses; it does not authenticate a server.
 A proxy must allow the public identity request. Use HTTPS for transport security.
 
@@ -906,7 +918,9 @@ the move described below, and a missing file means the defaults. Sign-ins and ch
   survive across runs and across switching between them;
 - which server is in use: `Chosen::Plex`, or `Chosen::Jellyfin` naming one by the id it
   gave;
-- the plex.tv account, with the chosen server's last address and its token;
+- the plex.tv account, with the chosen server's last address and its token, whether all its
+  servers are in use at once (`all_servers`), and the last connection of each, most preferred
+  first. The chosen one stays the primary: subcommands, `serve` and casting use it;
 - every Jellyfin server signed in to, each its own account with its own token, and the
   address the viewer gave - never the one the server says it has, which behind a proxy is
   an address nobody outside can reach.

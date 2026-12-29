@@ -742,7 +742,8 @@ async fn connect() -> Result<Server> {
         connect::Reached::Given(server) => Ok(server),
         connect::Reached::Discovery { server, id, token } => {
             state.update(|current| {
-                current.choose_plex(&id);
+                current.server = Some(Chosen::Plex);
+                current.plex.select_server(&id);
                 current.plex.cache_connection(server.base(), &token);
             })?;
             Ok(server)

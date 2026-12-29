@@ -40,6 +40,37 @@ pub struct PlexAccount {
     pub server_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_token: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_servers: bool,
+    /// Every server on the account as last seen, most preferred first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<PlexServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexServer {
+    pub id: String,
+    pub name: String,
+    pub owned: bool,
+    /// The connection that last answered, if any ever did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<PlexConnection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexConnection {
+    pub uri: String,
+    pub token: String,
+    pub route: Route,
+}
+
+/// How a Plex server is reached, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Route {
+    Local,
+    Remote,
+    Relay,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +189,7 @@ impl State {
                 current.client_id == self.client_id
                     && current.server == self.server
                     && current.plex.server_id == self.plex.server_id
+                    && current.plex.all_servers == self.plex.all_servers
                     && current.plex.token == self.plex.token
                     && current.jellyfin == self.jellyfin,
                 "sign-in or selected server changed; retry"
@@ -169,6 +201,7 @@ impl State {
 
     pub fn choose_plex(&mut self, id: &str) {
         self.plex.select_server(id);
+        self.plex.all_servers = false;
         self.server = Some(Chosen::Plex);
     }
 
@@ -227,7 +260,7 @@ impl PlexAccount {
         self.server_token = None;
     }
 
-    fn select_server(&mut self, id: &str) {
+    pub fn select_server(&mut self, id: &str) {
         if self.server_id.as_deref() != Some(id) {
             self.clear_connection();
         }

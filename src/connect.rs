@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use crate::jellyfin;
 use crate::plex::{self, Http};
 use crate::server::Server;
-use crate::state::{Chosen, JellyfinServer, State};
+use crate::state::{Chosen, JellyfinServer, PlexAccount, PlexServer, State};
 
 pub enum Reached {
     Cache(Server),
@@ -60,12 +60,20 @@ pub async fn jellyfin(state: &State, known: &JellyfinServer) -> Result<jellyfin:
 }
 
 pub fn remember(started_with: &State, base: &str, token: &str) -> Result<()> {
+    edit_if_unchanged(started_with, |plex| plex.cache_connection(base, token))
+}
+
+pub fn remember_all(started_with: &State, servers: Vec<PlexServer>) -> Result<()> {
+    edit_if_unchanged(started_with, |plex| plex.servers = servers)
+}
+
+fn edit_if_unchanged(started_with: &State, edit: impl FnOnce(&mut PlexAccount)) -> Result<()> {
     State::edit_latest(|current| {
         if current.client_id == started_with.client_id
             && current.server == started_with.server
             && current.plex == started_with.plex
         {
-            current.plex.cache_connection(base, token);
+            edit(&mut current.plex);
         }
         Ok(())
     })?;

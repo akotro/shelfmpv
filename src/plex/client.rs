@@ -13,6 +13,7 @@ use crate::media::{
     Queued, Section, Session, Shelf, Sort, Wanted,
 };
 use crate::quality::Quality;
+use crate::state::{PlexConnection, Route};
 
 pub const PLEX_TV: &str = "https://plex.tv";
 pub const PRODUCT: &str = "shelfmpv";
@@ -160,7 +161,7 @@ impl Http {
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
-    pub async fn connect(&self, resource: &Resource) -> Result<Server> {
+    pub async fn connect(&self, resource: &Resource) -> Result<(Server, PlexConnection)> {
         let token = resource
             .access_token
             .clone()
@@ -178,6 +179,7 @@ impl Http {
         let mut probes = Vec::with_capacity(connections.len());
         for connection in connections {
             let base = connection.uri.trim_end_matches('/').to_string();
+            let route = connection.route();
             let patience = if connection.local {
                 LOCAL_PROBE_TIMEOUT
             } else {
@@ -190,7 +192,7 @@ impl Http {
             probes.push(tokio::spawn(
                 async move {
                     http.probe(&base, &machine, patience).await?;
-                    Ok::<_, anyhow::Error>(base)
+                    Ok::<_, anyhow::Error>((base, route))
                 }
                 .instrument(span),
             ));
@@ -200,17 +202,23 @@ impl Http {
         for index in 0..probes.len() {
             let settled = (&mut probes[index]).await;
             match settled {
-                Ok(Ok(base)) => {
+                Ok(Ok((base, route))) => {
                     for outstanding in &probes[index + 1..] {
                         outstanding.abort();
                     }
                     tracing::debug!(uri = %base, "connected");
-                    return Ok(Server::new(
+                    let server = Server::new(
                         self.clone(),
-                        base,
-                        token,
+                        base.clone(),
+                        token.clone(),
                         Some(resource.client_identifier.clone()),
-                    ));
+                    );
+                    let connection = PlexConnection {
+                        uri: base,
+                        token,
+                        route,
+                    };
+                    return Ok((server, connection));
                 }
                 Ok(Err(e)) => last_error = Some(e),
                 Err(e) => last_error = Some(anyhow!("probe did not run: {e}")),
@@ -250,15 +258,18 @@ pub struct Connection {
 }
 
 impl Connection {
-    fn rank(&self) -> (u8, u8, u8) {
-        let location = match (self.local, self.relay) {
-            (_, true) => 2,
-            (true, _) => 0,
-            _ => 1,
-        };
+    fn route(&self) -> Route {
+        match (self.local, self.relay) {
+            (_, true) => Route::Relay,
+            (true, _) => Route::Local,
+            _ => Route::Remote,
+        }
+    }
+
+    fn rank(&self) -> (Route, u8, u8) {
         let scheme = if self.protocol == "https" { 0 } else { 1 };
         let ip = if self.ipv6 { 1 } else { 0 };
-        (location, scheme, ip)
+        (self.route(), scheme, ip)
     }
 }
 
