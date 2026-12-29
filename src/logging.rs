@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::filter::Targets;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::{Context as Layers, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
@@ -211,9 +211,11 @@ pub fn in_app(filter: &str, sink: Sink) -> Result<Records> {
 }
 
 fn parse(filter: &str) -> Result<Targets> {
-    filter
+    let targets: Targets = filter
         .parse()
-        .with_context(|| format!("{filter:?} is not a usable log filter"))
+        .with_context(|| format!("{filter:?} is not a usable log filter"))?;
+    // It logs the event socket's request whole, Jellyfin token included.
+    Ok(targets.with_target("tungstenite::handshake::client", LevelFilter::OFF))
 }
 
 fn writer(path: &Path, records: &Records) -> Option<Mutex<std::fs::File>> {

@@ -559,6 +559,26 @@ async fn quick_connect_waits_for_approval_then_signs_in() {
 }
 
 #[tokio::test]
+async fn a_failed_quick_connect_poll_keeps_its_secret_out_of_the_log() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let records = shelfmpv::logging::Records::default();
+    let _logging =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(records.clone()));
+    let pending = serde_json::from_value(json!({ "Code": "123456", "Secret": "s3cret" })).unwrap();
+
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        auth::wait(&http(), "http://127.0.0.1:1", &pending),
+    )
+    .await;
+
+    let logged = format!("{:?}", records.all());
+    assert!(logged.contains("QuickConnect poll failed"), "{logged}");
+    assert!(!logged.contains("s3cret"), "{logged}");
+}
+
+#[tokio::test]
 async fn a_wrong_password_is_named_as_one() {
     let stub = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1499,6 +1519,10 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as Upgrade, Response};
     use tokio_tungstenite::tungstenite::Message;
 
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("shelfmpv.log");
+    shelfmpv::logging::in_app("trace", shelfmpv::logging::Sink::File(log.clone())).unwrap();
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/jf", listener.local_addr().unwrap());
     let server = Server::new(
@@ -1583,6 +1607,10 @@ async fn the_event_socket_signs_in_keeps_alive_and_passes_on_news() {
     assert_eq!(news, ["refresh", "sessions"]);
 
     listening.abort();
+
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(logged.contains("Sending frame"), "{logged}");
+    assert!(!logged.contains("TOKEN"), "{logged}");
 }
 
 async fn one_request(listener: &tokio::net::TcpListener) -> (String, serde_json::Value) {

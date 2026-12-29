@@ -84,7 +84,7 @@ pub async fn wait(http: &Http, base: &str, pending: &Pending) -> Result<Account>
         {
             Ok(response) => response,
             Err(e) => {
-                tracing::debug!(error = %e, "QuickConnect poll failed, trying again");
+                tracing::debug!(error = %e.without_url(), "QuickConnect poll failed, trying again");
                 continue;
             }
         };

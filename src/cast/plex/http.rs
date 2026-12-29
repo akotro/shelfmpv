@@ -345,7 +345,9 @@ async fn navigate(
 }
 
 async fn unknown(method: axum::http::Method, uri: axum::http::Uri) -> Response {
-    tracing::debug!("a controller asked for something we do not do: {method} {uri}");
+    // Not the query: controllers put their Plex token in it.
+    let path = uri.path();
+    tracing::debug!("a controller asked for something we do not do: {method} {path}");
     (
         StatusCode::NOT_FOUND,
         xml(Element::new("Response")
@@ -857,9 +859,23 @@ mod tests {
 
     #[tokio::test]
     async fn something_we_do_not_do_says_so_instead_of_hanging() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let records = crate::logging::Records::default();
+        let _logging =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(records.clone()));
         let harness = Harness::start().await;
-        let response = harness.get("/player/playback/setAudioStream").await;
+        let response = harness
+            .get("/player/playback/setAudioStream?X-Plex-Token=SECRET")
+            .await;
         assert_eq!(response.status(), 404);
         assert!(response.text().await.unwrap().contains("code=\"404\""));
+
+        let logged = format!("{:?}", records.all());
+        assert!(
+            logged.contains("GET /player/playback/setAudioStream"),
+            "{logged}"
+        );
+        assert!(!logged.contains("SECRET"), "{logged}");
     }
 }
