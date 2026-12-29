@@ -1,7 +1,10 @@
 use std::sync::{Mutex, MutexGuard};
 
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use shelfmpv::app::{pump, App, Terminate};
 use shelfmpv::connect;
-use shelfmpv::state::{Chosen, JellyfinServer, PlexAccount, PlexServer, State};
+use shelfmpv::event::{Load, Msg};
+use shelfmpv::state::{Chosen, JellyfinServer, Pin, PinChange, PlexAccount, PlexServer, State};
 
 // std::env::set_var is process-wide: these tests serialise on ENV rather than race.
 static ENV: Mutex<()> = Mutex::new(());
@@ -471,4 +474,154 @@ fn signing_out_of_plex_leaves_a_jellyfin_choice_alone() {
 
     assert_eq!(state.plex, PlexAccount::default());
     assert_eq!(state.server, Some(Chosen::Jellyfin("f00d".into())));
+}
+
+/// A running copy of shelfmpv with three libraries on its home, given the state it started with.
+struct Running {
+    app: App,
+    rx: tokio::sync::mpsc::Receiver<Msg>,
+    tx: tokio::sync::mpsc::Sender<Msg>,
+}
+
+impl Running {
+    fn start(state: State) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        // Port 1 needs privileges to bind, so nothing answers.
+        let server = shelfmpv::plex::Server::new(
+            shelfmpv::plex::Http::new("test-client").unwrap(),
+            "http://127.0.0.1:1".into(),
+            "token".into(),
+            Some("server-1".into()),
+        );
+        let mut app = App::new(server.into(), tx.clone());
+        app.use_account(state.plex);
+        let libraries = r#"{"MediaContainer":{"Directory":[
+            {"key":"1","title":"Films","type":"movie"},
+            {"key":"2","title":"TV","type":"show"},
+            {"key":"3","title":"Kids","type":"movie"}]}}"#;
+        let libraries = shelfmpv::plex::sections(libraries).unwrap();
+        app.handle(Msg::Loaded(Box::new(Load::Libraries(libraries))));
+        Self { app, rx, tx }
+    }
+
+    fn shown(&self) -> Vec<String> {
+        let home = self.app.screen().unwrap();
+        let shown = home.visible().map(|row| row.label());
+        shown
+            .filter(|label| ["Films", "TV", "Kids"].contains(&label.as_str()))
+            .collect()
+    }
+
+    /// Unpins the library in this place, by the loop the program runs.
+    async fn unpin(&mut self, place: usize) {
+        let mut keys = vec![KeyCode::Char('g'), KeyCode::Home];
+        keys.extend(vec![KeyCode::Down; place]);
+        keys.extend([KeyCode::Char('p'), KeyCode::Char('q')]);
+        for key in keys {
+            let key = Event::Key(KeyEvent::new(key, KeyModifiers::NONE));
+            self.tx.send(Msg::Input(key)).await.unwrap();
+        }
+        let mut terminate = Terminate::new().unwrap();
+        pump(&mut self.app, &mut self.rx, &mut terminate, |_| Ok(()))
+            .await
+            .unwrap();
+        self.app.quit = false;
+    }
+}
+
+fn in_runtime(run: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Runtime::new().unwrap().block_on(run);
+}
+
+fn signed_in() -> State {
+    update(|state| {
+        state.plex.token = Some("ACCOUNT".into());
+        state.choose_plex("server-1");
+    })
+}
+
+fn saved_pins() -> Vec<String> {
+    let pins = State::load().unwrap().plex.pins.libraries;
+    pins.into_iter().map(|pin| pin.library).collect()
+}
+
+#[test]
+fn unpinning_in_two_running_copies_keeps_both_changes() {
+    with_state_dir(|_| {
+        in_runtime(async {
+            let state = signed_in();
+            let mut first = Running::start(state.clone());
+            let mut second = Running::start(state.clone());
+            assert_eq!(first.shown(), ["Films", "TV", "Kids"]);
+            assert_eq!(
+                State::load().unwrap(),
+                state,
+                "nothing is written until then"
+            );
+
+            first.unpin(0).await;
+            second.unpin(1).await;
+            assert_eq!(first.shown(), ["TV", "Kids"]);
+            assert_eq!(second.shown(), ["Films", "Kids"]);
+            assert_eq!(saved_pins(), ["3"]);
+
+            update(|state| state.choose_plex("server-2"));
+            assert_eq!(Running::start(State::load().unwrap()).shown(), ["Kids"]);
+        });
+    });
+}
+
+#[test]
+fn a_change_that_cannot_be_saved_is_named_and_holds_until_it_can() {
+    with_state_dir(|path| {
+        in_runtime(async {
+            let mut running = Running::start(signed_in());
+            let aside = path.with_extension("aside");
+            std::fs::rename(path, &aside).unwrap();
+            running.unpin(0).await;
+            let status = running.app.status.clone().expect("a failure");
+            assert!(status.starts_with("could not save the pinned libraries: "));
+            assert_eq!(running.shown(), ["TV", "Kids"]);
+            assert!(!path.exists());
+
+            std::fs::rename(&aside, path).unwrap();
+            running.unpin(0).await;
+            assert_eq!(running.app.status, None);
+            assert_eq!(saved_pins(), ["3"]);
+        });
+    });
+}
+
+#[test]
+fn a_change_is_not_saved_for_another_account() {
+    with_state_dir(|_| {
+        in_runtime(async {
+            let mut running = Running::start(signed_in());
+            let other = update(|state| state.plex.token = Some("OTHER".into()));
+            running.unpin(0).await;
+            let status = running.app.status.clone().expect("a failure");
+            assert!(status.contains("sign-in has changed"), "{status}");
+            assert_eq!(State::load().unwrap(), other);
+        });
+    });
+}
+
+#[test]
+fn a_library_pinned_while_the_servers_are_looked_for_does_not_lose_the_list() {
+    with_state_dir(|_| {
+        let started = signed_in();
+        let pin = |library: &str| Pin {
+            server: "a".into(),
+            library: library.into(),
+        };
+        let change = PinChange {
+            pin: pin("1"),
+            pinned: false,
+            shown: vec![pin("1"), pin("2")],
+        };
+        update(|state| state.plex.pins.apply(&change));
+        connect::remember_all(&started, vec![plex_server("a")]).unwrap();
+        assert_eq!(State::load().unwrap().plex.servers, [plex_server("a")]);
+        assert_eq!(saved_pins(), ["2"]);
+    });
 }

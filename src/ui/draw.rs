@@ -37,7 +37,7 @@ const POSTER_MAX: u16 = 20;
 
 const LOGS_MARGIN: u16 = 2;
 
-const KEYS: [(&str, &str); 20] = [
+const KEYS: [(&str, &str); 21] = [
     ("j / k", "move down / up"),
     ("ctrl-d / ctrl-u", "move by ten"),
     ("g / G", "first / last row"),
@@ -49,6 +49,7 @@ const KEYS: [(&str, &str); 20] = [
     ("F", "narrow the library to"),
     ("i", "jump to a letter"),
     ("w / u", "mark watched / unwatched"),
+    ("p", "pin home libraries"),
     ("r", "refresh this screen"),
     ("tab", "switch server"),
     ("Q", "picture quality"),

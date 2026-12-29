@@ -13,10 +13,11 @@ use crate::cast;
 use crate::connect::Reaching;
 use crate::event::{spawn_input, spawn_ticks, Msg};
 use crate::server::Server;
+use crate::state::PlexAccount;
 use poster::Posters;
 
 pub enum Opened {
-    One(Server),
+    One(Server, Box<PlexAccount>),
     AllPlex(Box<Reaching>),
 }
 
@@ -51,12 +52,16 @@ pub async fn run(
     };
 
     let http = match &opened {
-        Opened::One(Server::Plex(plex)) => Some(plex.http().clone()),
-        Opened::One(Server::Jellyfin(_)) => None,
+        Opened::One(Server::Plex(plex), _) => Some(plex.http().clone()),
+        Opened::One(Server::Jellyfin(_), _) => None,
         Opened::AllPlex(reaching) => Some(reaching.http.clone()),
     };
     let mut app = match opened {
-        Opened::One(server) => App::new(server, tx.clone()),
+        Opened::One(server, account) => {
+            let mut app = App::new(server, tx.clone());
+            app.use_account(*account);
+            app
+        }
         Opened::AllPlex(reaching) => App::all_plex(*reaching, tx.clone()),
     };
     app.how = settings.how();

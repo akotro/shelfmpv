@@ -11,22 +11,19 @@ impl App {
     /// The libraries or shelves behind one of these lists, in the order of the servers.
     pub(super) fn parts(&self, source: &Source) -> PerServer<Source> {
         let mut parts = Vec::new();
-        for (id, known) in self.servers.iter().enumerate() {
-            let home = &known.home;
+        for id in (0..self.servers.len()).map(ServerId) {
             match source {
                 Source::Everywhere(kind) => {
-                    let libraries = (home.libraries.iter())
+                    let libraries = (self.pinned_on(id))
                         .filter(|library| library.kind == *kind && !library.home_videos);
-                    parts.extend(
-                        libraries
-                            .map(|library| (ServerId(id), Source::Section(library.id.clone()))),
-                    );
+                    parts
+                        .extend(libraries.map(|library| (id, Source::Section(library.id.clone()))));
                 }
                 Source::ShelfEverywhere(name) => {
-                    let shelves = (home.all_shelves().into_iter())
+                    let shelves = (self.shelves_of(id).into_iter())
                         .filter(|shelf| shelf.is_called(name) && !self.hides(shelf));
-                    let keys = shelves.filter_map(|shelf| shelf.key.clone());
-                    parts.extend(keys.map(|key| (ServerId(id), Source::Listing(key))));
+                    let keys = shelves.filter_map(|shelf| shelf.key);
+                    parts.extend(keys.map(|key| (id, Source::Listing(key))));
                 }
                 _ => {}
             }
@@ -68,6 +65,7 @@ impl App {
         };
         let mut copies: Vec<Item> = (arrived.into_iter())
             .flat_map(|(id, items)| owned_by(id, items))
+            .filter(|item| self.is_on_home(item))
             .collect();
         if let Some(old) = (self.stack.iter()).find(|old| Some(old.id) == self.again) {
             let known: HashSet<Key> = copies.iter().filter_map(Item::key).collect();
@@ -192,10 +190,10 @@ impl Screen {
     }
 }
 
-/// The screen that is asked again for the last of these.
+/// The screen that is asked again for the last of these. "More libraries" is made from home.
 pub(super) fn asked_for(stack: &[Screen]) -> Option<&Screen> {
     let mut screens = stack.iter().rev();
-    screens.find(|screen| !screen.is_from_everywhere())
+    screens.find(|screen| !screen.is_from_everywhere() && screen.source != Source::MoreLibraries)
 }
 
 fn sorts_by(item: &Item) -> &str {

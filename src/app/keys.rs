@@ -1,3 +1,4 @@
+use super::pins::MORE_LIBRARIES;
 use super::*;
 
 impl App {
@@ -41,6 +42,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.activate(),
             KeyCode::Char('w') => self.mark_watched(true),
             KeyCode::Char('u') => self.mark_watched(false),
+            KeyCode::Char('p') => self.toggle_pin(),
             KeyCode::Char('r') => {
                 self.refresh();
                 match self.stack.len() {
@@ -188,6 +190,9 @@ impl App {
                 },
             ) => {
                 let (server, title, key) = (*server, row.label(), key.clone());
+                if key.as_str() == MORE_LIBRARIES {
+                    return self.open_more_libraries();
+                }
                 if server == NOBODY {
                     let source = Source::ShelfEverywhere(key.as_str().into());
                     return self.list_everywhere(title, source);

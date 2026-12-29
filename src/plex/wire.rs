@@ -248,6 +248,12 @@ struct Metadata {
     title: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     title_sort: Option<String>,
+    #[serde(
+        default,
+        rename = "librarySectionID",
+        deserialize_with = "de::opt_string"
+    )]
+    library_section_id: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     summary: Option<String>,
 
@@ -370,6 +376,7 @@ impl From<Metadata> for media::Item {
             id: wire.rating_key,
             guid: wire.guid,
             copies: Vec::new(),
+            library: wire.library_section_id,
             queue_id: wire.play_queue_item_id.map(|id| id.to_string()),
             path: wire.key,
             kind: wire.kind,

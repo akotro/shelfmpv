@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const SHELF_LIMIT: i64 = 12;
 const CONTINUE_WATCHING: &str = "home.continue";
@@ -50,23 +50,13 @@ impl HomeRows {
         self.by_library.insert(id, shelves_of(server, shelves));
     }
 
-    /// Each shelf once. Those of the libraries are in the order of the libraries, where the
-    /// server has the first of them.
-    pub(super) fn all_shelves(&self) -> Vec<&Shelf> {
-        let given: HashSet<_> = (self.by_library.values().flatten())
-            .filter_map(|shelf| shelf.names.first())
-            .collect();
-        let is_given =
-            |shelf: &Shelf| (shelf.names.first()).is_some_and(|name| given.contains(name));
-        let first = self.shelves.iter().position(is_given);
-        let (before, after) = (self.shelves).split_at(first.unwrap_or(self.shelves.len()));
-        let of_libraries = (self.libraries.iter())
-            .filter_map(|library| self.by_library.get(&library.id))
-            .flatten()
-            .filter(|shelf| !shelf.items.is_empty());
-        (before.iter().chain(of_libraries))
-            .chain(after.iter().filter(|shelf| !is_given(shelf)))
-            .collect()
+    /// The libraries that gave this shelf themselves.
+    fn givers(&self, shelf: &Shelf) -> impl Iterator<Item = &String> {
+        let name = shelf.names.first().cloned();
+        let gave = move |given: &Shelf| name.is_some() && given.names.first() == name.as_ref();
+        (self.by_library.iter())
+            .filter(move |(_, shelves)| shelves.iter().any(&gave))
+            .map(|(library, _)| library)
     }
 
     /// A server that gave nothing at all has put no rows on the screen to keep to, so it
@@ -132,7 +122,33 @@ impl App {
         self.hidden_shelves.iter().any(|name| shelf.is_called(name))
     }
 
-    fn continues(&self, home: &HomeRows) -> bool {
+    /// Each shelf of this server once, without the titles of unpinned libraries. Those that
+    /// the libraries gave are in the order of the pins, where the server has the first of them.
+    /// One without titles left is dropped, unless there can be others behind it.
+    pub(super) fn shelves_of(&self, id: ServerId) -> Vec<Shelf> {
+        let home = &self.servers[id.0].home;
+        let from_pinned =
+            |shelf: &Shelf| (home.givers(shelf)).any(|library| self.is_pinned(id, library));
+        let first = home.shelves.iter().position(from_pinned);
+        let (before, after) = (home.shelves).split_at(first.unwrap_or(home.shelves.len()));
+        let of_libraries = (self.pinned_on(id))
+            .filter_map(|library| home.by_library.get(&library.id))
+            .flatten();
+        let ungiven = |shelf: &&Shelf| home.givers(shelf).next().is_none();
+        (before.iter().filter(ungiven).chain(of_libraries))
+            .chain(after.iter().filter(ungiven))
+            .cloned()
+            .filter_map(|mut shelf| {
+                shelf.items.retain(|item| self.is_on_home(item));
+                let of_whole_server =
+                    shelf.is_called(CONTINUE_WATCHING) || shelf.is_called(POPULAR);
+                (of_whole_server || !shelf.items.is_empty()).then_some(shelf)
+            })
+            .collect()
+    }
+
+    fn continues(&self, id: ServerId) -> bool {
+        let home = &self.servers[id.0].home;
         if let Some(shelf) = home.continue_shelf() {
             return !self.hides(shelf);
         }
@@ -142,7 +158,13 @@ impl App {
                 .into(),
             ..Shelf::default()
         };
-        !self.hides(&unnamed) && home.shelves.iter().all(|shelf| self.hides(shelf))
+        let is_visible = |shelf: &Shelf| {
+            let mut givers = home.givers(shelf).peekable();
+            !self.hides(shelf)
+                && (givers.peek().is_none() || givers.any(|library| self.is_pinned(id, library)))
+                && shelf.items.iter().any(|item| self.is_on_home(item))
+        };
+        !self.hides(&unnamed) && !home.shelves.iter().any(is_visible)
     }
 
     pub(super) fn rebuild_home(&mut self, arrived: Option<(ServerId, HomePart)>) {
@@ -171,8 +193,10 @@ impl App {
             .collect();
 
         let mut watching: Vec<Item> = known()
-            .filter(|(_, known)| self.continues(&known.home))
-            .flat_map(|(_, known)| known.home.continue_watching.iter().cloned())
+            .filter(|(id, _)| self.continues(*id))
+            .flat_map(|(_, known)| &known.home.continue_watching)
+            .filter(|item| self.is_on_home(item))
+            .cloned()
             .collect();
         if several {
             watching.sort_by_key(|item| std::cmp::Reverse(item.last_played_at));
@@ -183,14 +207,15 @@ impl App {
         if several || known().all(|(_, known)| known.home.continue_shelf().is_none()) {
             rows.append(&mut watching);
         }
+        let shelves: Vec<_> = known().map(|(id, _)| (id, self.shelves_of(id))).collect();
         let mut merged = Vec::new();
         for (name, title) in SHARED.into_iter().filter(|_| several) {
             let mut items = Vec::new();
-            for (id, known) in known() {
-                let shelves = known.home.all_shelves().into_iter();
-                for shelf in shelves.filter(|shelf| shelf.is_called(name) && !self.hides(shelf)) {
+            for (id, shelves) in &shelves {
+                let called = |shelf: &&Shelf| shelf.is_called(name) && !self.hides(shelf);
+                for shelf in shelves.iter().filter(called) {
                     items.extend(shelf.items.iter().cloned());
-                    merged.extend(shelf.key.clone().map(|key| ((id, key), title)));
+                    merged.extend(shelf.key.clone().map(|key| ((*id, key), title)));
                 }
             }
             let items = as_one_shelf(name, items).into_iter();
@@ -211,26 +236,21 @@ impl App {
                 kind: kind.into(),
             })
             .collect();
-        for (id, known) in known() {
-            let shelves = known.home.all_shelves().into_iter();
-            for shelf in shelves.filter(|shelf| !self.hides(shelf)) {
+        for (id, shelves) in shelves {
+            for shelf in shelves.into_iter().filter(|shelf| !self.hides(shelf)) {
                 if shelf.is_called(CONTINUE_WATCHING) {
                     // Nothing is left here if it already went to the top.
                     rows.append(&mut watching);
-                } else if let Some(title) = shelf.title.as_ref().filter(|_| !is_merged(shelf)) {
+                } else if let Some(title) = shelf.title.as_ref().filter(|_| !is_merged(&shelf)) {
                     let key = shelf.key.clone().map(|key| (id, key));
-                    let items = shelf.items.iter().cloned().map(Row::Item).collect();
+                    let items = shelf.items.into_iter().map(Row::Item).collect();
                     rows.extend(under(title, named(id), key, items));
                 }
             }
-            libraries.extend(known.home.libraries.iter().map(|section| Row::Section {
-                server: id,
-                key: section.id.clone(),
-                title: with_name(&section.title, self.name_among_several(id)),
-                kind: section.kind.clone(),
-            }));
         }
+        libraries.extend(self.library_rows(self.pinned()));
         rows.extend(under("Libraries", None, None, libraries));
+        rows.extend(self.more_libraries_heading());
         rows.extend(connected().map(|(id, _, server)| Row::Header {
             title: "Playlists".into(),
             name: named(id),
@@ -270,6 +290,7 @@ impl App {
             Some(bottom) => *bottom = home,
             None => self.stack.push(home),
         }
+        self.rebuild_more_libraries();
     }
 
     pub fn load_home(&mut self) {
@@ -298,25 +319,30 @@ impl App {
 
     /// The shelves that Jellyfin promotes are already made from its libraries.
     pub(super) fn load_libraries_of(&mut self, id: ServerId) {
+        if !matches!(self.server(id), Some(Server::Plex(_))) {
+            return;
+        }
+        let pinned: Vec<String> = self.pinned_on(id).map(|known| known.id.clone()).collect();
+        (self.servers[id.0].home.awaited)
+            .get_or_insert_with(|| pinned.iter().cloned().map(HomePart::Library).collect());
+        for library in pinned {
+            self.load_library(id, library);
+        }
+    }
+
+    pub(super) fn load_library(&mut self, id: ServerId, library: String) {
         let Some(Server::Plex(plex)) = self.server(id).cloned() else {
             return;
         };
-        let home = &mut self.servers[id.0].home;
-        let ids: Vec<String> = (home.libraries.iter())
-            .map(|library| library.id.clone())
-            .collect();
-        (home.awaited).get_or_insert_with(|| ids.iter().cloned().map(HomePart::Library).collect());
-        let pinned = ids.join(",");
-        for library in ids {
-            let (plex, pinned) = (plex.clone(), pinned.clone());
-            self.run(id, None, async move {
-                let answer = plex.promoted_in(&library, &pinned, SHELF_LIMIT).await;
-                Ok(match answer {
-                    Ok(shelves) => Load::PromotedIn(library, shelves),
-                    Err(error) => Load::Missing(HomePart::Library(library), error),
-                })
-            });
-        }
+        let pinned: Vec<_> = self.pinned_on(id).map(|known| known.id.as_str()).collect();
+        let pinned = pinned.join(",");
+        self.run(id, None, async move {
+            let answer = plex.promoted_in(&library, &pinned, SHELF_LIMIT).await;
+            Ok(match answer {
+                Ok(shelves) => Load::PromotedIn(library, shelves),
+                Err(error) => Load::Missing(HomePart::Library(library), error),
+            })
+        });
     }
 }
 

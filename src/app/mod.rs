@@ -18,7 +18,7 @@ use crate::plex::{self, Http, Page};
 use crate::quality::{Quality, LADDER};
 use crate::screen::{with_name, Backend, Pick, Prompt, PromptKind, Row, Screen};
 use crate::server::Server;
-use crate::state::{PlexAccount, State};
+use crate::state::{PinChange, PlexAccount, State};
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
@@ -75,8 +75,11 @@ struct Retry {
 
 pub struct App {
     servers: Vec<Known>,
-    /// The account as it was when opened, if every Plex server was chosen.
-    all_plex: Option<PlexAccount>,
+    all_plex: bool,
+    /// As it was when opened, but for the pins.
+    account: PlexAccount,
+    /// Changes to the pins that are not in the state file yet.
+    unsaved_pins: Vec<PinChange>,
     tx: mpsc::Sender<Msg>,
     player: Option<playback::Handle>,
     writes: JoinSet<()>,
@@ -129,7 +132,9 @@ impl App {
     fn with(servers: Vec<Known>, tx: mpsc::Sender<Msg>) -> Self {
         Self {
             servers,
-            all_plex: None,
+            all_plex: false,
+            account: PlexAccount::default(),
+            unsaved_pins: Vec::new(),
             tx,
             player: None,
             writes: JoinSet::new(),
@@ -287,7 +292,7 @@ impl App {
 
     pub fn backend(&self) -> Backend {
         match self.server(ServerId::default()) {
-            _ if self.all_plex.is_some() => Backend::Plex,
+            _ if self.all_plex => Backend::Plex,
             Some(Server::Jellyfin(_)) => Backend::Jellyfin,
             _ => Backend::Plex,
         }
@@ -549,19 +554,20 @@ impl App {
             };
             let mut next = state.clone();
             let (server, cast) = reach(&mut next, kind, &id, casting, targeting, tx).await?;
-            state.update(|current| {
+            let saved = state.update(|current| {
                 current.server = next.server;
                 if kind == Backend::Plex {
-                    // A rediscovery may have saved newer servers since `next` was read.
-                    let servers = std::mem::take(&mut current.plex.servers);
-                    current.plex = next.plex;
-                    current.plex.servers = servers;
+                    // These may have been saved anew since `next` was read.
+                    let latest = std::mem::replace(&mut current.plex, next.plex);
+                    current.plex.servers = latest.servers;
+                    current.plex.pins = latest.pins;
                 }
             })?;
             Ok(Load::Switched {
                 server: Box::new(server),
                 id,
                 name,
+                account: Box::new(saved.plex),
                 cast,
             })
         });
@@ -616,7 +622,8 @@ impl App {
         for id in narrowed {
             self.reload_screen(id);
         }
-        if self.stack.len() > 1 {
+        let on_home = (self.asked_again()).is_some_and(|screen| screen.source == Source::Home);
+        if self.stack.len() > 1 && !on_home {
             self.load_home();
         }
     }
@@ -682,7 +689,7 @@ impl App {
         let size = PAGE_SIZE.max(screen.paged as i64);
         self.again = (source != Source::Home).then_some(id);
         match source {
-            Source::Home => self.load_home(),
+            Source::Home | Source::MoreLibraries => self.load_home(),
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
             Source::Search(query) => self.search(query),
@@ -950,6 +957,7 @@ impl App {
                 server,
                 id,
                 name,
+                account,
                 cast,
             } => {
                 self.leave_servers();
@@ -969,7 +977,8 @@ impl App {
                     server: Some(*server),
                     ..Known::default()
                 }];
-                self.all_plex = None;
+                self.all_plex = false;
+                self.use_account(*account);
                 if self.watching {
                     self.watch_server();
                 }
@@ -1086,7 +1095,7 @@ async fn fetch(server: &Server, title: String, source: Source, size: i64) -> Res
         source if source.is_paged() => page_of(server, source, Page { start: 0, size }).await,
         Source::Children(rating_key) => server.children(rating_key).await,
         Source::Sessions => server.sessions().await,
-        Source::Home => bail!("home is not fetched through this path"),
+        Source::Home | Source::MoreLibraries => bail!("home is not fetched through this path"),
         Source::Servers => bail!("the server list does not come from a server"),
         Source::Quality => bail!("the quality ladder does not come from a server"),
         other => bail!("{other:?} is a menu, not a list"),
@@ -1148,7 +1157,13 @@ pub async fn pump(
         before_each(app)?;
         tokio::select! {
             msg = rx.recv() => match msg {
-                Some(msg) => app.handle(msg),
+                Some(msg) => {
+                    let unsaved = app.unsaved_pins.len();
+                    app.handle(msg);
+                    if app.unsaved_pins.len() > unsaved {
+                        app.save_pins();
+                    }
+                }
                 None => return Ok(()),
             },
             // Raw mode turns Ctrl-C into a key event; this arm is for the signal
@@ -1170,6 +1185,7 @@ mod home;
 mod keys;
 mod mouse;
 pub use mouse::Hits;
+mod pins;
 mod playing;
 mod remote;
 mod search;

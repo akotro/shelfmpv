@@ -270,6 +270,8 @@ pub struct Item {
     pub guid: Option<String>,
     /// Where else a folded row's title is, set by `fold`.
     pub copies: Vec<Key>,
+    /// The id of its library, where the listing says.
+    pub library: Option<String>,
     pub queue_id: Option<String>,
     pub path: Option<String>,
     pub kind: Option<String>,

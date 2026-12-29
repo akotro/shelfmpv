@@ -5,7 +5,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 impl App {
     pub(super) fn search(&mut self, query: String) {
-        if self.all_plex.is_none() {
+        if !self.all_plex {
             let title = format!("Search: {query}");
             return self.open(self.primary(), title, Source::Search(query));
         }

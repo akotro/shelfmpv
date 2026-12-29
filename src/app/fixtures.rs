@@ -263,6 +263,7 @@ pub(crate) fn switched_to(name: &str, id: &str, base: &str) -> Msg {
         ))),
         id: id.into(),
         name: name.into(),
+        account: Box::default(),
         cast: None,
     }))
 }
@@ -278,6 +279,7 @@ pub(crate) fn switched_to_jellyfin(name: &str, id: &str, base: &str) -> Msg {
         ))),
         id: id.into(),
         name: name.into(),
+        account: Box::default(),
         cast: None,
     }))
 }

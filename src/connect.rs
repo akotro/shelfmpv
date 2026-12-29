@@ -170,9 +170,14 @@ pub fn remember_all(started_with: &State, servers: Vec<PlexServer>) -> Result<()
 
 fn edit_if_unchanged(started_with: &State, edit: impl FnOnce(&mut PlexAccount)) -> Result<()> {
     State::edit_latest(|current| {
+        // The viewer can pin a library while the servers are looked for.
+        let started_plex = PlexAccount {
+            pins: current.plex.pins.clone(),
+            ..started_with.plex.clone()
+        };
         if current.client_id == started_with.client_id
             && current.server == started_with.server
-            && current.plex == started_with.plex
+            && current.plex == started_plex
         {
             edit(&mut current.plex);
         }

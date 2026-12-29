@@ -11,11 +11,11 @@ impl App {
 
     /// The one asked by controllers that name none.
     pub(super) fn primary(&self) -> ServerId {
-        let Some(account) = &self.all_plex else {
+        if !self.all_plex {
             return ServerId::default();
-        };
-        let place =
-            (self.servers.iter()).position(|known| Some(&known.id) == account.server_id.as_ref());
+        }
+        let primary = self.account.server_id.as_ref();
+        let place = (self.servers.iter()).position(|known| Some(&known.id) == primary);
         place.map_or(NOBODY, ServerId)
     }
 
@@ -29,7 +29,8 @@ impl App {
         for known in &account.servers {
             self.list(known);
         }
-        self.all_plex = Some(account);
+        self.all_plex = true;
+        self.use_account(account);
     }
 
     /// One not seen before goes at the end, because the others must keep their `ServerId`.
@@ -47,17 +48,11 @@ impl App {
     }
 
     pub(super) fn reach_missing(&mut self) {
-        let Some(account) = &self.all_plex else {
-            return;
-        };
-        if self.servers.iter().any(|known| known.server.is_none()) {
-            let token = account.token.clone();
+        if self.all_plex && self.servers.iter().any(|known| known.server.is_none()) {
+            let token = self.account.token.clone();
             self.join_all(async move {
                 let state = State::load()?;
-                // Another account's token would let a mark here change that user's history.
-                if state.plex.token != token {
-                    bail!("the plex.tv sign-in has changed - restart shelfmpv to use it");
-                }
+                state.plex.ensure_signed_in_with(token.as_deref())?;
                 Ok(Reaching::start(Http::new(&state.client_id)?, state))
             });
         }

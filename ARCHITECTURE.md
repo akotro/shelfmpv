@@ -86,6 +86,7 @@ on Jellyfin it is always absent.
 | `src/app/mod.rs` | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | Every Plex server at once: listing them, and letting each join as it answers |
 | `src/app/home.rs` | Assembling the home screen from what each server and its libraries gave |
+| `src/app/pins.rs` | Which Plex libraries are on home, changing that, and "More libraries" |
 | `src/app/keys.rs` | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | Following a playback, what has been watched, and quality |
@@ -305,16 +306,16 @@ server in the list has its own `HomeRows`, and every answer builds home again fr
 them, so a fetch that fails costs nothing already on screen. That is also why an edit to an
 item is made in `HomeRows` as well as on the screens (`App::items_mut`).
 
-With several servers the layout follows the list and never the order of arrival: Now
-Playing for each server the account owns, since shared ones refuse to say, one Continue
-Watching sorted by when each item was last played, with each title once, one Popular in
-Your Libraries, one Recently Added shelf each for movies, TV and music, the other shelves
-server by server, one Libraries heading, then a Playlists heading per server. If at least two libraries hold films, "All Movies"
-leads the Libraries, and the same goes for "All TV Shows" and "All Music". Headings and
-libraries that belong to one server carry its name, and so does a failure on the status line. The names are added when
-home is built, since a server can join after the others have answered, and a heading is
-recognised by its title and server without the name. With one server nothing is named,
-sorted or folded, and Continue Watching stays where that server puts it.
+With several servers the layout follows the list and never the order of arrival: Now Playing for
+each server the account owns, since shared ones refuse to say, one Continue Watching sorted by when
+each item was last played, with each title once, one Popular in Your Libraries, one Recently Added
+shelf each for movies, TV and music, the other shelves server by server, one Libraries heading, then
+a Playlists heading per server. If at least two pinned libraries hold films, "All Movies" leads the
+Libraries, and the same goes for "All TV Shows" and "All Music". Headings and libraries that belong
+to one server carry its name, and so does a failure on the status line. The names are added when
+home is built, since a server can join after the others have answered, and a heading is recognised
+by its title and server without the name. With one server nothing is named, sorted or folded, and
+Continue Watching stays where that server puts it.
 
 The shelves that servers share (`SHARED` in `src/app/home.rs`) are recognised by `hubIdentifier` or
 `context`, and `hide_shelves` applies to each server's own before they are merged. In Recently
@@ -343,15 +344,15 @@ the log. If none answered, a screen being refreshed keeps its rows and names the
 server before any error, since it is cut at the width of the terminal. `Screen::copies` keeps every copy apart, as
 `HomeRows` does for home, so that a mark that fails can give each back its own state.
 
-"All Movies" and the like (`src/app/everywhere.rs`) are such a screen too. Every library of the
-kind is read whole, in pages of 500 and all at once, and nothing is shown until each has answered
-or failed. The copies are folded, the one on the server listed first leading, and sorted by
+"All Movies" and the like (`src/app/everywhere.rs`) are such a screen too. Every pinned library of
+the kind is read whole, in pages of 500 and all at once, and nothing is shown until each has
+answered or failed. The copies are folded, the one on the server listed first leading, and sorted by
 `titleSort`, or the title without one, ignoring case. Libraries of home videos are left out. The
 heading of a shared shelf reads the lists its servers' shelves open (`Shelf::key`) in the same way.
 In Recently Added, Plex mixes shows, seasons and episodes there and dates them by what is new in
-them, so no listing of a library would hold the same rows. Which libraries and shelves to ask comes from
-`HomeRows` each time (`App::parts`). A server with a library that failed is named as in a search,
-and when the list was asked again the rows it had are kept, from `Screen::copies`.
+them, so no listing of a library would hold the same rows. Which libraries and shelves to ask comes
+from `HomeRows` each time (`App::parts`). A server with a library that failed is named as in a
+search, and when the list was asked again the rows it had are kept, from `Screen::copies`.
 
 With several servers, the detail panel names the servers of the item (`App::sharing`), and so does
 each item row of a screen that is not of one server (`App::is_mixed`). The names keep the right
@@ -363,13 +364,13 @@ failed on one copy would vanish when the list is fetched again. Asking for the r
 clears it, but asking again because of news clears only what is led by the name of the server
 the news is from (`App::forgive`). A part of home that fails is only named if the line is empty.
 
-Until one server has answered for all three of its parts, the cursor stays on the first
-row while others come in above it, unless the viewer has moved it or filtered. For the shelves of
-a Plex server it is enough that all its libraries have answered. Then it
-keeps its row, even one that sorting has since brought to the top (`Screen::touched`), and
-once a server has answered it always does. A part that failed (`Load::Missing`) counts as
-answered, unless that server has given nothing at all. If a Plex server fails to give its own
-shelves, those of its libraries are waited for.
+Until one server has answered for all three of its parts, the cursor stays on the first row while
+others come in above it, unless the viewer has moved it or filtered. For the shelves of a Plex
+server it is enough that all its pinned libraries have answered. Then it keeps its row, even one
+that sorting has since brought to the top (`Screen::touched`), and once a server has answered it
+always does. A part that failed (`Load::Missing`) counts as answered, unless that server has given
+nothing at all. If a Plex server fails to give its own shelves, those of its libraries are waited
+for.
 
 What home holds is not decided here. On Plex, `/hubs/promoted` says which shelves belong
 on a home screen and in what order, and each arrives with its first items inline and with
@@ -383,15 +384,40 @@ top, if none of its shelves is visible, whether they are hidden, empty or not na
 never shown.
 
 That answer covers the whole server and can take so long that it never comes, though the libraries
-answer at once. So each library is asked as well, by `contentDirectoryID`, and `HomeRows` keeps
-what it gave under its id. `HomeRows::all_shelves` puts the two together: what a library gave is
-left out of the server's answer by `hubIdentifier`, and stands where that answer has the first such
-shelf, in the order of the library list, or after the others if it has none. A shelf that no
-library gave stays where the server put it, which is how one whose library failed is still shown.
-Which library a shelf is from is known only from the request, since the identifier does not always
-end in it. A library that is no longer listed is not shown, but what it gave is kept, so that an
-older answer of the server cannot bring its shelves back. Whether an unnamed Continue Watching
-shows depends on the server's own answer alone, and until that arrives it does.
+answer at once. So each library is asked as well, by `contentDirectoryID`, and `HomeRows` keeps what
+it gave under its id. `App::shelves_of` puts the two together: what a library gave is left out of
+the server's answer by `hubIdentifier`, and stands where that answer has the first such shelf, in
+the order of the pins, or after the others if it has none. A shelf that no library gave stays where
+the server put it, which is how one whose library failed is still shown. Which library a shelf is
+from is known only from the request, since the identifier does not always end in it. A library that
+is no longer listed is not shown, but what it gave is kept, so that an older answer of the server
+cannot bring its shelves back. Whether an unnamed Continue Watching shows depends on the server's
+own answer alone, and until that arrives it does.
+
+Which Plex libraries are on home is the viewer's choice (`src/app/pins.rs`). `Pins` in the state
+file is an ordered list of them over all servers, and the servers it covers. Every library of a
+server that is not covered is pinned, after the others. Each `p` first covers every server that has
+listed its libraries by then: those on home are written down in the order they have there, so that
+no other library moves. A server that has not listed any stays uncovered and so keeps its libraries,
+until the next `p` after it has. A library that a covered server gains later starts unpinned. A pin
+whose library is not listed is kept.
+
+`HomeRows` holds what the servers gave, unpinned libraries included, so that marks and progress
+reach their titles and pinning one again shows them at once. The pins are applied when home is built
+(`App::shelves_of`, `App::pinned`) and when it says what a merged list is made of (`App::parts`).
+Only pinned libraries are asked for their shelves, but the answer of the whole server, Continue
+Watching and the whole Popular list hold titles of all. Those are dropped by `Item::library`, Plex's
+`librarySectionID`, and stay if it is missing. A shelf that this empties is taken for one of an
+unpinned library and dropped, except Popular: it is of the whole server, and pinned titles can be
+further down the list that its heading opens. "More libraries" is a screen made from the same rows,
+and made again whenever home is, so asking it again asks for home.
+
+`p` only changes the pins in `App` and notes the change (`App::unsaved_pins`). `pump` then saves it,
+so that a test which presses the key never writes a state file. What is saved is the change, applied
+to the latest file, so two running copies keep each other's. It is refused if another account is
+signed in there. One that fails is named on the status line, holds until shelfmpv is closed, and is
+tried again with the next. The cursor goes to the next library, and a filter that leaves no library
+is lifted.
 
 Jellyfin has no opinion about what home holds, so its `promoted` is ours, laid out the way
 Jellyfin's own clients do it: Continue Watching, Next Up, then what is newest in each
@@ -1065,7 +1091,8 @@ the move described below, and a missing file means the defaults. Sign-ins and ch
 - the plex.tv account, with the chosen server's last address and its token, whether all its
   servers are in use at once (`all_servers`), and the last connection of each, most preferred
   first. The chosen one stays the primary: subcommands and `serve` use it, and so does casting
-  unless a controller names another;
+  unless a controller names another. The libraries pinned to home are kept here too (`Pins`), so
+  signing out forgets them and switching servers does not;
 - every Jellyfin server signed in to, each its own account with its own token, and the
   address the viewer gave - never the one the server says it has, which behind a proxy is
   an address nobody outside can reach.

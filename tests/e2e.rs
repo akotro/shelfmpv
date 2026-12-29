@@ -94,6 +94,16 @@ impl Session {
         );
     }
 
+    /// A frame arrives in pieces, so what it removes can still be there when it shows something.
+    fn wait_until_gone(&mut self, needles: &[&str]) {
+        let deadline = Instant::now() + READY;
+        while needles.iter().any(|needle| self.output().contains(needle)) {
+            let seen = self.output();
+            assert!(Instant::now() < deadline, "{needles:?} stayed in\n{seen}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     fn send(&mut self, keys: &str) {
         self.writer.write_all(keys.as_bytes()).expect("write keys");
         self.writer.flush().expect("flush keys");
@@ -217,7 +227,8 @@ async fn fake_plex() -> MockServer {
         "key": "/library/sections/1/all?sort=addedAt:desc",
         "size": 1,
         "Metadata": [{
-            "ratingKey": "901", "type": "movie", "title": "Stalker", "year": 1979
+            "ratingKey": "901", "type": "movie", "title": "Stalker", "year": 1979,
+            "librarySectionID": 1
         }]
     });
     Mock::given(method("GET"))
@@ -681,6 +692,31 @@ async fn all_plex_servers_open_without_the_primary_and_can_be_left_and_chosen_ag
     std::fs::write(&state, ours).expect("write state");
     session.send("r");
     session.wait_for("Films · away");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpinned_library_is_off_home_at_the_next_start_too() {
+    let stub = fake_plex().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = signed_in_state(dir.path());
+
+    let mut session = Session::start(&state, &stub.uri());
+    session.wait_for_all(&["CONTINUE WATCHING", "Stalker", "Movies", "TV Shows"]);
+    session.send("jjjp");
+    session.wait_for("MORE LIBRARIES");
+    session.wait_until_gone(&["Movies", "Stalker"]);
+    session.send("q");
+    assert_eq!(session.wait_for_exit(), 0);
+
+    for all_servers in [false, true] {
+        let saved = std::fs::read(&state).expect("read state");
+        let mut saved: serde_json::Value = serde_json::from_slice(&saved).expect("state parses");
+        saved["plex"]["all_servers"] = all_servers.into();
+        std::fs::write(&state, saved.to_string()).expect("write state");
+        let mut session = Session::start(&state, &stub.uri());
+        let home = session.wait_for_all(&["CONTINUE WATCHING", "TV Shows", "MORE LIBRARIES"]);
+        assert!(!home.contains("Movies"), "{home}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

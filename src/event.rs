@@ -14,7 +14,7 @@ use crate::playback::Kind;
 use crate::plex::timeline::Slot;
 use crate::screen::Row;
 use crate::server::Server;
-use crate::state::PlexServer;
+use crate::state::{PlexAccount, PlexServer};
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -188,6 +188,8 @@ pub enum Source {
     Everywhere(String),
     /// What is behind every server's shelf of this name, as one list.
     ShelfEverywhere(String),
+    /// The libraries that are not pinned to home.
+    MoreLibraries,
     Quality,
     Servers,
     Sessions,
@@ -277,6 +279,8 @@ pub enum Load {
         server: Box<Server>,
         id: String,
         name: String,
+        /// The Plex account as it was saved with this choice.
+        account: Box<PlexAccount>,
         cast: Option<cast::plex::Cast>,
     },
     SwitchedToAll {

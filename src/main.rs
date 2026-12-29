@@ -725,7 +725,8 @@ async fn open(cast: cast::Options) -> Result<(ui::Opened, Option<cast::plex::Lau
     let state = State::load()?;
     if !state.uses_all_plex() {
         let (server, castable) = castable(connect().await?, cast)?;
-        return Ok((ui::Opened::One(server), castable));
+        let account = Box::new(state.plex);
+        return Ok((ui::Opened::One(server, account), castable));
     }
     let setup = cast_setup(&state, cast)?;
     let mut reaching = connect::Reaching::start(Http::new(&state.client_id)?, state);

@@ -45,6 +45,30 @@ pub struct PlexAccount {
     /// Every server on the account as last seen, most preferred first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<PlexServer>,
+    #[serde(default, skip_serializing_if = "Pins::is_empty")]
+    pub pins: Pins,
+}
+
+/// Which Plex libraries are on home.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pins {
+    /// The servers that `libraries` speaks for. Every library of another server is pinned.
+    pub servers: Vec<String>,
+    /// In the order they have on home. One that its server does not list now stays here.
+    pub libraries: Vec<Pin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pin {
+    pub server: String,
+    pub library: String,
+}
+
+pub struct PinChange {
+    pub pin: Pin,
+    pub pinned: bool,
+    /// The pinned libraries of all servers before the change, in the order they have on home.
+    pub shown: Vec<Pin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +268,35 @@ impl State {
     }
 }
 
+impl Pins {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// What to sort a library by, if it is pinned.
+    pub fn place(&self, server: &str, library: &str) -> Option<usize> {
+        if !self.servers.iter().any(|known| known == server) {
+            return Some(self.libraries.len());
+        }
+        (self.libraries.iter()).position(|pin| pin.server == server && pin.library == library)
+    }
+
+    pub fn apply(&mut self, change: &PinChange) {
+        let covered = self.servers.clone();
+        for pin in (change.shown.iter()).filter(|pin| !covered.contains(&pin.server)) {
+            if !self.servers.contains(&pin.server) {
+                self.servers.push(pin.server.clone());
+            }
+            self.libraries.push(pin.clone());
+        }
+        if !change.pinned {
+            self.libraries.retain(|pin| *pin != change.pin);
+        } else if !self.libraries.contains(&change.pin) {
+            self.libraries.push(change.pin.clone());
+        }
+    }
+}
+
 impl PlexAccount {
     fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -253,6 +306,15 @@ impl PlexAccount {
         self.token
             .as_deref()
             .context("not signed in - run `shelfmpv login plex`")
+    }
+
+    /// Another account's token would let an edit here change that user's things.
+    pub fn ensure_signed_in_with(&self, token: Option<&str>) -> Result<()> {
+        ensure!(
+            self.token.as_deref() == token,
+            "the plex.tv sign-in has changed - restart shelfmpv to use it"
+        );
+        Ok(())
     }
 
     pub fn connection(&self) -> Option<(&str, &str)> {

@@ -495,6 +495,7 @@ impl From<Item> for media::Item {
             id: wire.id,
             guid: None,
             copies: Vec::new(),
+            library: None,
             queue_id: None,
             kind,
             title: wire.name,
