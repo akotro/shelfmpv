@@ -80,76 +80,71 @@ on Jellyfin it is always absent.
 
 ## Module map
 
-Lines are everything above the file's `#[cfg(test)] mod tests` block, so the column measures
-the program rather than its tests. It has to be that block and not merely the first
-`#[cfg(test)]`, because a file may gate something else on it first - `src/playback/mod.rs`
-declares a test-only fixtures module thirty lines above its own tests.
-
-| File | Code | Owns |
-|---|---|---|
-| `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 1177 | **The state machine.** Nav stack, all `Msg` handling, the server list |
-| `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
-| `src/app/home.rs` | 237 | Assembling the home screen from three fetches per server |
-| `src/app/keys.rs` | 246 | What a keypress does, and the two prompts that swallow keys |
-| `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
-| `src/app/playing.rs` | 415 | Following a playback, what has been watched, and quality |
-| `src/app/remote.rs` | 93 | Doing as a controller asks, by the route a keypress takes |
-| `src/app/search.rs` | 123 | Searching every Plex server at once, as one list |
-| `src/app/everywhere.rs` | 222 | A kind of library, or what was recently added, on every server as one list, and narrowing it |
-| `src/app/refine.rs` | 194 | Sort, facet and letter menus, and what picking one does |
-| `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
-| `src/screen.rs` | 364 | One list: its rows, its filter, its cursor |
-| `src/details.rs` | 119 | The whole of items whose listing gave only part |
-| `src/ui/draw.rs` | 1003 | Rendering, and noting down where a click would land |
-| `src/ui/mod.rs` | 152 | TUI startup and teardown, and the splash while connecting |
-| `src/ui/poster.rs` | 108 | Artwork decoding and terminal graphics detection |
-| `src/ui/theme.rs` | 10 | Colours |
-| `src/logging.rs` | 244 | Where logs go, and the recent ones the log pane reads |
-| `src/server.rs` | 255 | `Server`: a server in use, either kind, and every verb asked of it |
-| `src/media/mod.rs` | 554 | The neutral model: what is browsed and played, in no one server's words |
-| `src/media/progress.rs` | 66 | A position and a state, which is all either server wants told |
-| `src/media/events.rs` | 32 | What a change feed amounts to, and the quiet window per kind |
-| `src/playback/mod.rs` | 37 | Re-exports, and telling a quit player from a broken one |
-| `src/playback/tracks.rs` | 185 | What the server says a file contains, and what to start it on |
-| `src/playback/entry.rs` | 256 | One playable thing, and how to ask mpv for it |
-| `src/playback/selection.rs` | 137 | What mpv settled on, and what to write back |
-| `src/playback/playlist.rs` | 329 | The play queue, mirrored into mpv's |
-| `src/playback/report.rs` | 115 | mpv events into progress reports, at the server's pace |
-| `src/playback/markers.rs` | 253 | Markers, and what reaching one calls for |
-| `src/playback/chapters.rs` | 45 | Marked stretches among a file's own chapters |
-| `src/playback/writes.rs` | 46 | The one ordered queue every write about a playback goes through |
-| `src/playback/session.rs` | 402 | The live session tying all of the above together |
-| `src/playback/fixtures.rs` | 212 | Test helpers shared by the `playback` modules |
-| `src/mpv.rs` | 455 | Spawning mpv and its JSON IPC socket |
-| `src/plex/client.rs` | 872 | HTTP to plex.tv and to a Plex server |
-| `src/plex/wire.rs` | 659 | Plex's wire shapes, and how they become `media` |
-| `src/plex/de.rs` | 67 | Deserialisation helpers for Plex's loose typing |
-| `src/plex/auth.rs` | 87 | PIN login flow |
-| `src/plex/discover.rs` | 48 | Finding the chosen server, or all of them: where each last answered, else via plex.tv |
-| `src/plex/timeline.rs` | 64 | The progress-reporting request |
-| `src/plex/events.rs` | 122 | The server's change feed, and what is worth waking up for |
-| `src/jellyfin/client.rs` | 626 | HTTP to a Jellyfin server, and browsing it |
-| `src/jellyfin/wire.rs` | 696 | Jellyfin's JSON, and how it becomes `media` |
-| `src/jellyfin/auth.rs` | 193 | Signing in: QuickConnect, a password, or an API key |
-| `src/jellyfin/lan.rs` | 45 | Finding servers on the local network, for a viewer who named none |
-| `src/jellyfin/menus.rs` | 267 | Orderings, facets and letters over a library |
-| `src/jellyfin/play.rs` | 502 | Asking how to play, queues, markers, and progress reports |
-| `src/jellyfin/profile.rs` | 79 | What mpv is said to be able to play |
-| `src/jellyfin/events.rs` | 183 | The WebSocket: change feed, keepalives, and controllers' commands |
-| `src/cast/mod.rs` | 173 | What a remote asks for, whichever server it came through, and options |
-| `src/cast/plex/mod.rs` | 416 | Being a Plex cast target: identity, shared state, lifecycle |
-| `src/cast/plex/http.rs` | 319 | The control API a remote talks to (axum) |
-| `src/cast/plex/gdm.rs` | 151 | UDP discovery, so servers and remotes can find us |
-| `src/cast/plex/xml.rs` | 177 | The documents Plex controllers read, and the writer for them |
-| `src/cast/jellyfin.rs` | 164 | What we offer a Jellyfin server's controllers, and their commands |
-| `src/config.rs` | 36 | The on-disk config file: options only |
-| `src/state.rs` | 352 | The on-disk state file: sign-ins, and which server is in use |
-| `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
-| `src/settings.rs` | 229 | Player and display settings, and their layering |
-| `src/connect.rs` | 183 | Reaching the server in use, whichever kind it is, or all Plex servers |
-| `src/event.rs` | 311 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
-| `src/serve.rs` | 50 | Headless startup and teardown |
+| File | Owns |
+|---|---|
+| `src/main.rs` | CLI, subcommands, signing in to either server, settings layering, connecting |
+| `src/app/mod.rs` | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/all.rs` | Every Plex server at once: listing them, and letting each join as it answers |
+| `src/app/home.rs` | Assembling the home screen from three fetches per server |
+| `src/app/keys.rs` | What a keypress does, and the two prompts that swallow keys |
+| `src/app/mouse.rs` | What a click does, and reading back where things were drawn |
+| `src/app/playing.rs` | Following a playback, what has been watched, and quality |
+| `src/app/remote.rs` | Doing as a controller asks, by the route a keypress takes |
+| `src/app/search.rs` | Searching every Plex server at once, as one list |
+| `src/app/everywhere.rs` | A kind of library, or what was recently added, on every server as one list, and narrowing it |
+| `src/app/refine.rs` | Sort, facet and letter menus, and what picking one does |
+| `src/app/fixtures.rs` | Test helpers shared by the `app` modules |
+| `src/screen.rs` | One list: its rows, its filter, its cursor |
+| `src/details.rs` | The whole of items whose listing gave only part |
+| `src/ui/draw.rs` | Rendering, and noting down where a click would land |
+| `src/ui/mod.rs` | TUI startup and teardown, and the splash while connecting |
+| `src/ui/poster.rs` | Artwork decoding and terminal graphics detection |
+| `src/ui/theme.rs` | Colours |
+| `src/logging.rs` | Where logs go, and the recent ones the log pane reads |
+| `src/server.rs` | `Server`: a server in use, either kind, and every verb asked of it |
+| `src/media/mod.rs` | The neutral model: what is browsed and played, in no one server's words |
+| `src/media/progress.rs` | A position and a state, which is all either server wants told |
+| `src/media/events.rs` | What a change feed amounts to, and the quiet window per kind |
+| `src/playback/mod.rs` | Re-exports, and telling a quit player from a broken one |
+| `src/playback/tracks.rs` | What the server says a file contains, and what to start it on |
+| `src/playback/entry.rs` | One playable thing, and how to ask mpv for it |
+| `src/playback/selection.rs` | What mpv settled on, and what to write back |
+| `src/playback/playlist.rs` | The play queue, mirrored into mpv's |
+| `src/playback/report.rs` | mpv events into progress reports, at the server's pace |
+| `src/playback/markers.rs` | Markers, and what reaching one calls for |
+| `src/playback/chapters.rs` | Marked stretches among a file's own chapters |
+| `src/playback/writes.rs` | The one ordered queue every write about a playback goes through |
+| `src/playback/session.rs` | The live session tying all of the above together |
+| `src/playback/fixtures.rs` | Test helpers shared by the `playback` modules |
+| `src/mpv.rs` | Spawning mpv and its JSON IPC socket |
+| `src/plex/client.rs` | HTTP to plex.tv and to a Plex server |
+| `src/plex/wire.rs` | Plex's wire shapes, and how they become `media` |
+| `src/plex/de.rs` | Deserialisation helpers for Plex's loose typing |
+| `src/plex/auth.rs` | PIN login flow |
+| `src/plex/discover.rs` | Finding the chosen server, or all of them: where each last answered, else via plex.tv |
+| `src/plex/timeline.rs` | The progress-reporting request |
+| `src/plex/events.rs` | The server's change feed, and what is worth waking up for |
+| `src/jellyfin/client.rs` | HTTP to a Jellyfin server, and browsing it |
+| `src/jellyfin/wire.rs` | Jellyfin's JSON, and how it becomes `media` |
+| `src/jellyfin/auth.rs` | Signing in: QuickConnect, a password, or an API key |
+| `src/jellyfin/lan.rs` | Finding servers on the local network, for a viewer who named none |
+| `src/jellyfin/menus.rs` | Orderings, facets and letters over a library |
+| `src/jellyfin/play.rs` | Asking how to play, queues, markers, and progress reports |
+| `src/jellyfin/profile.rs` | What mpv is said to be able to play |
+| `src/jellyfin/events.rs` | The WebSocket: change feed, keepalives, and controllers' commands |
+| `src/cast/mod.rs` | What a remote asks for, whichever server it came through, and options |
+| `src/cast/plex/mod.rs` | Being a Plex cast target: identity, shared state, lifecycle |
+| `src/cast/plex/http.rs` | The control API a remote talks to (axum) |
+| `src/cast/plex/gdm.rs` | UDP discovery, so servers and remotes can find us |
+| `src/cast/plex/xml.rs` | The documents Plex controllers read, and the writer for them |
+| `src/cast/jellyfin.rs` | What we offer a Jellyfin server's controllers, and their commands |
+| `src/config.rs` | The on-disk config file: options only |
+| `src/state.rs` | The on-disk state file: sign-ins, and which server is in use |
+| `src/quality.rs` | The quality ladder, and how a rung is written and read |
+| `src/settings.rs` | Player and display settings, and their layering |
+| `src/connect.rs` | Reaching the server in use, whichever kind it is, or all Plex servers |
+| `src/event.rs` | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/serve.rs` | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
 depends on `server`, `media` and `mpv`; `server` forwards to `plex` and `jellyfin`, which
