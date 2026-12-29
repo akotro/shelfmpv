@@ -22,7 +22,7 @@ impl App {
                     );
                 }
                 Source::AddedEverywhere(name) => {
-                    let shelves = (home.shelves.iter())
+                    let shelves = (home.all_shelves().into_iter())
                         .filter(|shelf| shelf.is_called(name) && !self.hides(shelf));
                     let keys = shelves.filter_map(|shelf| shelf.key.clone());
                     parts.extend(keys.map(|key| (ServerId(id), Source::Listing(key))));

@@ -85,7 +85,7 @@ on Jellyfin it is always absent.
 | `src/main.rs` | CLI, subcommands, signing in to either server, settings layering, connecting |
 | `src/app/mod.rs` | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | Every Plex server at once: listing them, and letting each join as it answers |
-| `src/app/home.rs` | Assembling the home screen from three fetches per server |
+| `src/app/home.rs` | Assembling the home screen from what each server and its libraries gave |
 | `src/app/keys.rs` | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | Following a playback, what has been watched, and quality |
@@ -268,7 +268,7 @@ asked (`Load::Again`), so it lands there even if another has been opened since, 
 if that screen is gone. `App::place` hands it the old one's filter and cursor
 (`Screen::succeed`): the cursor stays on the same row under the same heading, or on the
 nearest where that row has gone. Anything else is somewhere new and gets pushed. Home is
-the exception, refreshing through `load_home` and `rebuild_home` because it is three
+the exception, refreshing through `load_home` and `rebuild_home` because it is several
 fetches per server composed into the bottom of the stack.
 
 A page carries the requesting screen's ID and offset, even on failure. A covered
@@ -299,7 +299,8 @@ never edited, nor is its position the state to go back to, because it is live. A
 not a playback failure and does not stop the player.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Promoted`, `Libraries`) held in
-`HomeRows` so the quick ones paint immediately instead of waiting on the shelves. Each
+`HomeRows` so the quick ones paint immediately instead of waiting on the shelves. Once a Plex
+server has listed its libraries, each is asked for its own shelves too (`Load::PromotedIn`). Each
 server in the list has its own `HomeRows`, and every answer builds home again from all of
 them, so a fetch that fails costs nothing already on screen. That is also why an edit to an
 item is made in `HomeRows` as well as on the screens (`App::items_mut`).
@@ -359,10 +360,12 @@ clears it, but asking again because of news clears only what is led by the name 
 the news is from (`App::forgive`). A part of home that fails is only named if the line is empty.
 
 Until one server has answered for all three of its parts, the cursor stays on the first
-row while others come in above it, unless the viewer has moved it or filtered. Then it
+row while others come in above it, unless the viewer has moved it or filtered. For the shelves of
+a Plex server it is enough that all its libraries have answered. Then it
 keeps its row, even one that sorting has since brought to the top (`Screen::touched`), and
 once a server has answered it always does. A part that failed (`Load::Missing`) counts as
-answered, unless that server has given nothing at all.
+answered, unless that server has given nothing at all. If a Plex server fails to give its own
+shelves, those of its libraries are waited for.
 
 What home holds is not decided here. On Plex, `/hubs/promoted` says which shelves belong
 on a home screen and in what order, and each arrives with its first items inline and with
@@ -374,6 +377,17 @@ gap that keeps the server's place in the order and is filled when the separate
 top, if none of its shelves is visible, whether they are hidden, empty or not named at all.
 `hide_shelves` is the only opinion kept over the server's, and a hidden Continue Watching is
 never shown.
+
+That answer covers the whole server and can take so long that it never comes, though the libraries
+answer at once. So each library is asked as well, by `contentDirectoryID`, and `HomeRows` keeps
+what it gave under its id. `HomeRows::all_shelves` puts the two together: what a library gave is
+left out of the server's answer by `hubIdentifier`, and stands where that answer has the first such
+shelf, in the order of the library list, or after the others if it has none. A shelf that no
+library gave stays where the server put it, which is how one whose library failed is still shown.
+Which library a shelf is from is known only from the request, since the identifier does not always
+end in it. A library that is no longer listed is not shown, but what it gave is kept, so that an
+older answer of the server cannot bring its shelves back. Whether an unnamed Continue Watching
+shows depends on the server's own answer alone, and until that arrives it does.
 
 Jellyfin has no opinion about what home holds, so its `promoted` is ours, laid out the way
 Jellyfin's own clients do it: Continue Watching, Next Up, then what is newest in each

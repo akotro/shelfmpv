@@ -202,17 +202,21 @@ pub enum Source {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HomePart {
     ContinueWatching,
     Shelves,
     Libraries,
+    /// The shelves of the library with this id.
+    Library(String),
 }
 
 #[allow(clippy::large_enum_variant)]
 pub enum Load {
     ContinueWatching(PageItems),
     Promoted(Vec<Shelf>),
+    /// The shelves of the library with this id.
+    PromotedIn(String, Vec<Shelf>),
     Libraries(Vec<Section>),
     /// Why this part of home did not arrive.
     Missing(HomePart, anyhow::Error),

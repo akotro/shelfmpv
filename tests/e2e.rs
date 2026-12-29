@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const READY: Duration = Duration::from_secs(20);
@@ -211,27 +211,39 @@ async fn fake_plex() -> MockServer {
         .mount(&stub)
         .await;
 
+    let recently_added = serde_json::json!({
+        "title": "Recently Added", "hubIdentifier": "movie.recentlyadded.1",
+        "context": "hub.movie.recentlyadded",
+        "key": "/library/sections/1/all?sort=addedAt:desc",
+        "size": 1,
+        "Metadata": [{
+            "ratingKey": "901", "type": "movie", "title": "Stalker", "year": 1979
+        }]
+    });
     Mock::given(method("GET"))
         .and(path("/hubs/promoted"))
+        .and(query_param_is_missing("contentDirectoryID"))
         .respond_with(json(
             serde_json::json!({ "MediaContainer": { "size": 2, "Hub": [
                 {
                     "title": "Continue Watching", "hubIdentifier": "home.continue",
                     "context": "hub.home.continue", "size": 0
                 },
-                {
-                    "title": "Recently Added", "hubIdentifier": "movie.recentlyadded.1",
-                    "context": "hub.movie.recentlyadded",
-                    "key": "/library/sections/1/all?sort=addedAt:desc",
-                    "size": 1,
-                    "Metadata": [{
-                        "ratingKey": "901", "type": "movie", "title": "Stalker", "year": 1979
-                    }]
-                }
+                recently_added,
             ]}}),
         ))
         .mount(&stub)
         .await;
+    for (library, hubs) in [("1", vec![recently_added]), ("2", Vec::new())] {
+        Mock::given(method("GET"))
+            .and(path("/hubs/promoted"))
+            .and(query_param("contentDirectoryID", library))
+            .respond_with(json(
+                serde_json::json!({ "MediaContainer": { "Hub": hubs } }),
+            ))
+            .mount(&stub)
+            .await;
+    }
 
     Mock::given(method("GET"))
         .and(path("/library/sections/all"))

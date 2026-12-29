@@ -798,7 +798,7 @@ impl App {
     fn loaded(&mut self, server: ServerId, load: Load) {
         self.pending = self.pending.saturating_sub(1);
         let keeps_status = match load {
-            Load::Page { .. } | Load::Reached(_) => true,
+            Load::Page { .. } | Load::Reached(_) | Load::PromotedIn(..) => true,
             Load::ContinueWatching(_)
             | Load::Promoted(_)
             | Load::Libraries(_)
@@ -823,8 +823,14 @@ impl App {
                 self.servers[from.0].home.keep_shelves(from, shelves);
                 self.rebuild_home(Some((from, HomePart::Shelves)));
             }
+            Load::PromotedIn(library, shelves) => {
+                let home = &mut self.servers[from.0].home;
+                home.keep_library(from, library.clone(), shelves);
+                self.rebuild_home(Some((from, HomePart::Library(library))));
+            }
             Load::Libraries(sections) => {
                 self.servers[from.0].home.libraries = sections;
+                self.load_libraries_of(from);
                 self.rebuild_home(Some((from, HomePart::Libraries)));
             }
             Load::Missing(part, error) => {

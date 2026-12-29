@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 const SHELF_LIMIT: i64 = 12;
 const CONTINUE_WATCHING: &str = "home.continue";
@@ -22,11 +23,17 @@ pub(super) struct HomeRows {
     // The server names this shelf in its promoted list but sends it empty, with nothing
     // behind its key either, so its rows are fetched separately.
     pub(super) continue_watching: Vec<Item>,
-    /// The hidden ones too, or a hidden Continue Watching would seem not to be named.
-    pub(super) shelves: Vec<Shelf>,
+    /// What the server gave when asked for all of its shelves. The hidden ones too, or a
+    /// hidden Continue Watching would seem not to be named.
+    shelves: Vec<Shelf>,
+    /// What each library gave, by its id. One that is no longer listed stays here unseen, or
+    /// an older answer for the whole server would bring its shelves back.
+    by_library: HashMap<String, Vec<Shelf>>,
     pub(super) libraries: Vec<Section>,
     /// The parts that were answered, and whether each has ever arrived.
-    answered: std::collections::HashMap<HomePart, bool>,
+    answered: HashMap<HomePart, bool>,
+    /// The libraries that were listed first, if they are asked for their own shelves.
+    awaited: Option<Vec<HomePart>>,
 }
 
 impl HomeRows {
@@ -34,17 +41,37 @@ impl HomeRows {
         shelves.retain(|shelf| {
             shelf.is_called(CONTINUE_WATCHING) || (shelf.title.is_some() && !shelf.items.is_empty())
         });
-        for shelf in &mut shelves {
-            shelf.items = owned_by(server, std::mem::take(&mut shelf.items)).collect();
-        }
-        self.shelves = shelves;
+        self.shelves = shelves_of(server, shelves);
+    }
+
+    pub(super) fn keep_library(&mut self, server: ServerId, id: String, shelves: Vec<Shelf>) {
+        self.by_library.insert(id, shelves_of(server, shelves));
+    }
+
+    /// Each shelf once. Those of the libraries are in the order of the libraries, where the
+    /// server has the first of them.
+    pub(super) fn all_shelves(&self) -> Vec<&Shelf> {
+        let given: HashSet<_> = (self.by_library.values().flatten())
+            .filter_map(|shelf| shelf.names.first())
+            .collect();
+        let is_given =
+            |shelf: &Shelf| (shelf.names.first()).is_some_and(|name| given.contains(name));
+        let first = self.shelves.iter().position(is_given);
+        let (before, after) = (self.shelves).split_at(first.unwrap_or(self.shelves.len()));
+        let of_libraries = (self.libraries.iter())
+            .filter_map(|library| self.by_library.get(&library.id))
+            .flatten()
+            .filter(|shelf| !shelf.items.is_empty());
+        (before.iter().chain(of_libraries))
+            .chain(after.iter().filter(|shelf| !is_given(shelf)))
+            .collect()
     }
 
     /// A server that gave nothing at all has put no rows on the screen to keep to, so it
     /// starts over.
     pub(super) fn missed(&mut self, part: HomePart) {
         self.answered.entry(part).or_insert(false);
-        if self.whole() && !self.answered.values().any(|arrived| *arrived) {
+        if self.settled() && !self.answered.values().any(|arrived| *arrived) {
             self.answered.clear();
         }
     }
@@ -53,14 +80,30 @@ impl HomeRows {
         (self.shelves.iter()).find(|shelf| shelf.is_called(CONTINUE_WATCHING))
     }
 
-    fn whole(&self) -> bool {
-        self.answered.len() == 3
+    /// The answer for the whole server may take long or never come, so those of all the
+    /// libraries do as well.
+    fn settled(&self) -> bool {
+        let answered = |part: &HomePart| self.answered.contains_key(part);
+        let libraries = (self.awaited.as_ref()).map(|parts| parts.iter().all(answered));
+        let shelves = match self.answered.get(&HomePart::Shelves) {
+            Some(arrived) => *arrived || libraries != Some(false),
+            None => libraries == Some(true),
+        };
+        shelves && answered(&HomePart::ContinueWatching) && answered(&HomePart::Libraries)
     }
 
     pub(super) fn items_mut(&mut self) -> impl Iterator<Item = &mut Item> {
-        let shelved = self.shelves.iter_mut().flat_map(|shelf| &mut shelf.items);
+        let shelves = self.by_library.values_mut().flatten();
+        let shelved = (shelves.chain(&mut self.shelves)).flat_map(|shelf| &mut shelf.items);
         self.continue_watching.iter_mut().chain(shelved)
     }
+}
+
+fn shelves_of(server: ServerId, mut shelves: Vec<Shelf>) -> Vec<Shelf> {
+    for shelf in &mut shelves {
+        shelf.items = owned_by(server, std::mem::take(&mut shelf.items)).collect();
+    }
+    shelves
 }
 
 impl App {
@@ -85,7 +128,7 @@ impl App {
         // While the first parts are still coming the cursor stays at the top, unless the
         // viewer moved it; after that it keeps to its row. Any one server is enough,
         // because another may never answer.
-        let whole = self.servers.iter().any(|known| known.home.whole());
+        let settled = self.servers.iter().any(|known| known.home.settled());
         if let Some((from, part)) = arrived {
             self.servers[from.0].home.answered.insert(part, true);
         }
@@ -123,7 +166,7 @@ impl App {
         for (name, title) in RECENTLY_ADDED.into_iter().filter(|_| several) {
             let mut added = Vec::new();
             for (id, known) in known() {
-                let shelves = known.home.shelves.iter();
+                let shelves = known.home.all_shelves().into_iter();
                 for shelf in shelves.filter(|shelf| shelf.is_called(name) && !self.hides(shelf)) {
                     added.extend(shelf.items.iter().cloned());
                     merged.extend(shelf.key.clone().map(|key| ((id, key), title)));
@@ -151,7 +194,8 @@ impl App {
             })
             .collect();
         for (id, known) in known() {
-            for shelf in known.home.shelves.iter().filter(|shelf| !self.hides(shelf)) {
+            let shelves = known.home.all_shelves().into_iter();
+            for shelf in shelves.filter(|shelf| !self.hides(shelf)) {
                 if shelf.is_called(CONTINUE_WATCHING) {
                     // Nothing is left here if it already went to the top.
                     rows.append(&mut watching);
@@ -200,7 +244,7 @@ impl App {
                 }
             }
             home.succeed(old);
-            if !whole && !old.touched {
+            if !settled && !old.touched {
                 home.select_first();
             }
         }
@@ -233,15 +277,39 @@ impl App {
             Ok(answer.map_or_else(missing(HomePart::Libraries), Load::Libraries))
         });
     }
+
+    /// The shelves that Jellyfin promotes are already made from its libraries.
+    pub(super) fn load_libraries_of(&mut self, id: ServerId) {
+        let Some(Server::Plex(plex)) = self.server(id).cloned() else {
+            return;
+        };
+        let home = &mut self.servers[id.0].home;
+        let ids: Vec<String> = (home.libraries.iter())
+            .map(|library| library.id.clone())
+            .collect();
+        (home.awaited).get_or_insert_with(|| ids.iter().cloned().map(HomePart::Library).collect());
+        let pinned = ids.join(",");
+        for library in ids {
+            let (plex, pinned) = (plex.clone(), pinned.clone());
+            self.run(id, None, async move {
+                let answer = plex.promoted_in(&library, &pinned, SHELF_LIMIT).await;
+                Ok(match answer {
+                    Ok(shelves) => Load::PromotedIn(library, shelves),
+                    Err(error) => Load::Missing(HomePart::Library(library), error),
+                })
+            });
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::all::tests::{choosing_all, home_settles, joined, DEAD};
     use super::super::fixtures::*;
+    use super::super::search::tests::answer;
     use super::*;
     use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-    use wiremock::matchers::{any, path, query_param};
+    use wiremock::matchers::{any, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
@@ -465,6 +533,11 @@ mod tests {
         {"title":"On Deck","hubIdentifier":"home.ondeck","context":"hub.home.ondeck",
          "Metadata":[{"type":"movie","title":"Stalker","ratingKey":"7"}]}
     ]}}"#;
+    /// What its only library gives of that.
+    const PROMOTED_IN_MOVIES: &str = r#"{"MediaContainer":{"Hub":[
+        {"title":"Recently Added","hubIdentifier":"movie.recentlyadded.1",
+         "context":"hub.movie.recentlyadded","key":"/library/sections/1/all",
+         "Metadata":[{"type":"movie","title":"Solaris","ratingKey":"9"}]}]}}"#;
     const LIBRARIES: &str = r#"{"MediaContainer":{"Directory":[
         {"key":"1","title":"Movies","type":"movie"}]}}"#;
     const WATCHING_FIRST: &str = r#"{"MediaContainer":{"Metadata":[
@@ -502,19 +575,37 @@ mod tests {
         ]
     }
 
+    fn promoted_in(server: ServerId, library: &str, hubs: &str) -> Msg {
+        from(server, Load::PromotedIn(library.into(), shelves(hubs)))
+    }
+
     async fn serving(watching: &str) -> MockServer {
         let mock = MockServer::start().await;
-        for (at, body) in [
-            ("/hubs/continueWatching", watching),
-            ("/hubs/promoted", PROMOTED),
-            ("/library/sections/all", LIBRARIES),
-        ] {
-            Mock::given(path(at))
-                .respond_with(ResponseTemplate::new(200).set_body_string(body))
-                .mount(&mock)
-                .await;
-        }
+        answer(&mock, "/hubs/continueWatching", watching).await;
+        answer(&mock, "/library/sections/all", LIBRARIES).await;
+        whole_server(&mock, giving(PROMOTED)).await;
+        library(&mock, "1", giving(PROMOTED_IN_MOVIES)).await;
         mock
+    }
+
+    fn giving(body: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_string(body)
+    }
+
+    async fn whole_server(mock: &MockServer, answer: ResponseTemplate) {
+        Mock::given(path("/hubs/promoted"))
+            .and(query_param_is_missing("contentDirectoryID"))
+            .respond_with(answer)
+            .mount(mock)
+            .await;
+    }
+
+    async fn library(mock: &MockServer, id: &str, answer: ResponseTemplate) {
+        Mock::given(path("/hubs/promoted"))
+            .and(query_param("contentDirectoryID", id))
+            .respond_with(answer)
+            .mount(mock)
+            .await;
     }
 
     async fn loaded(app: &mut App, rx: &mut mpsc::Receiver<Msg>) {
@@ -554,15 +645,196 @@ mod tests {
             "# Playlists · poemu",
             "# Playlists · uwu",
         ];
-        for turned in 0..6 {
+        for turned in 0..8 {
             let (mut app, _rx) = beside(test_app(), test_app());
             let mut parts = all_parts();
+            parts.extend(
+                [ServerId::default(), SECOND].map(|id| promoted_in(id, "1", PROMOTED_IN_MOVIES)),
+            );
             parts.rotate_left(turned);
             for part in parts.into_iter().rev() {
                 app.handle(part);
             }
             assert_eq!(labels(&app), expected, "turned by {turned}");
         }
+    }
+
+    /// Shelves given as title and identifier, each with one film called the same.
+    fn hubs(hubs: &[(&str, &str)]) -> String {
+        let hubs: Vec<_> = (hubs.iter())
+            .map(|(title, id)| {
+                serde_json::json!({ "title": title, "hubIdentifier": id, "Metadata": [
+                    { "type": "movie", "title": title, "ratingKey": title }] })
+            })
+            .collect();
+        serde_json::json!({ "MediaContainer": { "Hub": hubs } }).to_string()
+    }
+
+    const THREE_LIBRARIES: &str = r#"{"MediaContainer":{"Directory":[
+        {"key":"1","title":"Movies","type":"movie"},
+        {"key":"2","title":"TV","type":"show"},
+        {"key":"3","title":"Music","type":"artist"}]}}"#;
+
+    /// The headings of shelves with something on them.
+    fn headings(app: &App) -> Vec<String> {
+        let shown = labels(app);
+        let shelves = shown.windows(2).filter(|pair| {
+            pair[0].starts_with("# ") && !pair[1].starts_with("# ") && !pair[1].starts_with('[')
+        });
+        shelves.map(|pair| pair[0][2..].to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn shelves_of_libraries_are_where_the_server_has_the_first_in_library_order() {
+        let given = |server| {
+            vec![
+                from(server, Load::Libraries(sections(THREE_LIBRARIES))),
+                from(
+                    server,
+                    Load::Promoted(shelves(&hubs(&[
+                        ("Popular", "home.popular"),
+                        ("Songs", "music.3"),
+                        ("Films", "movie.1"),
+                        ("Unanswered", "custom.2.9.9"),
+                        ("Lists", "home.playlists"),
+                    ]))),
+                ),
+                promoted_in(
+                    server,
+                    "1",
+                    &hubs(&[("Films", "movie.1"), ("Best", "movie.curated.1.1")]),
+                ),
+                promoted_in(server, "3", &hubs(&[("Songs", "music.3")])),
+            ]
+        };
+        let expected = ["Popular", "Films", "Best", "Songs", "Unanswered", "Lists"];
+        for turned in 0..4 {
+            let (mut app, _rx) = test_app();
+            let mut parts = given(ServerId::default());
+            parts.rotate_left(turned);
+            for part in parts {
+                app.handle(part);
+            }
+            assert_eq!(headings(&app), expected, "turned by {turned}");
+        }
+        let expected =
+            ["poemu", "uwu"].map(|name| expected.map(|title| format!("{title} · {name}")));
+        for turned in 0..8 {
+            let (mut app, _rx) = beside(test_app(), test_app());
+            let mut parts = given(ServerId::default());
+            parts.extend(given(SECOND));
+            parts.rotate_left(turned);
+            for part in parts {
+                app.handle(part);
+            }
+            assert_eq!(headings(&app), expected.concat(), "turned by {turned}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_for_itself_shows_its_libraries() {
+        let mock = MockServer::start().await;
+        answer(&mock, "/hubs/continueWatching", WATCHING_FIRST).await;
+        answer(&mock, "/library/sections/all", LIBRARIES).await;
+        let hanging = giving(PROMOTED).set_delay(std::time::Duration::from_secs(60));
+        whole_server(&mock, hanging).await;
+        library(&mock, "1", giving(PROMOTED_IN_MOVIES)).await;
+        let (mut app, mut rx) = app_against(&mock);
+        app.load_home();
+        settle(&mut app, &mut rx, "the libraries", |app| app.pending == 1).await;
+        assert_eq!(headings(&app), ["Continue Watching", "Recently Added"]);
+
+        let _guard = logging(&app);
+        app.handle(missing(ServerId::default(), HomePart::Shelves));
+        assert_eq!(headings(&app), ["Continue Watching", "Recently Added"]);
+        assert_eq!((app.pending, logged(&app)), (0, vec!["gone".to_string()]));
+
+        let unnamed = Load::Promoted(shelves(PROMOTED_IN_MOVIES));
+        app.handle(from(ServerId::default(), unnamed));
+        assert_eq!(headings(&app), ["Recently Added"], "the server's choice");
+    }
+
+    #[tokio::test]
+    async fn a_library_that_fails_leaves_the_others_and_what_the_server_gave_for_it() {
+        let mock = MockServer::start().await;
+        answer(&mock, "/library/sections/all", THREE_LIBRARIES).await;
+        answer(&mock, "/hubs/continueWatching", WATCHING_FIRST).await;
+        let ok = |shelves: &[(&str, &str)]| giving(&hubs(shelves));
+        let (films, shows, songs) = (
+            ("Films", "movie.1"),
+            ("Shows", "tv.2"),
+            ("Songs", "music.3"),
+        );
+        whole_server(&mock, ok(&[films, shows])).await;
+        library(&mock, "1", ok(&[films])).await;
+        library(&mock, "2", ResponseTemplate::new(500)).await;
+        library(&mock, "3", ok(&[songs])).await;
+        let (mut app, mut rx) = app_against(&mock);
+        let _guard = logging(&app);
+        loaded(&mut app, &mut rx).await;
+        assert_eq!(headings(&app), ["Films", "Songs", "Shows"]);
+        let logged = logged(&app);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(logged[0].contains("500"), "{logged:?}");
+        assert_eq!(app.status.as_ref(), logged.last());
+    }
+
+    #[tokio::test]
+    async fn a_library_that_is_gone_takes_its_shelves_with_it() {
+        let first = ServerId::default();
+        let songs = hubs(&[("Songs", "music.3")]);
+        let whole = || {
+            let hubs = hubs(&[("Films", "movie.1"), ("Songs", "music.3")]);
+            from(first, Load::Promoted(shelves(&hubs)))
+        };
+        let (mut app, _rx) = test_app();
+        app.handle(from(first, Load::Libraries(sections(THREE_LIBRARIES))));
+        app.handle(whole());
+        app.handle(promoted_in(first, "3", &songs));
+        assert_eq!(headings(&app), ["Films", "Songs"]);
+
+        app.handle(from(first, Load::Libraries(sections(LIBRARIES))));
+        assert_eq!(headings(&app), ["Films"]);
+        app.handle(promoted_in(first, "3", &songs));
+        app.handle(whole());
+        assert_eq!(headings(&app), ["Films"], "answers from before");
+    }
+
+    #[tokio::test]
+    async fn a_shelf_its_library_says_is_empty_is_neither_shown_nor_opened() {
+        let (mut app, _rx) = test_app();
+        let empty = r#"{"MediaContainer":{"Hub":[{"title":"Recently Added","size":0,
+            "hubIdentifier":"movie.recentlyadded.1","context":"hub.movie.recentlyadded",
+            "key":"/library/sections/1/all"}]}}"#;
+        app.handle(Msg::Loaded(Box::new(promoted_load())));
+        app.handle(Msg::Loaded(Box::new(Load::Libraries(sections(LIBRARIES)))));
+        app.handle(promoted_in(ServerId::default(), "1", empty));
+        assert_eq!(headings(&app), ["On Deck"]);
+        let added = Source::AddedEverywhere("movie.recentlyadded".into());
+        assert!(app.parts(&added).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_cursor_settles_once_the_libraries_answered_for_a_slow_server() {
+        let first = ServerId::default();
+        let nothing = || page(r#"{"MediaContainer":{}}"#);
+        let films = || promoted_in(first, "1", &hubs(&[("Films", "movie.1")]));
+        let (mut app, _rx) = test_app();
+        app.handle(from(first, Load::ContinueWatching(nothing())));
+        app.handle(from(first, Load::Libraries(sections(LIBRARIES))));
+        app.handle(films());
+        assert_eq!(selected(&app), "Films");
+        let popular = hubs(&[("Popular", "home.popular"), ("Films", "movie.1")]);
+        app.handle(from(first, Load::Promoted(shelves(&popular))));
+        assert_eq!(headings(&app), ["Popular", "Films"]);
+        assert_eq!(selected(&app), "Films");
+
+        let (mut app, _rx) = test_app();
+        app.handle(from(first, Load::ContinueWatching(nothing())));
+        app.handle(missing(first, HomePart::Shelves));
+        app.handle(from(first, Load::Libraries(sections(LIBRARIES))));
+        app.handle(films());
+        assert_eq!(selected(&app), "Films", "the first ones it gave");
     }
 
     #[tokio::test]
@@ -845,19 +1117,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_mark_outlives_the_arrival_of_another_servers_rows() {
-        let (mut app, _rx) = beside(test_app(), test_app());
-        let mut parts = all_parts();
-        let late = parts.remove(0);
-        for part in parts {
-            app.handle(part);
+        for (row, server) in [("Between", SECOND), ("Solaris", ServerId::default())] {
+            let (mut app, _rx) = beside(test_app(), test_app());
+            let mut parts = all_parts();
+            let late = parts.remove(0);
+            parts.push(promoted_in(server, "1", PROMOTED_IN_MOVIES));
+            for part in parts {
+                app.handle(part);
+            }
+            select(&mut app, row);
+            press(&mut app, KeyCode::Char('w'));
+            app.handle(late);
+            let Some(Row::Item(item)) = app.stack[0].selected() else {
+                panic!("a film");
+            };
+            assert_eq!((item.server, item.is_watched()), (server, true));
         }
-        select(&mut app, "Between");
-        press(&mut app, KeyCode::Char('w'));
-        app.handle(late);
-        let Some(Row::Item(item)) = app.stack[0].selected() else {
-            panic!("a film");
-        };
-        assert_eq!((item.server, item.is_watched()), (SECOND, true));
     }
 
     #[tokio::test]

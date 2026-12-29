@@ -97,6 +97,8 @@ fn fill_home(app: &mut App) {
     for load in home_loads() {
         app.handle(Msg::Loaded(Box::new(load)));
     }
+    // The shelves of its libraries, which nothing answers for.
+    app.pending = 0;
 }
 
 fn home_loads() -> [Load; 3] {

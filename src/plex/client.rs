@@ -6,7 +6,7 @@ use reqwest::{redirect::Policy, Method as Verb, RequestBuilder, StatusCode, Url}
 use serde::Deserialize;
 use tracing::Instrument;
 
-use super::wire::{Container, Envelope, Hub};
+use super::wire::{Container, Envelope};
 use crate::event::Refine;
 use crate::media::{
     Art, Built, Change, Choice, Facet, Follow, Letter, Listing, Method, PageItems, Playable, Queue,
@@ -764,12 +764,16 @@ impl Server {
 
     pub async fn promoted(&self, count: i64) -> Result<Vec<Shelf>> {
         let path = format!("/hubs/promoted?count={count}");
-        let (container, sections) = tokio::join!(self.container(&path, None), self.sections());
-        let mut container = container?;
-        if let Ok(sections) = sections {
-            in_library_order(&mut container.hubs, &sections);
-        }
-        Ok(container.shelves())
+        Ok(self.container(&path, None).await?.shelves())
+    }
+
+    /// Only the shelves of this library. `pinned` names every library on home.
+    pub async fn promoted_in(&self, library: &str, pinned: &str, count: i64) -> Result<Vec<Shelf>> {
+        let path = format!(
+            "/hubs/promoted?count={count}&contentDirectoryID={library}\
+             &pinnedContentDirectoryID={pinned}&excludeContinueWatching=1"
+        );
+        Ok(self.container(&path, None).await?.shelves())
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Shelf>> {
@@ -846,24 +850,6 @@ fn refined_path(refine: &Refine) -> String {
         }
     }
     path
-}
-
-fn in_library_order(hubs: &mut [Hub], sections: &[Section]) {
-    let rank = |hub: &Hub| {
-        let id = hub.hub_identifier.as_deref()?.rsplit_once('.')?.1;
-        sections.iter().position(|section| section.id == id)
-    };
-    let slots: Vec<usize> = (0..hubs.len())
-        .filter(|&i| rank(&hubs[i]).is_some())
-        .collect();
-    let mut library: Vec<Hub> = slots
-        .iter()
-        .map(|&i| std::mem::take(&mut hubs[i]))
-        .collect();
-    library.sort_by_key(rank);
-    for (i, hub) in slots.into_iter().zip(library) {
-        hubs[i] = hub;
-    }
 }
 
 // `plex.direct` names spell out their own address (`192-168-1-5.<hash>.plex.direct` is
@@ -1594,45 +1580,6 @@ mod tests {
             .expect("a server that cannot answer must not block playback");
     }
 
-    #[test]
-    fn library_shelves_follow_the_library_list_and_the_rest_stay_put() {
-        let mut hubs = Container::parse(
-            r#"{"MediaContainer":{"Hub":[
-                {"hubIdentifier":"home.continue"},
-                {"hubIdentifier":"movie.recentlyadded.1"},
-                {"hubIdentifier":"music.recent.added.3"},
-                {"hubIdentifier":"tv.recentlyadded.2"},
-                {"hubIdentifier":"home.playlists"}
-            ]}}"#,
-        )
-        .unwrap()
-        .hubs;
-        let sections = super::super::sections(
-            r#"{"MediaContainer":{"Directory":[
-                {"key":"1","title":"Movies"},{"key":"2","title":"TV Shows"},
-                {"key":"3","title":"Music"}
-            ]}}"#,
-        )
-        .unwrap();
-
-        in_library_order(&mut hubs, &sections);
-
-        let order: Vec<_> = hubs
-            .iter()
-            .map(|hub| hub.hub_identifier.as_deref())
-            .collect();
-        assert_eq!(
-            order,
-            [
-                Some("home.continue"),
-                Some("movie.recentlyadded.1"),
-                Some("tv.recentlyadded.2"),
-                Some("music.recent.added.3"),
-                Some("home.playlists"),
-            ]
-        );
-    }
-
     #[tokio::test]
     async fn home_asks_the_server_which_shelves_belong_on_it() {
         let plex = MockServer::start().await;
@@ -1650,6 +1597,22 @@ mod tests {
         let shelves = against(&plex).promoted(12).await.expect("the shelves");
         assert_eq!(shelves.len(), 1);
         assert!(shelves[0].is_called("home.ondeck"));
+    }
+
+    #[tokio::test]
+    async fn a_library_is_asked_for_its_own_shelves_among_all_that_are_pinned() {
+        let plex = MockServer::start().await;
+        Mock::given(path("/hubs/promoted"))
+            .and(query_param("count", "12"))
+            .and(query_param("contentDirectoryID", "2"))
+            .and(query_param("pinnedContentDirectoryID", "1,2"))
+            .and(query_param("excludeContinueWatching", "1"))
+            .respond_with(verdict(json!({ "MediaContainer": { "Hub": [{}] } })))
+            .mount(&plex)
+            .await;
+
+        let shelves = against(&plex).promoted_in("2", "1,2", 12).await;
+        assert_eq!(shelves.expect("the shelves").len(), 1);
     }
 
     #[tokio::test]

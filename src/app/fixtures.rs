@@ -42,9 +42,13 @@ pub(crate) fn press(app: &mut App, code: KeyCode) {
 }
 
 pub(crate) fn fill_home(app: &mut App) {
+    // Without its server, or the libraries would be asked for their shelves.
+    let server = app.servers[0].server.take();
     for load in home_loads() {
         app.handle(Msg::Loaded(Box::new(load)));
     }
+    app.servers[0].server = server;
+    app.rebuild_home(None);
 }
 
 pub(crate) fn home_loads() -> [Load; 3] {

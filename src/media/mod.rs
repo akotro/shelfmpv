@@ -225,6 +225,7 @@ pub struct Shelf {
     pub key: Option<Listing>,
     pub more: bool,
     pub items: Vec<Item>,
+    /// The first is no other shelf's on the same server.
     pub names: Vec<String>,
 }
 
