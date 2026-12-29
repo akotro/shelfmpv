@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Semaphore};
@@ -64,6 +64,15 @@ struct Known {
     events: JoinSet<()>,
 }
 
+/// What to ask for again when this status is shown.
+struct Retry {
+    status: String,
+    server: ServerId,
+    source: Source,
+    /// A further page is only asked for again under a filter.
+    further: bool,
+}
+
 pub struct App {
     servers: Vec<Known>,
     /// The account as it was when opened, if every Plex server was chosen.
@@ -74,6 +83,7 @@ pub struct App {
     marks: std::collections::HashMap<Key, playing::PendingMark>,
     pub stack: Vec<Screen>,
     pub status: Option<String>,
+    retry: Option<Retry>,
     pub prompt: Option<Prompt>,
     pub help: bool,
     pub hits: Hits,
@@ -126,6 +136,7 @@ impl App {
             marks: Default::default(),
             stack: Vec::new(),
             status: None,
+            retry: None,
             prompt: None,
             help: false,
             hits: Hits::default(),
@@ -208,6 +219,55 @@ impl App {
             Some(name) => format!("{name}: {error}"),
             None => error,
         }
+    }
+
+    /// What the status line says of an error, all of which goes to the log. One that is
+    /// shortened keeps its outermost context only if asked to.
+    fn failure(&self, id: ServerId, error: &anyhow::Error, in_context: bool) -> String {
+        tracing::warn!("{}", self.blaming(id, format!("{error:#}")));
+        let said = match in_context && is_unconnected(error) {
+            true => format!("{error}: {}", brief(error)),
+            false => brief(error),
+        };
+        self.blaming(id, said)
+    }
+
+    fn failed(&mut self, id: ServerId, source: Option<Source>, error: anyhow::Error) {
+        self.pending = self.pending.saturating_sub(1);
+        // Where no server is named, what was tried has to be.
+        self.status = Some(self.failure(id, &error, id == NOBODY));
+        self.retry = None;
+        if let Some(source) = source.filter(|_| is_unconnected(&error)) {
+            self.offer_retry(id, source, false);
+        }
+    }
+
+    fn offer_retry(&mut self, server: ServerId, source: Source, further: bool) {
+        self.retry = self.status.clone().map(|status| Retry {
+            status,
+            server,
+            source,
+            further,
+        });
+    }
+
+    /// The status, and that `r` helps while it does.
+    pub fn status_line(&self) -> Option<String> {
+        let status = self.status.clone()?;
+        let retry = self.retry.as_ref().filter(|retry| retry.status == status);
+        let helps = retry.is_some_and(|retry| match self.asked_again() {
+            _ if self.help || self.logs_open => false,
+            Some(front) => {
+                front.server == retry.server
+                    && front.source == retry.source
+                    && (!retry.further || front.filter.is_some())
+            }
+            None => retry.source == Source::Home,
+        });
+        Some(match helps {
+            true => format!("{status}, r to retry"),
+            false => status,
+        })
     }
 
     pub fn watch_server(&mut self) {
@@ -314,9 +374,7 @@ impl App {
                 if switches == self.switches || switched {
                     match *load {
                         Msg::Loaded(load) => self.loaded(server, *load),
-                        Msg::Failed(error) => {
-                            return self.handle(Msg::Failed(self.blaming(server, error)));
-                        }
+                        Msg::Failed { source, error } => self.failed(server, source, error),
                         other => return self.handle(other),
                     }
                 } else {
@@ -333,10 +391,7 @@ impl App {
                     self.join(&known, server);
                 }
             }
-            Msg::Failed(error) => {
-                self.pending = self.pending.saturating_sub(1);
-                self.status = Some(error);
-            }
+            Msg::Failed { source, error } => self.failed(ServerId::default(), source, error),
             Msg::Marked { task, copies } => self.marked(task, copies),
             Msg::Playback(epoch, playback) => self.on_playback(epoch, playback),
             Msg::Cast(remote) => self.on_cast(remote),
@@ -468,7 +523,7 @@ impl App {
             self.status = Some(reason);
             return;
         }
-        self.run(NOBODY, async move {
+        self.run(NOBODY, Some(Source::Servers), async move {
             let state = State::load()?;
             let plex = match state.plex.token.as_deref() {
                 Some(token) => Some(Http::new(&state.client_id)?.resources(token).await),
@@ -487,7 +542,7 @@ impl App {
         let casting = self.casting.clone();
         let targeting = self.plex_target.is_some();
         let tx = self.tx.clone();
-        self.run(NOBODY, async move {
+        self.run(NOBODY, None, async move {
             let state = State::load()?;
             let Some(id) = id else {
                 return reach_all(state, casting.filter(|_| !targeting), tx).await;
@@ -535,7 +590,7 @@ impl App {
         let screen_id = screen.id;
 
         self.stack.last_mut().expect("screen exists").loading_more = true;
-        self.spawn(server, move |server| async move {
+        self.spawn(server, None, move |server| async move {
             let page = Page {
                 start,
                 size: PAGE_SIZE,
@@ -543,9 +598,7 @@ impl App {
             Ok(Load::Page {
                 screen: screen_id,
                 start,
-                page: page_of(&server, &source, page)
-                    .await
-                    .map_err(|e| format!("{e:#}")),
+                page: page_of(&server, &source, page).await,
             })
         });
     }
@@ -673,7 +726,8 @@ impl App {
 
     fn open_library(&mut self, server: ServerId, title: String, section: String, size: i64) {
         self.clear_to_open();
-        self.spawn(server, move |server| async move {
+        let asked = Some(Source::Section(section.clone()));
+        self.spawn(server, asked, move |server| async move {
             let page = Page { start: 0, size };
             let (shelves, page) = tokio::try_join!(
                 server.section_hubs(&section),
@@ -697,18 +751,19 @@ impl App {
 
     fn open_sized(&mut self, server: ServerId, title: String, source: Source, size: i64) {
         self.clear_to_open();
-        self.spawn(server, move |server| async move {
+        let asked = Some(source.clone());
+        self.spawn(server, asked, move |server| async move {
             fetch(&server, title, source, size).await
         });
     }
 
-    fn spawn<F, Fut>(&mut self, id: ServerId, build: F)
+    fn spawn<F, Fut>(&mut self, id: ServerId, asked: Option<Source>, build: F)
     where
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<Load>> + Send + 'static,
     {
         match self.server(id).cloned() {
-            Some(server) => self.run(id, build(server)),
+            Some(server) => self.run(id, asked, build(server)),
             // Rows only lead to servers that are connected, so this is about the primary or one
             // a controller named.
             None => {
@@ -718,7 +773,7 @@ impl App {
         }
     }
 
-    fn run<Fut>(&mut self, id: ServerId, work: Fut)
+    fn run<Fut>(&mut self, id: ServerId, source: Option<Source>, work: Fut)
     where
         Fut: std::future::Future<Output = Result<Load>> + Send + 'static,
     {
@@ -734,7 +789,7 @@ impl App {
                     },
                     None => load,
                 })),
-                Err(e) => Msg::Failed(format!("{e:#}")),
+                Err(error) => Msg::Failed { source, error },
             };
             let _ = tx.send(Msg::From(switches, id, Box::new(msg))).await;
         });
@@ -774,8 +829,13 @@ impl App {
             }
             Load::Missing(part, error) => {
                 self.servers[from.0].home.missed(part);
-                let error = self.blaming(from, error);
-                self.status.get_or_insert(error);
+                let said = self.failure(from, &error, false);
+                if self.status.is_none() {
+                    self.status = Some(said);
+                    if is_unconnected(&error) {
+                        self.offer_retry(ServerId::default(), Source::Home, false);
+                    }
+                }
             }
             Load::Screen {
                 title,
@@ -933,6 +993,7 @@ impl App {
                 page,
             } => {
                 let visible = self.screen().is_some_and(|screen| screen.id == id);
+                let failure = (page.as_ref().err()).map(|error| self.failure(from, error, false));
                 let Some(screen) = self.stack.iter_mut().find(|screen| screen.id == id) else {
                     return;
                 };
@@ -941,9 +1002,18 @@ impl App {
                 }
                 screen.loading_more = false;
                 if visible {
-                    self.status = page.as_ref().err().cloned();
+                    self.status = failure;
                 }
-                let Ok(page) = page else { return };
+                let source = screen.source.clone();
+                let page = match page {
+                    Ok(page) => page,
+                    Err(error) => {
+                        if visible && is_unconnected(&error) {
+                            self.offer_retry(from, source, true);
+                        }
+                        return;
+                    }
+                };
                 if page.items.is_empty() {
                     screen.total = start;
                     return;
@@ -956,6 +1026,18 @@ impl App {
                 }
             }
         }
+    }
+}
+
+fn is_unconnected(error: &anyhow::Error) -> bool {
+    let mut causes = error.chain().filter_map(|cause| cause.downcast_ref());
+    causes.any(reqwest::Error::is_connect)
+}
+
+fn brief(error: &anyhow::Error) -> String {
+    match is_unconnected(error) {
+        true => "could not connect".into(),
+        false => format!("{error:#}"),
     }
 }
 
@@ -1177,6 +1259,7 @@ pub(crate) mod fixtures;
 
 #[cfg(test)]
 mod tests {
+    use super::all::tests::{choosing_all, home_settles, joined, DEAD};
     use super::fixtures::*;
     use super::*;
     use wiremock::matchers::{method, path, query_param};
@@ -1527,10 +1610,109 @@ mod tests {
     async fn a_failed_request_surfaces_as_status_and_clears_the_spinner() {
         let (mut app, _rx) = test_app();
         app.pending = 1;
-        app.handle(Msg::Failed("boom".into()));
+        app.handle(Msg::Failed {
+            source: None,
+            error: anyhow!("boom"),
+        });
 
         assert_eq!(app.pending, 0);
         assert_eq!(app.status.as_deref(), Some("boom"));
+    }
+
+    #[tokio::test]
+    async fn retrying_is_offered_only_while_r_would_ask_again_for_what_failed() {
+        let (mut app, mut rx) = choosing_all(&["a", "b"]);
+        app.handle(joined(0, "b", DEAD));
+        home_settles(&mut app, &mut rx).await;
+        let _guard = logging(&app);
+
+        let source = Source::Children("5".into());
+        app.open(ServerId(1), "Set".into(), source.clone());
+        home_settles(&mut app, &mut rx).await;
+        let shown = app.status_line();
+        assert_eq!(shown.as_deref(), Some("name-b: could not connect"));
+
+        app.place(Screen::new(ServerId(1), "Set".into(), source, vec![], 0));
+        press(&mut app, KeyCode::Char('r'));
+        home_settles(&mut app, &mut rx).await;
+        let retry = "name-b: could not connect, r to retry";
+        assert_eq!(app.status_line().as_deref(), Some(retry));
+        for (opens, closes) in [('L', KeyCode::Esc), ('?', KeyCode::Char('r'))] {
+            press(&mut app, KeyCode::Char(opens));
+            let shown = app.status_line();
+            assert_eq!(shown.as_deref(), Some("name-b: could not connect"));
+            press(&mut app, closes);
+            assert_eq!(app.status_line().as_deref(), Some(retry));
+        }
+        press(&mut app, KeyCode::Char('Q'));
+        let shown = app.status_line();
+        assert_eq!(shown.as_deref(), Some("name-b: could not connect"));
+        press(&mut app, KeyCode::Esc);
+
+        app.status = None;
+        app.load_home();
+        home_settles(&mut app, &mut rx).await;
+        let shown = app.status_line();
+        let home = shown.as_deref();
+        assert_eq!(home, Some("name-b: could not connect"), "home is behind");
+
+        let failed = "search failed on name-b - could not connect";
+        app.search("sol".into());
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!(app.status_line().as_deref(), Some(failed));
+        let source = Source::Search("sol".into());
+        app.place(Screen::new(NOBODY, "Search".into(), source, vec![], 0));
+        app.search("sol".into());
+        home_settles(&mut app, &mut rx).await;
+        let retry = format!("{failed}, r to retry");
+        assert_eq!(app.status_line(), Some(retry), "repeated");
+        assert_eq!(logged(&app).len(), 7, "{:?}", logged(&app));
+    }
+
+    #[tokio::test]
+    async fn retrying_a_further_page_is_offered_only_under_a_filter() {
+        let (mut app, mut rx) = choosing_all(&["a"]);
+        app.handle(joined(0, "a", DEAD));
+        home_settles(&mut app, &mut rx).await;
+        app.handle(shelf_load());
+        press(&mut app, KeyCode::End);
+        home_settles(&mut app, &mut rx).await;
+        assert_eq!(app.status_line().as_deref(), Some("could not connect"));
+
+        type_in(&mut app, "/sol");
+        press(&mut app, KeyCode::Enter);
+        home_settles(&mut app, &mut rx).await;
+        let retry = "could not connect, r to retry";
+        assert_eq!(app.status_line().as_deref(), Some(retry));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.status_line().as_deref(), Some("could not connect"));
+    }
+
+    #[tokio::test]
+    async fn the_quality_menu_closes_and_r_loads_home_after_all_of_it_failed() {
+        let (mut app, mut rx) = test_app();
+        app.handle(switched_to("spare", "server-2", DEAD));
+        home_settles(&mut app, &mut rx).await;
+        press(&mut app, KeyCode::Char('Q'));
+        assert_eq!(app.status_line().as_deref(), Some("could not connect"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.stack.is_empty());
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.pending, 3);
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_cannot_connect_says_to_what() {
+        let (mut app, _rx) = test_app();
+        let error = reqwest::get(DEAD).await.expect_err("nothing listens");
+        let error = anyhow!(error).context("could not reach server 'spare'");
+        let failed = Msg::Failed {
+            source: None,
+            error,
+        };
+        app.handle(Msg::From(0, NOBODY, Box::new(failed)));
+        let expected = "could not reach server 'spare': could not connect";
+        assert_eq!(app.status.as_deref(), Some(expected));
     }
 
     #[tokio::test]
@@ -1819,19 +2001,22 @@ mod tests {
         app.handle(Msg::Loaded(Box::new(library_load())));
         press(&mut app, KeyCode::End);
         let id = app.screen().unwrap().id;
-        app.handle(Msg::Failed("another request".into()));
+        app.handle(Msg::Failed {
+            source: None,
+            error: anyhow!("another request"),
+        });
         assert!(app.screen().unwrap().loading_more);
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
             start: 0,
-            page: Err("stale".into()),
+            page: Err(anyhow!("stale")),
         })));
         assert!(app.screen().unwrap().loading_more);
         assert_eq!(app.status.as_deref(), Some("another request"));
         app.handle(Msg::Loaded(Box::new(Load::Page {
             screen: id,
             start: 1,
-            page: Err("page failure".into()),
+            page: Err(anyhow!("page failure")),
         })));
         assert!(!app.screen().unwrap().loading_more);
         assert_eq!(app.status.as_deref(), Some("page failure"));

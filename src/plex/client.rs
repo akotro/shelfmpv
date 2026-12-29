@@ -165,7 +165,7 @@ impl Http {
         let token = resource
             .access_token
             .clone()
-            .context("server resource has no accessToken")?;
+            .with_context(|| format!("server '{}' has no accessToken", resource.name))?;
 
         let mut connections: Vec<&Connection> = resource.connections.iter().collect();
         connections.sort_by(|a, b| a.rank().cmp(&b.rank()).then(a.uri.cmp(&b.uri)));

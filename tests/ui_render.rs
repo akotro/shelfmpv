@@ -341,7 +341,10 @@ async fn an_error_takes_the_status_bar_back_from_the_player() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.handle(started("Stalker"));
-    app.handle(Msg::Failed("server went away".into()));
+    app.handle(Msg::Failed {
+        source: None,
+        error: anyhow::anyhow!("server went away"),
+    });
 
     let status = render(&mut app, 100, 8)[7].clone();
     assert!(status.contains("server went away"), "{status:?}");
@@ -472,7 +475,10 @@ async fn an_error_replaces_the_hints() {
     let (mut app, _rx) = test_app();
     fill_home(&mut app);
     app.pending = 1;
-    app.handle(Msg::Failed("could not reach server 'poemu'".into()));
+    app.handle(Msg::Failed {
+        source: None,
+        error: anyhow::anyhow!("could not reach server 'poemu'"),
+    });
 
     assert_eq!(
         render(&mut app, 100, 8)[7],

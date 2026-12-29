@@ -43,8 +43,11 @@ impl App {
             KeyCode::Char('u') => self.mark_watched(false),
             KeyCode::Char('r') => {
                 self.refresh();
-                if self.stack.len() == 1 {
-                    self.reach_missing();
+                match self.stack.len() {
+                    // Every part of home failed.
+                    0 => self.load_home(),
+                    1 => self.reach_missing(),
+                    _ => {}
                 }
             }
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => self.back(),
@@ -162,7 +165,12 @@ impl App {
                 return;
             }
         }
-        if self.stack.len() > 1 {
+        // Without a home, another screen can be the only one.
+        if self.stack.len() > 1
+            || self
+                .screen()
+                .is_some_and(|only| only.source != Source::Home)
+        {
             self.stack.pop();
             self.status = None;
         }

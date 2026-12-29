@@ -219,16 +219,16 @@ impl App {
     }
 
     pub(super) fn load_home_of(&mut self, id: ServerId) {
-        let missing = |part| move |e: anyhow::Error| Load::Missing(part, format!("{e:#}"));
-        self.spawn(id, move |server| async move {
+        let missing = |part| move |error| Load::Missing(part, error);
+        self.spawn(id, None, move |server| async move {
             let answer = server.continue_watching().await;
             Ok(answer.map_or_else(missing(HomePart::ContinueWatching), Load::ContinueWatching))
         });
-        self.spawn(id, move |server| async move {
+        self.spawn(id, None, move |server| async move {
             let answer = server.promoted(SHELF_LIMIT).await;
             Ok(answer.map_or_else(missing(HomePart::Shelves), Load::Promoted))
         });
-        self.spawn(id, move |server| async move {
+        self.spawn(id, None, move |server| async move {
             let answer = server.sections().await;
             Ok(answer.map_or_else(missing(HomePart::Libraries), Load::Libraries))
         });
@@ -237,10 +237,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::all::tests::{choosing_all, home_settles, joined, DEAD};
     use super::super::fixtures::*;
     use super::*;
     use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-    use wiremock::matchers::{path, query_param};
+    use wiremock::matchers::{any, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
@@ -669,6 +670,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_that_cannot_be_reached_is_named_shortly_and_logged_whole() {
+        let first = serving(WATCHING_FIRST).await;
+        let (mut app, mut rx) = choosing_all(&["a", "b"]);
+        app.handle(joined(0, "a", &first.uri()));
+        home_settles(&mut app, &mut rx).await;
+        let _guard = logging(&app);
+        app.handle(joined(0, "b", DEAD));
+        home_settles(&mut app, &mut rx).await;
+
+        let expected = "name-b: could not connect, r to retry";
+        assert_eq!(app.status_line().as_deref(), Some(expected));
+        let logged = logged(&app);
+        assert_eq!(logged.len(), 3, "{logged:?}");
+        for error in logged {
+            assert!(error.starts_with("name-b: GET /"), "{error}");
+            assert!(error.contains("client error (Connect)"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_server_that_cannot_be_reached_is_asked_again_from_an_empty_home() {
+        for switched in [
+            switched_to("spare", "server-2", DEAD),
+            switched_to_jellyfin("pharos", "jf-1", DEAD),
+        ] {
+            let (mut app, mut rx) = test_app();
+            let _guard = logging(&app);
+            app.handle(switched);
+            home_settles(&mut app, &mut rx).await;
+            let expected = "could not connect, r to retry";
+            assert_eq!(app.status_line().as_deref(), Some(expected));
+            let logged = logged(&app);
+            assert_eq!(logged.len(), 3, "{logged:?}");
+            assert!(logged.iter().all(|error| error.starts_with("GET /")));
+
+            press(&mut app, KeyCode::Char('r'));
+            assert_eq!(app.pending, 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_http_error_is_shown_and_logged_whole() {
+        let failing = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&failing)
+            .await;
+        let (mut app, mut rx) = app_against(&failing);
+        let _guard = logging(&app);
+        loaded(&mut app, &mut rx).await;
+        let status = app.status.clone().expect("a failure");
+        assert!(status.starts_with("HTTP status server error (500"));
+        let logged = logged(&app);
+        assert_eq!(logged.len(), 3, "{logged:?}");
+        assert_eq!(logged.last(), Some(&status));
+    }
+
+    #[tokio::test]
     async fn the_cursor_keeps_its_row_when_another_servers_rows_arrive() {
         for row in ["Oldest", "[Movies · poemu]", "# Playlists · poemu"] {
             let (mut app, _rx) = beside(test_app(), test_app());
@@ -686,7 +745,7 @@ mod tests {
     }
 
     fn missing(server: ServerId, part: HomePart) -> Msg {
-        from(server, Load::Missing(part, "gone".into()))
+        from(server, Load::Missing(part, anyhow!("gone")))
     }
 
     #[tokio::test]
@@ -1087,6 +1146,34 @@ mod tests {
             );
             assert!(!status.contains(", "), "only the one: {status}");
         }
+    }
+
+    #[tokio::test]
+    async fn marks_that_cannot_connect_name_the_title_and_do_not_offer_to_retry() {
+        let (mut app, mut rx) = choosing_all(&["a", "b"]);
+        app.handle(joined(0, "a", DEAD));
+        app.handle(joined(0, "b", DEAD));
+        home_settles(&mut app, &mut rx).await;
+        app.handle(watching(ServerId::default(), SHARED_FIRST));
+        app.handle(watching(SECOND, SHARED_SECOND));
+        for (row, expected) in [
+            ("Oldest", "name-b: Oldest: could not connect"),
+            (
+                "Solaris",
+                "marking failed on name-b, name-a - \
+                 name-b: Solaris: could not connect, name-a: Solaris: could not connect",
+            ),
+        ] {
+            select(&mut app, row);
+            let _guard = logging(&app);
+            press(&mut app, KeyCode::Char('w'));
+            settle(&mut app, &mut rx, "the marks", |app| app.marks.is_empty()).await;
+            assert_eq!(app.status_line().as_deref(), Some(expected));
+        }
+        let logged = logged(&app);
+        assert_eq!(logged.len(), 3, "{logged:?}");
+        let whole = "name-b: Oldest: error sending request for url (http://127.0.0.1:1/:/scrobble";
+        assert!(logged[0].starts_with(whole), "{logged:?}");
     }
 
     #[tokio::test]

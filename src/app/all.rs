@@ -68,7 +68,7 @@ impl App {
         reaching: impl std::future::Future<Output = Result<Reaching>> + Send + 'static,
     ) {
         let (switches, tx) = (self.switches, self.tx.clone());
-        self.run(NOBODY, async move {
+        self.run(NOBODY, None, async move {
             let mut reaching = reaching.await?;
             while let Some((known, server)) = reaching.next().await {
                 let joined = Msg::Joined {
@@ -80,7 +80,7 @@ impl App {
             }
             let listed = reaching.finish().await;
             let listed = listed.inspect_err(|e| {
-                tracing::debug!("could not list or save all Plex servers: {e:#}");
+                tracing::warn!("could not list or save all Plex servers: {e:#}");
             });
             Ok(Load::Reached(listed.ok()))
         });
@@ -118,6 +118,7 @@ impl App {
             .collect();
         if !missing.is_empty() {
             self.status = Some(format!("could not reach {}", missing.join(", ")));
+            self.offer_retry(ServerId::default(), Source::Home, false);
         }
     }
 
@@ -163,7 +164,7 @@ pub(super) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // Port 1 needs privileges to bind, so nothing answers.
-    const DEAD: &str = "http://127.0.0.1:1";
+    pub(in crate::app) const DEAD: &str = "http://127.0.0.1:1";
     const FEED: &str = "/:/eventsource/notifications";
 
     fn known(id: &str) -> PlexServer {
@@ -251,6 +252,89 @@ pub(super) mod tests {
         app.handle(joined(0, "b", &second.uri()));
         assert_eq!(app.pending, 0, "the same address has nothing new to say");
         assert_eq!(labels(&app), whole);
+    }
+
+    fn saved_at(id: &str, uri: &str) -> PlexServer {
+        PlexServer {
+            connection: Some(crate::state::PlexConnection {
+                uri: uri.into(),
+                token: "token".into(),
+                route: crate::state::Route::Remote,
+            }),
+            ..known(id)
+        }
+    }
+
+    async fn plex_tv(answer: ResponseTemplate) -> (MockServer, Http) {
+        let mock = MockServer::start().await;
+        Mock::given(path("/api/v2/resources"))
+            .respond_with(answer)
+            .mount(&mock)
+            .await;
+        let http = Http::new("test-client").expect("client builds");
+        let http = http.with_plex_tv(mock.uri());
+        (mock, http)
+    }
+
+    #[tokio::test]
+    async fn every_server_named_as_missing_has_its_cause_logged_though_plex_tv_failed() {
+        let (_plex_tv, http) = plex_tv(ResponseTemplate::new(500)).await;
+        let mut state = signed_in(serde_json::json!({ "kind": "plex" }));
+        state.choose_all_plex("a");
+        state.plex.servers = vec![saved_at("a", DEAD), known("b")];
+        let (mut app, mut rx) = choosing_all(&["a", "b"]);
+        let _guard = logging(&app);
+        app.open_all(Reaching::start(http, state));
+        home_settles(&mut app, &mut rx).await;
+
+        let expected = "could not reach name-a, name-b, r to retry";
+        assert_eq!(app.status_line().as_deref(), Some(expected));
+        let logged = logged(&app);
+        assert_eq!(logged.len(), 3, "{logged:?}");
+        for cause in [
+            "could not reach server 'name-a': error sending request",
+            "could not reach server 'name-b': no address is saved",
+        ] {
+            let named = logged.iter().filter(|line| line.starts_with(cause));
+            assert_eq!(named.count(), 1, "{logged:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_server_that_no_address_reaches_is_warned_about() {
+        let live = MockServer::start().await;
+        let identity = |id: &str| {
+            let identity = serde_json::json!({ "MediaContainer": { "machineIdentifier": id } });
+            ResponseTemplate::new(200).set_body_json(identity)
+        };
+        for id in ["moved", "saved"] {
+            Mock::given(path(format!("/{id}/identity")))
+                .respond_with(identity(id))
+                .mount(&live)
+                .await;
+        }
+        let at = |id: &str| format!("{}/{id}", live.uri());
+        let listed = |id: &str, uri: &str| {
+            serde_json::json!({ "name": id, "clientIdentifier": id, "provides": "server",
+                "accessToken": "token", "connections": [{ "uri": uri, "protocol": "http" }] })
+        };
+        let resources = serde_json::json!([
+            listed("moved", &at("moved")),
+            listed("saved", DEAD),
+            { "name": "tokenless", "clientIdentifier": "tokenless", "provides": "server" },
+        ]);
+        let (_plex_tv, http) = plex_tv(ResponseTemplate::new(200).set_body_json(resources)).await;
+        let account = PlexAccount {
+            token: Some("token".into()),
+            servers: vec![saved_at("moved", DEAD), saved_at("saved", &at("saved"))],
+            ..PlexAccount::default()
+        };
+        let (app, _rx) = test_app();
+        let _guard = logging(&app);
+        let (found, _found) = mpsc::channel(8);
+        let reached = plex::discover::reach_all(&http, &account, found).await;
+        assert_eq!(reached.expect("plex.tv answers").len(), 3);
+        assert_eq!(logged(&app), ["server 'tokenless' has no accessToken"]);
     }
 
     #[tokio::test]

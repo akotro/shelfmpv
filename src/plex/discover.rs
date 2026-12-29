@@ -12,15 +12,15 @@ use crate::state::{PlexAccount, PlexServer, Route};
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn remembered(http: &Http, account: &PlexAccount) -> Option<Server> {
     let (base, token) = account.connection()?;
-    verified(http, account.server_id.as_deref()?, base, token).await
+    let server = verified(http, account.server_id.as_deref()?, base, token).await;
+    server
+        .inspect_err(|e| tracing::debug!("could not verify remembered server: {e:#}"))
+        .ok()
 }
 
-async fn verified(http: &Http, id: &str, base: &str, token: &str) -> Option<Server> {
-    if let Err(e) = http.identify(base, id).await {
-        tracing::debug!(uri = %base, "could not verify remembered server: {e:#}");
-        return None;
-    }
-    Some(Server::new(
+async fn verified(http: &Http, id: &str, base: &str, token: &str) -> Result<Server> {
+    http.identify(base, id).await?;
+    Ok(Server::new(
         http.clone(),
         base.to_string(),
         token.to_string(),
@@ -50,23 +50,35 @@ pub async fn reach_all(
     let mut probes = HashMap::new();
     for known in account.servers.clone() {
         let (http, found, id) = (http.clone(), found.clone(), known.id.clone());
+        let name = known.name.clone();
         let probe = async move {
-            let Some(saved) = &known.connection else {
-                return false;
-            };
-            let server = verified(&http, &known.id, &saved.uri, &saved.token).await;
-            let answered = server.is_some();
-            if let Some(server) = server {
-                let _ = found.send((known, server)).await;
-            }
-            answered
+            let saved = known.connection.as_ref().context("no address is saved")?;
+            let server = verified(&http, &known.id, &saved.uri, &saved.token).await?;
+            let _ = found.send((known, server)).await;
+            Ok::<_, anyhow::Error>(())
         };
-        probes.insert(id, tokio::spawn(probe.in_current_span()));
+        probes.insert(id, (name, tokio::spawn(probe.in_current_span())));
     }
 
     let mut servers = Vec::new();
     let mut connects = JoinSet::new();
-    for resource in http.resources(account.token()?).await? {
+    let listed = match account.token() {
+        Ok(token) => http.resources(token).await,
+        Err(e) => Err(e),
+    };
+    if listed.is_err() {
+        for (name, probe) in probes.drain().map(|(_, probe)| probe) {
+            // Held until the warning is out, so that it comes before `found` closes.
+            let found = found.clone();
+            tokio::spawn(async move {
+                if let Ok(Err(e)) = probe.await {
+                    tracing::warn!("could not reach server '{name}': {e:#}");
+                }
+                drop(found);
+            });
+        }
+    }
+    for resource in listed? {
         let saved = (account.servers.iter())
             .find(|known| known.id == resource.client_identifier)
             .and_then(|known| known.connection.clone());
@@ -83,7 +95,7 @@ pub async fn reach_all(
         let http = http.clone();
         let connect = async move {
             let answered = match probe {
-                Some(probe) => probe.await.unwrap_or(false),
+                Some((_, probe)) => matches!(probe.await, Ok(Ok(()))),
                 None => false,
             };
             let in_use = (known.connection.as_ref())
@@ -99,7 +111,9 @@ pub async fn reach_all(
                 }
                 Ok(_) => (known, None),
                 Err(e) => {
-                    tracing::debug!("{e:#}");
+                    if !answered {
+                        tracing::warn!("{e:#}");
+                    }
                     (known, None)
                 }
             }

@@ -145,6 +145,7 @@ impl App {
                 self.catch_up();
             }
             Playback::Failed(error) => {
+                tracing::warn!("{}", self.blaming(epoch.server, error.clone()));
                 self.status = Some(error);
                 if current {
                     self.player = None;
@@ -213,7 +214,7 @@ impl App {
                     .mark(&key.id, watched)
                     .await
                     .err()
-                    .map(|e| format!("{title}: {e:#}"));
+                    .map(|e| e.context(title));
                 let _ = done.send(if error.is_some() { before } else { desired });
                 (key, error)
             });
@@ -231,7 +232,11 @@ impl App {
         }
     }
 
-    pub(super) fn marked(&mut self, task: tokio::task::Id, copies: Vec<(Key, Option<String>)>) {
+    pub(super) fn marked(
+        &mut self,
+        task: tokio::task::Id,
+        copies: Vec<(Key, Option<anyhow::Error>)>,
+    ) {
         let mut worked = false;
         let (mut failed, mut errors) = (Vec::new(), Vec::new());
         for (key, error) in copies {
@@ -245,7 +250,7 @@ impl App {
                 continue;
             };
             failed.extend(self.name_of(key.server).map(String::from));
-            errors.push(self.blaming(key.server, error));
+            errors.push(self.failure(key.server, &error, true));
             if let Ok(confirmed) = confirmed {
                 self.update_copy(&key, |item| confirmed.apply(item));
             }
@@ -345,7 +350,7 @@ impl App {
         self.status = Some(format!("restarting at {}", quality.describe()));
         self.asked += 1;
         let asked = self.asked;
-        self.spawn(self.epoch.server, move |server| async move {
+        self.spawn(self.epoch.server, None, move |server| async move {
             Ok(Load::StartAt {
                 asked,
                 page: server.at(&key).await?,
@@ -477,6 +482,30 @@ mod tests {
             app.status.as_deref(),
             Some("no playable file for Half Watched (2001)")
         );
+    }
+
+    #[tokio::test]
+    async fn a_playback_that_ends_without_a_screen_asks_for_nothing() {
+        let (mut app, _rx) = test_app();
+        app.handle(Msg::Playback(
+            Epoch::default(),
+            Playback::Ended {
+                id: "1".into(),
+                position_ms: 0,
+                duration_ms: 0,
+            },
+        ));
+        assert_eq!(app.pending, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_playback_is_logged() {
+        let (mut app, _rx) = test_app();
+        let _guard = logging(&app);
+        let failed = Playback::Failed("could not start mpv".into());
+        app.handle(Msg::Playback(Epoch::default(), failed));
+        assert_eq!(app.status.as_deref(), Some("could not start mpv"));
+        assert_eq!(logged(&app), ["could not start mpv"]);
     }
 
     #[tokio::test]

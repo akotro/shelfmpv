@@ -32,11 +32,15 @@ pub enum Msg {
         known: PlexServer,
         server: crate::plex::Server,
     },
-    Failed(String),
+    Failed {
+        /// What was asked for, if it was a screen.
+        source: Option<Source>,
+        error: anyhow::Error,
+    },
     Marked {
         task: tokio::task::Id,
         /// Every copy that was written to, and what went wrong with it.
-        copies: Vec<(Key, Option<String>)>,
+        copies: Vec<(Key, Option<anyhow::Error>)>,
     },
     Playback(Epoch, Playback),
     Cast(cast::Remote),
@@ -211,7 +215,7 @@ pub enum Load {
     Promoted(Vec<Shelf>),
     Libraries(Vec<Section>),
     /// Why this part of home did not arrive.
-    Missing(HomePart, String),
+    Missing(HomePart, anyhow::Error),
     Screen {
         title: String,
         source: Source,
@@ -225,13 +229,13 @@ pub enum Load {
     /// What each server in use found, or why it did not say.
     Found {
         query: String,
-        answers: PerServer<Result<Vec<Shelf>, String>>,
+        answers: PerServer<anyhow::Result<Vec<Shelf>>>,
     },
     /// Every item of each library or shelf that was asked, or why it did not say.
     Listed {
         title: String,
         source: Source,
-        answers: PerServer<Result<Vec<Item>, String>>,
+        answers: PerServer<anyhow::Result<Vec<Item>>>,
     },
     Menu {
         title: String,
@@ -252,7 +256,7 @@ pub enum Load {
     Page {
         screen: u64,
         start: i64,
-        page: Result<PageItems, String>,
+        page: anyhow::Result<PageItems>,
     },
     StartAt {
         asked: u64,

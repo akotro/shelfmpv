@@ -907,7 +907,7 @@ fn draw_status(frame: &mut Frame, app: &mut App, area: Rect) {
         _ => None,
     };
 
-    let line = match (&app.prompt, &app.status) {
+    let line = match (&app.prompt, app.status_line()) {
         (Some(prompt), _) => Line::from(vec![
             Span::styled(
                 format!(" {}", prompt.kind.sigil()),

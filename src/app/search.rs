@@ -18,8 +18,8 @@ impl App {
             let query = query.clone();
             asked.spawn(async move {
                 let answer = match tokio::time::timeout(PATIENCE, server.search(&query)).await {
-                    Ok(answer) => answer.map_err(|e| format!("{e:#}")),
-                    Err(_) => Err(format!("no answer in {} s", PATIENCE.as_secs())),
+                    Ok(answer) => answer,
+                    Err(_) => Err(anyhow!("no answer in {} s", PATIENCE.as_secs())),
                 };
                 (ServerId(id), answer)
             });
@@ -28,15 +28,16 @@ impl App {
             self.status = Some("no server is connected".into());
             return;
         }
-        self.run(NOBODY, async move {
+        self.run(NOBODY, None, async move {
             let mut answers = asked.join_all().await;
             answers.sort_by_key(|(id, _)| id.0);
             Ok(Load::Found { query, answers })
         });
     }
 
-    pub(super) fn found(&mut self, query: String, answers: PerServer<Result<Vec<Shelf>, String>>) {
-        let Some((arrived, missing)) = self.arrived("search", answers) else {
+    pub(super) fn found(&mut self, query: String, answers: PerServer<Result<Vec<Shelf>>>) {
+        let source = Source::Search(query.clone());
+        let Some((arrived, missing)) = self.arrived("search", &source, answers) else {
             return;
         };
         let found: Vec<Shelf> = (arrived.into_iter())
@@ -57,7 +58,7 @@ impl App {
             .collect();
         let total = rows.len() as i64;
         let title = format!("Search: {query}");
-        let mut screen = Screen::new(NOBODY, title, Source::Search(query), rows, total);
+        let mut screen = Screen::new(NOBODY, title, source, rows, total);
         screen.copies = copies;
         screen.missing = self.names_of(&missing);
         self.place(screen);
@@ -68,18 +69,21 @@ impl App {
     pub(super) fn arrived<T>(
         &mut self,
         what: &str,
-        answers: PerServer<Result<T, String>>,
+        source: &Source,
+        answers: PerServer<Result<T>>,
     ) -> Option<(PerServer<T>, Vec<ServerId>)> {
         let mut arrived = Vec::new();
         let (mut missing, mut errors) = (Vec::new(), Vec::new());
+        let mut unconnected = false;
         for (id, answer) in answers {
             match answer {
                 Ok(answer) => arrived.push((id, answer)),
                 Err(error) => {
                     let name = self.name_of(id).unwrap_or_default();
-                    tracing::warn!("{what} on {name}: {error}");
+                    tracing::warn!("{what} on {name}: {error:#}");
                     missing.push(id);
-                    errors.push(error);
+                    unconnected |= is_unconnected(&error);
+                    errors.push(brief(&error));
                 }
             }
         }
@@ -93,6 +97,9 @@ impl App {
         } else {
             let (names, errors) = (names.join(", "), errors.join(", "));
             self.status = Some(format!("{what} failed on {names} - {errors}"));
+            if unconnected {
+                self.offer_retry(NOBODY, source.clone(), false);
+            }
         }
         None
     }
@@ -296,8 +303,8 @@ pub(super) mod tests {
         ));
         let error = format!("GET /hubs/search?query={}", "sol".repeat(40));
         let answers = vec![
-            (ServerId(0), Err(error.clone())),
-            (ServerId(1), Err(error)),
+            (ServerId(0), Err(anyhow!(error.clone()))),
+            (ServerId(1), Err(anyhow!(error))),
             (ServerId(2), Ok(shelves(FIRST))),
         ];
         let query = "sol".into();

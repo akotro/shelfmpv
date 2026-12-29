@@ -17,7 +17,7 @@ impl App {
                         }
                     },
                 };
-                self.spawn(server, move |server| async move {
+                self.spawn(server, None, move |server| async move {
                     Ok(Load::Chosen {
                         asked,
                         page: server.named(&chosen.key).await?,

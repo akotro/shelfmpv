@@ -43,10 +43,10 @@ impl App {
                 Some((id, tokio::spawn(async move { whole(&server, &part).await })))
             })
             .collect();
-        self.run(NOBODY, async move {
+        self.run(NOBODY, None, async move {
             let mut answers = Vec::new();
             for (id, answer) in asked {
-                answers.push((id, answer.await?.map_err(|e| format!("{e:#}"))));
+                answers.push((id, answer.await?));
             }
             Ok(Load::Listed {
                 title,
@@ -60,9 +60,9 @@ impl App {
         &mut self,
         title: String,
         source: Source,
-        answers: PerServer<Result<Vec<Item>, String>>,
+        answers: PerServer<Result<Vec<Item>>>,
     ) {
-        let Some((arrived, missing)) = self.arrived("listing", answers) else {
+        let Some((arrived, missing)) = self.arrived("listing", &source, answers) else {
             return;
         };
         let mut copies: Vec<Item> = (arrived.into_iter())

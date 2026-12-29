@@ -318,3 +318,18 @@ pub(crate) async fn settle(
         app.handle(msg);
     }
 }
+
+/// Keeps the warnings of this thread in the app's log while the guard lives.
+pub(crate) fn logging(app: &App) -> tracing::subscriber::DefaultGuard {
+    use tracing_subscriber::{filter::LevelFilter, layer::SubscriberExt, Layer};
+    let warnings = app.logs.clone().with_filter(LevelFilter::WARN);
+    tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings))
+}
+
+/// Without what the selected row's details and poster ran into.
+pub(crate) fn logged(app: &App) -> Vec<String> {
+    (app.logs.all().into_iter())
+        .map(|record| record.message)
+        .filter(|message| !message.starts_with("details: ") && !message.starts_with("poster: "))
+        .collect()
+}

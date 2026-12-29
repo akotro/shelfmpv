@@ -242,6 +242,13 @@ server to ask and a closure that borrows nothing, spawns it with a clone of that
 and turns the result into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the
 `Load` into `self.stack`.
 
+What goes wrong with a request travels as an `anyhow::Error` and becomes text only when it
+arrives (`App::failure`). The whole error goes to the log as a warning, and the status line says
+the same unless the chain holds a `reqwest::Error` that never got a connection. Then it says only
+`could not connect`. What to ask for again is kept beside it (`App::retry`), and drawing adds `r to
+retry` while pressing `r` would do so (`App::status_line`): not with the log or help open, nor with
+another screen in front.
+
 `App` keeps its servers in a list, which holds one unless all Plex servers were chosen, and
 a `ServerId` is a place in it. The answer names the server that was asked (`Msg::From`), and
 `App::apply` puts that id on the screen and on every row that leads to a request. The
@@ -646,7 +653,8 @@ names are there even if every request fails. A server new to the account goes at
 run, since the others must keep their `ServerId`. One that answers again at a better address
 replaces its connection and keeps its rows until the new ones arrive. A `Joined` from before a
 switch is dropped. `Load::Reached` comes last and names the servers still missing, except those
-plex.tv no longer lists, which only keep their place. `r` on home starts over for the missing ones.
+plex.tv no longer lists, which only keep their place. Why each could not be reached is
+logged by `plex::discover::reach_all`, once every address of it has failed. `r` on home starts over for the missing ones.
 It reads the state file again, and refuses if the plex.tv token there is not the one the session
 was opened with: rows of one user must not lead to requests made as another.
 
