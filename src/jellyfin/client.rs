@@ -6,6 +6,7 @@ use reqwest::{Method as Verb, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use super::shown;
 use super::wire::{self, Me, PublicInfo, QueryResult};
 use crate::media::{Art, Listing, Page, PageItems, Section, Shelf};
 
@@ -101,19 +102,21 @@ impl Http {
             .header("Authorization", self.authorization(token))
     }
 
-    #[tracing::instrument(level = "debug", skip_all, fields(%base))]
+    #[tracing::instrument(level = "debug", skip_all, fields(base = %shown(base)))]
     pub async fn info(&self, base: &str) -> Result<PublicInfo> {
         let url = format!("{base}/System/Info/Public");
         self.request(Verb::GET, &url, None)
             .timeout(PROBE_TIMEOUT)
             .send()
             .await
-            .with_context(|| format!("no Jellyfin server answered at {base}"))?
+            // An address without a host is in the error whole, credentials included.
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("no Jellyfin server answered at {}", shown(base)))?
             .error_for_status()
-            .with_context(|| format!("{base} answered, but not as a Jellyfin server"))?
+            .with_context(|| format!("{} answered, but not as a Jellyfin server", shown(base)))?
             .json()
             .await
-            .with_context(|| format!("{base} answered, but not as a Jellyfin server"))
+            .with_context(|| format!("{} answered, but not as a Jellyfin server", shown(base)))
     }
 }
 

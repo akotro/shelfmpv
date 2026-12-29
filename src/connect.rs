@@ -144,12 +144,11 @@ pub async fn jellyfin(state: &State, known: &JellyfinServer) -> Result<jellyfin:
     let http = jellyfin::Http::new(&state.client_id)?;
     let info = http.info(&known.base).await?;
     if info.id != known.id {
+        let shown = jellyfin::shown(&known.base);
         bail!(
-            "{} is now a different Jellyfin server from the '{}' signed in to - \
-             run `shelfmpv login jellyfin {}` to sign in to it",
-            known.base,
-            known.name,
-            known.base
+            "{shown} is now a different Jellyfin server from the '{}' signed in to - \
+             run `shelfmpv login jellyfin {shown}` to sign in to it",
+            known.name
         );
     }
     Ok(jellyfin::Server::new(

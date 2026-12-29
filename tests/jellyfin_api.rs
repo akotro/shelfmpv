@@ -124,6 +124,30 @@ async fn something_that_is_not_jellyfin_says_so() {
 }
 
 #[tokio::test]
+async fn an_error_names_the_server_without_the_credentials_in_its_address() {
+    let stub = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&stub)
+        .await;
+
+    for uri in ["http://127.0.0.1:1".to_string(), stub.uri()] {
+        let base = uri.replace("//", "//user:secret@");
+        let error = http().info(&base).await.expect_err("not jellyfin");
+        let error = format!("{error:#}");
+        assert!(error.contains(&uri), "{error}");
+        assert!(
+            !error.contains("user") && !error.contains("secret"),
+            "{error}"
+        );
+    }
+
+    let error = http().info("user:sec://ret@host").await;
+    let error = format!("{:#}", error.expect_err("no host"));
+    assert!(!error.contains("sec://ret"), "{error}");
+}
+
+#[tokio::test]
 async fn libraries_carry_what_they_hold_and_the_unbrowsable_are_left_out() {
     let stub = MockServer::start().await;
     answer(

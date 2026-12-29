@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::Server;
+use super::{shown, Server};
 use crate::cast::{self, Remote};
 use crate::event::Msg;
 use crate::media::events::{Debounce, News};
@@ -127,14 +127,15 @@ impl Server {
 }
 
 fn socket_url(base: &str) -> Result<url::Url> {
-    let mut url = url::Url::parse(base).with_context(|| format!("{base} is not an address"))?;
+    let mut url =
+        url::Url::parse(base).with_context(|| format!("{} is not an address", shown(base)))?;
     let scheme = match url.scheme() {
         "https" => "wss",
         "http" => "ws",
         other => bail!("cannot open a socket to a {other} address"),
     };
     url.set_scheme(scheme)
-        .map_err(|()| anyhow::anyhow!("cannot open a socket to {base}"))?;
+        .map_err(|()| anyhow::anyhow!("cannot open a socket to {}", shown(base)))?;
     let path = format!("{}/{SOCKET}", url.path().trim_end_matches('/'));
     url.set_path(&path);
     url.set_query(None);

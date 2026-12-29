@@ -18,6 +18,19 @@ pub fn base(typed: &str) -> String {
     }
 }
 
+/// The address without its user name and password, for messages and logs.
+pub fn shown(address: &str) -> String {
+    if !address.contains('@') {
+        return address.to_string();
+    }
+    let stripped = url::Url::parse(address).ok().and_then(|mut url| {
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        Some(url.as_str().trim_end_matches('/').to_string())
+    });
+    stripped.unwrap_or_else(|| "<unreadable address>".into())
+}
+
 pub fn page(json: &str) -> serde_json::Result<crate::media::PageItems> {
     serde_json::from_str::<wire::QueryResult>(json).map(wire::QueryResult::page)
 }
@@ -34,5 +47,22 @@ mod tests {
             base("https://example.org/jellyfin/"),
             "https://example.org/jellyfin"
         );
+    }
+
+    #[test]
+    fn an_address_is_shown_without_its_credentials() {
+        for (address, expected) in [
+            ("https://Jf.example:443", "https://Jf.example:443"),
+            (
+                "http://user:secret@10.0.0.2:8096/jf",
+                "http://10.0.0.2:8096/jf",
+            ),
+            ("https://user@jf.example", "https://jf.example"),
+            ("https://user:p%40ss@jf.example", "https://jf.example"),
+            ("http://user:sec/ret@jf.example", "<unreadable address>"),
+            ("user:sec://ret@jf.example", "<unreadable address>"),
+        ] {
+            assert_eq!(shown(address), expected);
+        }
     }
 }

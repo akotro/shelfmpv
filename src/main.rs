@@ -436,7 +436,10 @@ async fn login_jellyfin(
         }
     };
     let info = http.info(&base).await?;
-    let name = info.server_name.clone().unwrap_or_else(|| base.clone());
+    let name = info
+        .server_name
+        .clone()
+        .unwrap_or_else(|| jellyfin::shown(&base));
 
     if let Some(known) = state.jellyfin.iter().find(|known| known.id == info.id) {
         if known.base != base && discovered {
@@ -580,7 +583,7 @@ async fn servers() -> Result<()> {
             known.name,
             known.id
         );
-        println!("      {}", known.base);
+        println!("      {}", jellyfin::shown(&known.base));
     }
     if state.plex.token.is_none() && !state.jellyfin.is_empty() {
         return Ok(());
@@ -690,8 +693,8 @@ fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
     println!("config file  {}", Config::path()?.display());
     println!("state file   {}", State::path()?.display());
     let in_use = match state.chosen_jellyfin() {
-        Some(known) => Some(known.base.as_str()),
-        None => state.plex.server_uri.as_deref(),
+        Some(known) => Some(jellyfin::shown(&known.base)),
+        None => state.plex.server_uri.clone(),
     };
     match in_use {
         Some(uri) => println!("server       {uri}"),
@@ -872,7 +875,7 @@ fn print_item_detail(server: &Server, item: &Item) {
         println!("  file:      {}", part.file.as_deref().unwrap_or("-"));
         match part.path.as_deref() {
             Some(key) => match server.file_url(key) {
-                Ok(url) => println!("  play url:  {url}"),
+                Ok(url) => println!("  play url:  {}", jellyfin::shown(&url)),
                 Err(e) => println!("  play url:  <{e}>"),
             },
             None => println!("  play url:  <no part key>"),
