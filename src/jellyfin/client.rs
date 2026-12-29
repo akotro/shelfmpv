@@ -307,6 +307,7 @@ impl Server {
                     id: Library::id(&collection, view.id.as_deref()?),
                     title: view.name.unwrap_or_else(|| "Untitled".into()),
                     kind: section_kind(&collection).into(),
+                    home_videos: false,
                 })
             })
             .collect())

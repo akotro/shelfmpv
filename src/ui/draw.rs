@@ -224,12 +224,6 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
         column += name.width() as u16;
         spans.push(name);
     }
-    if let Some(screen) = app.screen().filter(|screen| !screen.missing.is_empty()) {
-        spans.push(Span::styled(
-            format!(", without {}", screen.missing.join(", ")),
-            Style::new().fg(theme::ERROR),
-        ));
-    }
     if let Some(filter) = app.screen().and_then(|s| s.filter.as_deref()) {
         spans.push(Span::styled(
             format!("  /{filter}"),
@@ -294,6 +288,12 @@ fn tally(app: &App) -> Line<'static> {
                 name.to_string(),
                 Style::new().fg(theme::MUTED),
             ));
+            if let Some(screen) = app.screen().filter(|screen| !screen.missing.is_empty()) {
+                spans.push(Span::styled(
+                    format!(" without {}", screen.missing.join(", ")),
+                    Style::new().fg(theme::ERROR),
+                ));
+            }
             spans.push(Span::styled(
                 format!(" ({kind})"),
                 Style::new().fg(theme::FAINT),

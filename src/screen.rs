@@ -174,7 +174,7 @@ pub struct Screen {
     pub rows: Vec<Row>,
     /// Each copy behind the folded rows as its own server has it. Home keeps its own.
     pub(crate) copies: Vec<Item>,
-    /// The servers that did not answer this search.
+    /// The servers that did not answer for all of this list.
     pub(crate) missing: Vec<String>,
     pub state: ListState,
     /// The viewer has moved the cursor or filtered, even if its row has come to the top since.

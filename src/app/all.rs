@@ -240,6 +240,7 @@ pub(super) mod tests {
         home_settles(&mut app, &mut rx).await;
         let whole = [
             "# Libraries",
+            "[All Movies]",
             "[Movies · name-a]",
             "[Movies · name-b]",
             "# Playlists · name-a",

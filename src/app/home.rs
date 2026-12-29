@@ -9,6 +9,13 @@ const RECENTLY_ADDED: [(&str, &str); 3] = [
     ("music.recent.added", "Recently Added Music"),
 ];
 
+/// Several servers share one list of each of these kinds of library.
+const EVERYWHERE: [(&str, &str); 3] = [
+    ("movie", "All Movies"),
+    ("show", "All TV Shows"),
+    ("artist", "All Music"),
+];
+
 /// What one server has said so far about its part of home.
 #[derive(Default)]
 pub(super) struct HomeRows {
@@ -16,7 +23,7 @@ pub(super) struct HomeRows {
     // behind its key either, so its rows are fetched separately.
     pub(super) continue_watching: Vec<Item>,
     /// The hidden ones too, or a hidden Continue Watching would seem not to be named.
-    shelves: Vec<Shelf>,
+    pub(super) shelves: Vec<Shelf>,
     pub(super) libraries: Vec<Section>,
     /// The parts that were answered, and whether each has ever arrived.
     answered: std::collections::HashMap<HomePart, bool>,
@@ -57,7 +64,7 @@ impl HomeRows {
 }
 
 impl App {
-    fn hides(&self, shelf: &Shelf) -> bool {
+    pub(super) fn hides(&self, shelf: &Shelf) -> bool {
         self.hidden_shelves.iter().any(|name| shelf.is_called(name))
     }
 
@@ -126,12 +133,23 @@ impl App {
             added.sort_by_key(|item| std::cmp::Reverse(item.added_at));
             added.truncate(SHELF_LIMIT as usize);
             let added = added.into_iter().map(Row::Item).collect();
-            rows.extend(under(title, None, None, added));
+            let key = Some((NOBODY, Listing::new(name)));
+            rows.extend(under(title, None, key, added));
         }
         let is_merged = |shelf: &Shelf| {
             several && (RECENTLY_ADDED.iter()).any(|(name, _)| shelf.is_called(name))
         };
-        let mut libraries = Vec::new();
+        let mut libraries: Vec<Row> = (EVERYWHERE.into_iter())
+            .filter(|(kind, _)| {
+                several && self.parts(&Source::Everywhere((*kind).into())).len() > 1
+            })
+            .map(|(kind, title)| Row::Section {
+                server: NOBODY,
+                key: kind.into(),
+                title: title.into(),
+                kind: kind.into(),
+            })
+            .collect();
         for (id, known) in known() {
             for shelf in known.home.shelves.iter().filter(|shelf| !self.hides(shelf)) {
                 if shelf.is_called(CONTINUE_WATCHING) {
@@ -168,12 +186,17 @@ impl App {
             // A shelf shown while there was one server had that server's title, and the
             // cursor finds its row by the heading above it.
             for row in &mut old.rows {
-                let Row::Header { title, key, .. } = row else {
+                let Row::Header {
+                    title,
+                    key: Some(key),
+                    ..
+                } = row
+                else {
                     continue;
                 };
-                if let Some((_, now)) = merged.iter().find(|(from, _)| key.as_ref() == Some(from)) {
+                if let Some((_, now)) = merged.iter().find(|(from, _)| key == from) {
                     *title = (*now).into();
-                    *key = None;
+                    key.0 = NOBODY;
                 }
             }
             home.succeed(old);
@@ -524,6 +547,7 @@ mod tests {
             "# On Deck · uwu",
             "Stalker",
             "# Libraries",
+            "[All Movies]",
             "[Movies · poemu]",
             "[Movies · uwu]",
             "# Playlists · poemu",
@@ -718,7 +742,7 @@ mod tests {
     #[tokio::test]
     async fn names_appear_when_a_server_joins_and_the_cursor_stays() {
         for (row, renamed) in [
-            ("# Recently Added", "Solaris"),
+            ("# Recently Added", "# Recently Added Movies"),
             ("Solaris", "Solaris"),
             ("# On Deck", "# On Deck · poemu"),
             ("[Movies]", "[Movies · poemu]"),
@@ -1125,7 +1149,6 @@ mod tests {
             ]
         );
         let rows = &app.stack[0].rows;
-        assert!(rows[1].shelf().is_none(), "the heading does not open");
         let Row::Item(both) = &rows[3] else {
             panic!("a film");
         };

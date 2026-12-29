@@ -180,6 +180,10 @@ impl App {
                 },
             ) => {
                 let (server, title, key) = (*server, row.label(), key.clone());
+                if server == NOBODY {
+                    let source = Source::AddedEverywhere(key.as_str().into());
+                    return self.list_everywhere(title, source);
+                }
                 let sessions = self.server(server).map(Server::sessions_listing);
                 let source = if sessions.as_ref() == Some(&key) {
                     Source::Sessions
@@ -192,6 +196,9 @@ impl App {
                 server, key, title, ..
             }) => {
                 let (server, key, title) = (*server, key.clone(), title.clone());
+                if server == NOBODY {
+                    return self.list_everywhere(title, Source::Everywhere(key));
+                }
                 self.open_library(server, title, key, PAGE_SIZE);
             }
             Some(Row::Server {

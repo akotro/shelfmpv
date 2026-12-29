@@ -215,6 +215,8 @@ pub struct Section {
     pub id: String,
     pub title: String,
     pub kind: String,
+    /// Its titles are the owner's own, not ones that other servers could have.
+    pub home_videos: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -271,6 +273,8 @@ pub struct Item {
     pub path: Option<String>,
     pub kind: Option<String>,
     pub title: Option<String>,
+    /// What to sort by, where that is not the title.
+    pub sort_title: Option<String>,
     pub summary: Option<String>,
 
     pub parent_id: Option<String>,

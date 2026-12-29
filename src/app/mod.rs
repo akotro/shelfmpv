@@ -6,7 +6,9 @@ use tokio::task::JoinSet;
 
 use crate::cast;
 use crate::details::{Detail, Details};
-use crate::event::{Epoch, HomePart, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
+use crate::event::{
+    Epoch, HomePart, Load, Menu, Msg, Narrowing, PerServer, Playback, Refine, Source,
+};
 use crate::media::{
     fold, Choice, Facet, Item, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
 };
@@ -602,6 +604,9 @@ impl App {
             Source::Servers => self.open_servers(),
             Source::Quality => self.open_quality(),
             Source::Search(query) => self.search(query),
+            source @ (Source::Everywhere(_) | Source::AddedEverywhere(_)) => {
+                self.list_everywhere(title, source)
+            }
             Source::Section(section) => self.open_library(server, title, section, size),
             source @ (Source::Children(_)
             | Source::Listing(_)
@@ -759,6 +764,11 @@ impl App {
                 self.place(Screen::new(from, title, source, rows, total));
             }
             Load::Found { query, answers } => self.found(query, answers),
+            Load::Listed {
+                title,
+                source,
+                answers,
+            } => self.listed(title, source, answers),
             Load::Menu {
                 title,
                 source,
@@ -1033,6 +1043,7 @@ pub async fn pump(
 
 mod all;
 use all::reach_all;
+mod everywhere;
 mod home;
 mod keys;
 mod mouse;

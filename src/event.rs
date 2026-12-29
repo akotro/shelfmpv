@@ -8,7 +8,7 @@ use crate::connect::Reaching;
 use crate::details::Detail;
 use crate::media::events::News;
 use crate::media::{
-    Choice, Facet, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
+    Choice, Facet, Item, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
 };
 use crate::playback::Kind;
 use crate::plex::timeline::Slot;
@@ -17,6 +17,9 @@ use crate::server::Server;
 use crate::state::PlexServer;
 
 const TICK: Duration = Duration::from_millis(250);
+
+/// Something from each of several servers, or from each of their libraries.
+pub(crate) type PerServer<T> = Vec<(ServerId, T)>;
 
 pub enum Msg {
     Input(Event),
@@ -176,6 +179,10 @@ pub enum Source {
     Listing(Listing),
     Playlist(String),
     Search(String),
+    /// Every library of this kind on every server, as one list.
+    Everywhere(String),
+    /// What is behind every server's shelf of this name, as one list.
+    AddedEverywhere(String),
     Quality,
     Servers,
     Sessions,
@@ -217,7 +224,13 @@ pub enum Load {
     /// What each server in use found, or why it did not say.
     Found {
         query: String,
-        answers: Vec<(ServerId, Result<Vec<Shelf>, String>)>,
+        answers: PerServer<Result<Vec<Shelf>, String>>,
+    },
+    /// Every item of each library or shelf that was asked, or why it did not say.
+    Listed {
+        title: String,
+        source: Source,
+        answers: PerServer<Result<Vec<Item>, String>>,
     },
     Menu {
         title: String,

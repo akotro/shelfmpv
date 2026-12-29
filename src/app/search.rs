@@ -35,52 +35,71 @@ impl App {
         });
     }
 
-    pub(super) fn found(
+    pub(super) fn found(&mut self, query: String, answers: PerServer<Result<Vec<Shelf>, String>>) {
+        let Some((arrived, missing)) = self.arrived("search", answers) else {
+            return;
+        };
+        let found: Vec<Shelf> = (arrived.into_iter())
+            .flat_map(|(id, shelves)| {
+                shelves.into_iter().map(move |shelf| Shelf {
+                    items: owned_by(id, shelf.items).collect(),
+                    ..shelf
+                })
+            })
+            .collect();
+        let copies = found.iter().flat_map(|shelf| shelf.items.clone()).collect();
+        let rows: Vec<Row> = (merged(found).into_iter())
+            .flat_map(|shelf| {
+                let title = shelf.title.as_deref().unwrap_or("Results");
+                let items = shelf.items.into_iter().map(Row::Item).collect();
+                under(title, None, None, items)
+            })
+            .collect();
+        let total = rows.len() as i64;
+        let title = format!("Search: {query}");
+        let mut screen = Screen::new(NOBODY, title, Source::Search(query), rows, total);
+        screen.copies = copies;
+        screen.missing = self.names_of(&missing);
+        self.place(screen);
+    }
+
+    /// What was answered, and the servers with an answer missing. Nothing if all are, which is
+    /// said on the screen that was asked again, or else on the status line.
+    pub(super) fn arrived<T>(
         &mut self,
-        query: String,
-        answers: Vec<(ServerId, Result<Vec<Shelf>, String>)>,
-    ) {
-        let mut answered = false;
-        let mut found = Vec::new();
+        what: &str,
+        answers: PerServer<Result<T, String>>,
+    ) -> Option<(PerServer<T>, Vec<ServerId>)> {
+        let mut arrived = Vec::new();
         let (mut missing, mut errors) = (Vec::new(), Vec::new());
         for (id, answer) in answers {
             match answer {
-                Ok(shelves) => {
-                    answered = true;
-                    found.extend(shelves.into_iter().map(|shelf| Shelf {
-                        items: owned_by(id, shelf.items).collect(),
-                        ..shelf
-                    }));
-                }
+                Ok(answer) => arrived.push((id, answer)),
                 Err(error) => {
                     let name = self.name_of(id).unwrap_or_default();
-                    tracing::warn!("search on {name}: {error}");
-                    missing.push(name.to_string());
+                    tracing::warn!("{what} on {name}: {error}");
+                    missing.push(id);
                     errors.push(error);
                 }
             }
         }
-        if answered {
-            let copies = found.iter().flat_map(|shelf| shelf.items.clone()).collect();
-            let rows: Vec<Row> = (merged(found).into_iter())
-                .flat_map(|shelf| {
-                    let title = shelf.title.as_deref().unwrap_or("Results");
-                    let items = shelf.items.into_iter().map(Row::Item).collect();
-                    under(title, None, None, items)
-                })
-                .collect();
-            let total = rows.len() as i64;
-            let title = format!("Search: {query}");
-            let mut screen = Screen::new(NOBODY, title, Source::Search(query), rows, total);
-            screen.copies = copies;
-            screen.missing = missing;
-            self.place(screen);
-        } else if let Some(old) = (self.stack.iter_mut()).find(|old| Some(old.id) == self.again) {
-            old.missing = missing;
-        } else {
-            let (names, errors) = (missing.join(", "), errors.join(", "));
-            self.status = Some(format!("search failed on {names} - {errors}"));
+        missing.dedup();
+        if !arrived.is_empty() || missing.is_empty() {
+            return Some((arrived, missing));
         }
+        let names = self.names_of(&missing);
+        if let Some(old) = (self.stack.iter_mut()).find(|old| Some(old.id) == self.again) {
+            old.missing = names;
+        } else {
+            let (names, errors) = (names.join(", "), errors.join(", "));
+            self.status = Some(format!("{what} failed on {names} - {errors}"));
+        }
+        None
+    }
+
+    pub(super) fn names_of(&self, servers: &[ServerId]) -> Vec<String> {
+        let names = servers.iter().filter_map(|id| self.name_of(*id));
+        names.map(String::from).collect()
     }
 }
 
@@ -103,7 +122,7 @@ fn merged(shelves: Vec<Shelf>) -> Vec<Shelf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::all::tests::{choosing_all, home_settles, joined};
     use super::super::fixtures::*;
     use super::*;
@@ -135,14 +154,16 @@ mod tests {
         mock
     }
 
-    async fn answer(mock: &MockServer, at: &str, body: &str) {
+    pub(in crate::app) async fn answer(mock: &MockServer, at: &str, body: &str) {
         Mock::given(path(at))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(mock)
             .await;
     }
 
-    async fn asking(servers: &[(&str, &MockServer)]) -> (App, mpsc::Receiver<Msg>) {
+    pub(in crate::app) async fn asking(
+        servers: &[(&str, &MockServer)],
+    ) -> (App, mpsc::Receiver<Msg>) {
         let (mut app, mut rx) = choosing_all(&["a", "b", "c"]);
         for (id, mock) in servers {
             app.handle(joined(0, id, &mock.uri()));
@@ -158,13 +179,13 @@ mod tests {
         home_settles(app, rx).await;
     }
 
-    fn select(app: &mut App, label: &str) {
+    pub(in crate::app) fn select(app: &mut App, label: &str) {
         let at = labels(app).iter().position(|shown| shown == label);
         let screen = app.stack.last_mut().expect("a screen");
         screen.select_near(at.expect("on screen"));
     }
 
-    fn offset(screen: &Screen, title: &str) -> Option<i64> {
+    pub(in crate::app) fn offset(screen: &Screen, title: &str) -> Option<i64> {
         let mut rows = screen.rows.iter();
         rows.find_map(|row| match row {
             Row::Item(item) if item.title.as_deref() == Some(title) => Some(item.offset_ms),
@@ -261,10 +282,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_server_missing_from_the_results_is_named_beside_the_title() {
+    async fn every_server_missing_from_the_results_is_named_whatever_else_the_header_holds() {
         let (mut app, _rx) = choosing_all(&["a", "b", "c"]);
         app.servers[0].name = Some("Home Plex".into());
         app.servers[1].name = Some("Plex".into());
+        app.handle(Msg::Loaded(Box::new(library_load())));
+        app.stack[0].title = "Recently Added in Movies · Home Plex".into();
+        let warning = "slow".to_string();
+        (app.logs).record(crate::logging::Record::said(
+            tracing::Level::WARN,
+            "",
+            warning,
+        ));
         let error = format!("GET /hubs/search?query={}", "sol".repeat(40));
         let answers = vec![
             (ServerId(0), Err(error.clone())),
@@ -281,8 +310,10 @@ mod tests {
             .unwrap();
         let drawn = terminal.backend().to_string();
         assert!(drawn.contains("Solaris"), "{drawn}");
-        let title = "Search: sol, without Home Plex, Plex ";
-        assert!(drawn.contains(title), "{drawn}");
+        let header = drawn.lines().next().expect("a header");
+        assert!(header.contains("⚠ 1 L"), "{header}");
+        let named = "all servers without Home Plex, Plex (plex)";
+        assert!(header.contains(named), "{header}");
     }
 
     #[tokio::test]

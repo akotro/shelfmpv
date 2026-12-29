@@ -88,14 +88,15 @@ declares a test-only fixtures module thirty lines above its own tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 1132 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/mod.rs` | 1143 | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
-| `src/app/home.rs` | 214 | Assembling the home screen from three fetches per server |
-| `src/app/keys.rs` | 239 | What a keypress does, and the two prompts that swallow keys |
+| `src/app/home.rs` | 237 | Assembling the home screen from three fetches per server |
+| `src/app/keys.rs` | 246 | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | 412 | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | 93 | Doing as a controller asks, by the route a keypress takes |
-| `src/app/search.rs` | 104 | Searching every Plex server at once, as one list |
+| `src/app/search.rs` | 123 | Searching every Plex server at once, as one list |
+| `src/app/everywhere.rs` | 109 | A kind of library, or what was recently added, on every server as one list |
 | `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
 | `src/screen.rs` | 364 | One list: its rows, its filter, its cursor |
@@ -106,7 +107,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/ui/theme.rs` | 10 | Colours |
 | `src/logging.rs` | 244 | Where logs go, and the recent ones the log pane reads |
 | `src/server.rs` | 255 | `Server`: a server in use, either kind, and every verb asked of it |
-| `src/media/mod.rs` | 550 | The neutral model: what is browsed and played, in no one server's words |
+| `src/media/mod.rs` | 554 | The neutral model: what is browsed and played, in no one server's words |
 | `src/media/progress.rs` | 66 | A position and a state, which is all either server wants told |
 | `src/media/events.rs` | 32 | What a change feed amounts to, and the quiet window per kind |
 | `src/playback/mod.rs` | 37 | Re-exports, and telling a quit player from a broken one |
@@ -122,14 +123,14 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/playback/fixtures.rs` | 212 | Test helpers shared by the `playback` modules |
 | `src/mpv.rs` | 455 | Spawning mpv and its JSON IPC socket |
 | `src/plex/client.rs` | 872 | HTTP to plex.tv and to a Plex server |
-| `src/plex/wire.rs` | 655 | Plex's wire shapes, and how they become `media` |
+| `src/plex/wire.rs` | 659 | Plex's wire shapes, and how they become `media` |
 | `src/plex/de.rs` | 67 | Deserialisation helpers for Plex's loose typing |
 | `src/plex/auth.rs` | 87 | PIN login flow |
 | `src/plex/discover.rs` | 48 | Finding the chosen server, or all of them: where each last answered, else via plex.tv |
 | `src/plex/timeline.rs` | 64 | The progress-reporting request |
 | `src/plex/events.rs` | 122 | The server's change feed, and what is worth waking up for |
-| `src/jellyfin/client.rs` | 618 | HTTP to a Jellyfin server, and browsing it |
-| `src/jellyfin/wire.rs` | 695 | Jellyfin's JSON, and how it becomes `media` |
+| `src/jellyfin/client.rs` | 626 | HTTP to a Jellyfin server, and browsing it |
+| `src/jellyfin/wire.rs` | 696 | Jellyfin's JSON, and how it becomes `media` |
 | `src/jellyfin/auth.rs` | 193 | Signing in: QuickConnect, a password, or an API key |
 | `src/jellyfin/lan.rs` | 45 | Finding servers on the local network, for a viewer who named none |
 | `src/jellyfin/menus.rs` | 267 | Orderings, facets and letters over a library |
@@ -147,7 +148,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
 | `src/connect.rs` | 183 | Reaching the server in use, whichever kind it is, or all Plex servers |
-| `src/event.rs` | 297 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 310 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
@@ -249,8 +250,8 @@ are told apart by a `Key`: the server and the id. What says that two servers hav
 title is Plex's `guid`, and `media::fold` makes one row of them. Opening a row asks the
 row's server, and so do its details, poster, marks and playback. Paging, refreshing,
 sorting and filtering ask the screen's. A change of quality asks the one playback came
-from, which its `Epoch` names. Home and, with all Plex servers chosen, search ask every
-server that is connected. A controller can name the server to play from (see
+from, which its `Epoch` names. Home and, with all Plex servers chosen, search and the merged
+libraries ask every server that is connected. A controller can name the server to play from (see
 [Casting](#casting)). One that names none asks the primary (`App::primary`), and the status line
 says so if it is not connected. Work that is no server's, such as listing them or switching,
 goes through `App::run`, which `spawn` is built on, so it needs none to be connected.
@@ -304,15 +305,17 @@ With several servers the layout follows the list and never the order of arrival:
 Playing for each server the account owns, since shared ones refuse to say, one Continue
 Watching sorted by when each item was last played, with each title once, one Recently Added
 shelf each for movies, TV and music, the other shelves server by server, one Libraries
-heading, then a Playlists heading per server. Headings and libraries that belong to one
-server carry its name, and so does a failure on the status line. The names are added when
+heading, then a Playlists heading per server. If at least two libraries hold films, "All Movies"
+leads the Libraries, and the same goes for "All TV Shows" and "All Music". Headings and
+libraries that belong to one server carry its name, and so does a failure on the status line. The names are added when
 home is built, since a server can join after the others have answered, and a heading is
 recognised by its title and server without the name. With one server nothing is named,
 sorted or folded, and Continue Watching stays where that server puts it.
 
 The Recently Added shelves are recognised by their `context`, and `hide_shelves` applies to
 each server's own before they are merged. Titles are folded, sorted by when the leading copy
-was added and only then cut to 12. Their headings belong to no server, so they do not open.
+was added and only then cut to 12. Their headings belong to no server (`NOBODY`) and open the
+whole of what is behind those shelves.
 
 A folded row is one copy of the title and the keys of the others (`Item::copies`). In
 Continue Watching the copy played last leads, in Recently Added the one on the server
@@ -327,10 +330,20 @@ Searching all Plex servers (`src/app/search.rs`) waits 5 seconds for each at onc
 screen that belongs to no server (`NOBODY`). It has one shelf per type of result, in the
 order of the first server that has the type, sorted by Plex's `score` and then folded. The
 servers that failed or were too slow are kept with the screen (`Screen::missing`) and drawn
-beside its title, and their errors go to the log. If none answered, a screen being refreshed
-keeps its rows and names them all. A new search opens none, and the status line names every
+in the right half of the header, which long breadcrumbs cannot push out, and their errors go to
+the log. If none answered, a screen being refreshed keeps its rows and names them all. A new search opens none, and the status line names every
 server before any error, since it is cut at the width of the terminal. `Screen::copies` keeps every copy apart, as
 `HomeRows` does for home, so that a mark that fails can give each back its own state.
+
+"All Movies" and the like (`src/app/everywhere.rs`) are such a screen too. Every library of the
+kind is read whole, in pages of 500 and all at once, and nothing is shown until each has answered
+or failed. The copies are folded, the one on the server listed first leading, and sorted by
+`titleSort`, or the title without one, ignoring case. Libraries of home videos are left out. A
+Recently Added heading reads the lists its servers' shelves open (`Shelf::key`) in the same way,
+newest first. Plex mixes shows, seasons and episodes there and dates them by what is new in them, so
+no listing of a library would hold the same rows. Which libraries and shelves to ask comes from
+`HomeRows` each time (`App::parts`). A server with a library that failed is named as in a search,
+and when the list was asked again the rows it had are kept, from `Screen::copies`.
 
 With several servers, what a refresh brings does not clear the status line, or a mark that
 failed on one copy would vanish when the list is fetched again. Asking for the refresh
@@ -528,8 +541,8 @@ names the server it is from.
 
 `App::catch_up_with` asks only that server again: for its part of home, and for the open
 screen if that is the server's or has a row with a copy there (`Item::keys`). Only its
-descriptions are dropped from the cache (`Bounded::forget`). A search over all servers with
-such a row is asked again as a whole. A finished playback or a mark still asks every server
+descriptions are dropped from the cache (`Bounded::forget`). A search or library over all servers
+with such a row is asked again as a whole. A finished playback or a mark still asks every server
 (`App::catch_up`).
 
 The two kinds are sorted apart because they are worth different treatment.

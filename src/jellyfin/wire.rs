@@ -498,6 +498,7 @@ impl From<Item> for media::Item {
             queue_id: None,
             kind,
             title: wire.name,
+            sort_title: None,
             summary: wire.overview,
             parent_id,
             parent_title,

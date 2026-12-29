@@ -131,6 +131,7 @@ impl Container {
                     id: dir.key?,
                     title: dir.title.unwrap_or_else(|| "Untitled".into()),
                     kind: dir.kind.unwrap_or_default(),
+                    home_videos: dir.agent.as_deref() == Some("tv.plex.agents.none"),
                 })
             })
             .collect()
@@ -245,6 +246,8 @@ struct Metadata {
     kind: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     title: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    title_sort: Option<String>,
     #[serde(default, deserialize_with = "de::opt_string")]
     summary: Option<String>,
 
@@ -371,6 +374,7 @@ impl From<Metadata> for media::Item {
             path: wire.key,
             kind: wire.kind,
             title: wire.title,
+            sort_title: wire.title_sort,
             summary: wire.summary,
             parent_id: wire.parent_rating_key,
             parent_title: wire.parent_title,
