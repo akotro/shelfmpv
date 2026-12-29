@@ -14,6 +14,26 @@ struct WatchState {
 }
 
 impl WatchState {
+    fn of(item: &Item) -> Self {
+        Self {
+            offset_ms: item.offset_ms,
+            play_count: item.play_count,
+            played_leaves: item.played_leaves,
+        }
+    }
+
+    fn marked(item: &Item, watched: bool) -> Self {
+        Self {
+            offset_ms: None,
+            play_count: Some(if watched {
+                item.play_count.unwrap_or(0).max(1)
+            } else {
+                0
+            }),
+            played_leaves: item.leaves.map(|total| if watched { total } else { 0 }),
+        }
+    }
+
     fn apply(self, item: &mut Item) {
         item.offset_ms = self.offset_ms;
         item.play_count = self.play_count;
@@ -131,7 +151,10 @@ impl App {
     pub(super) fn mark_progress(&mut self, key: Key, position_ms: i64, duration_ms: i64) {
         self.marks.remove(&key);
         let finished = duration_ms > 0 && position_ms * 100 >= duration_ms * 90;
-        self.update_item(&key, |item| {
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed();
+        let now = now.ok().map(|since| since.as_secs() as i64);
+        self.update_copy(&key, |item| {
+            item.last_played_at = now;
             if finished {
                 item.offset_ms = None;
                 item.play_count = Some(item.play_count.unwrap_or(0) + 1);
@@ -145,82 +168,98 @@ impl App {
         let Some(Row::Item(item)) = self.stack.last().and_then(Screen::selected) else {
             return;
         };
-        let Some(key) = item.key() else {
+        if item.id.is_none() {
             self.status = Some("item has no ratingKey".into());
             return;
-        };
-        let Some(server) = self.server(item.server).cloned() else {
-            return;
-        };
-        let title = item.display_title();
+        }
+        let item = item.clone();
 
-        let before = WatchState {
-            offset_ms: item.offset_ms,
-            play_count: item.play_count,
-            played_leaves: item.played_leaves,
-        };
-        let desired = WatchState {
-            offset_ms: None,
-            play_count: Some(if watched {
-                item.play_count.unwrap_or(0).max(1)
-            } else {
-                0
-            }),
-            played_leaves: item.leaves.map(|total| if watched { total } else { 0 }),
-        };
-        self.update_item(&key, |item| desired.apply(item));
+        let mut writes = JoinSet::new();
+        let mut marks = Vec::new();
+        for key in item.keys() {
+            let Some(server) = self.server(key.server).cloned() else {
+                continue;
+            };
+            // A folded row may already show a mark that went to another copy.
+            let copy = match item.copies.is_empty() {
+                true => &item,
+                false => self.kept(&key).unwrap_or(&item),
+            };
+            let before = WatchState::of(copy);
+            let desired = WatchState::marked(copy, watched);
+            self.items_mut()
+                .filter(|item| item.stands_for(&key))
+                .for_each(|item| WatchState::marked(item, watched).apply(item));
+
+            let previous = self.marks.remove(&key);
+            let (done, confirmed) = oneshot::channel();
+            marks.push((key.clone(), confirmed));
+            let title = item.display_title();
+            writes.spawn(async move {
+                // Only edits to the same item wait for each other. A failed edit passes
+                // on the last confirmed state, not the optimistic one on screen.
+                let before = match previous {
+                    Some(mark) => mark.confirmed.await.unwrap_or(before),
+                    None => before,
+                };
+                let error = server
+                    .mark(&key.id, watched)
+                    .await
+                    .err()
+                    .map(|e| format!("{title}: {e:#}"));
+                let _ = done.send(if error.is_some() { before } else { desired });
+                (key, error)
+            });
+        }
 
         let tx = self.tx.clone();
-        let previous = self.marks.remove(&key);
-        let (done, confirmed) = oneshot::channel();
-        let marked = key.clone();
         let task = self.writes.spawn(async move {
-            // Only edits to the same item wait for each other. A failed edit passes
-            // on the last confirmed state, not the optimistic one on screen.
-            let before = match previous {
-                Some(mark) => mark.confirmed.await.unwrap_or(before),
-                None => before,
-            };
-            let error = server
-                .mark(&marked.id, watched)
-                .await
-                .err()
-                .map(|e| format!("{title}: {e:#}"));
-            let _ = done.send(if error.is_some() { before } else { desired });
-            let _ = tx
-                .send(Msg::Marked {
-                    key: marked,
-                    task: tokio::task::id(),
-                    error,
-                })
-                .await;
+            let copies = writes.join_all().await;
+            let task = tokio::task::id();
+            let _ = tx.send(Msg::Marked { task, copies }).await;
         });
-        self.marks.insert(
-            key,
-            PendingMark {
-                task: task.id(),
-                confirmed,
-            },
-        );
-    }
-
-    pub(super) fn marked(&mut self, key: Key, task: tokio::task::Id, error: Option<String>) {
-        let Some(mark) = self.marks.get_mut(&key).filter(|mark| mark.task == task) else {
-            return;
-        };
-        let confirmed = mark.confirmed.try_recv();
-        self.marks.remove(&key);
-        if let Some(error) = error {
-            self.status = Some(error);
-            if let Ok(confirmed) = confirmed {
-                self.update_item(&key, |item| confirmed.apply(item));
-            }
-        } else {
-            self.catch_up();
+        for (key, confirmed) in marks {
+            let task = task.id();
+            self.marks.insert(key, PendingMark { task, confirmed });
         }
     }
 
-    pub(super) fn update_item(&mut self, key: &Key, edit: impl Fn(&mut Item)) {
+    pub(super) fn marked(&mut self, task: tokio::task::Id, copies: Vec<(Key, Option<String>)>) {
+        let mut worked = false;
+        let mut errors = Vec::new();
+        for (key, error) in copies {
+            let Some(mark) = self.marks.get_mut(&key).filter(|mark| mark.task == task) else {
+                continue;
+            };
+            let confirmed = mark.confirmed.try_recv();
+            self.marks.remove(&key);
+            let Some(error) = error else {
+                worked = true;
+                continue;
+            };
+            errors.push(self.blaming(key.server, error));
+            if let Ok(confirmed) = confirmed {
+                self.update_copy(&key, |item| confirmed.apply(item));
+            }
+        }
+        if worked {
+            self.catch_up();
+        }
+        // Last, because catching up clears the status.
+        if !errors.is_empty() {
+            self.status = Some(errors.join(", "));
+        }
+    }
+
+    /// What home last heard of this copy, which a folded row may not show.
+    fn kept(&mut self, key: &Key) -> Option<&Item> {
+        let home = &mut self.servers.get_mut(key.server.0)?.home;
+        home.items_mut()
+            .find(|item| item.is(key))
+            .map(|item| &*item)
+    }
+
+    fn items_mut(&mut self) -> impl Iterator<Item = &mut Item> {
         let shown = self.stack.iter_mut().flat_map(|screen| &mut screen.rows);
         let shown = shown.filter_map(|row| match row {
             Row::Item(item) => Some(item),
@@ -228,10 +267,14 @@ impl App {
         });
         // Home is built again whenever a part of it arrives, from what each server last said.
         let kept = (self.servers.iter_mut()).flat_map(|known| known.home.items_mut());
-        for item in shown.chain(kept) {
-            if item.server == key.server && item.id.as_ref() == Some(&key.id) {
-                edit(item);
-            }
+        shown.chain(kept)
+    }
+
+    /// A folded row led by another copy is left to home, which may now put this one first.
+    fn update_copy(&mut self, key: &Key, edit: impl Fn(&mut Item)) {
+        self.items_mut().filter(|item| item.is(key)).for_each(edit);
+        if self.servers.len() > 1 {
+            self.rebuild_home(None);
         }
     }
 
@@ -549,7 +592,8 @@ mod tests {
             }
         }
         assert_eq!(results.len(), 2);
-        results.sort_by_key(|msg| matches!(msg, Msg::Marked { error: Some(_), .. }));
+        results
+            .sort_by_key(|msg| matches!(msg, Msg::Marked { copies, .. } if copies[0].1.is_some()));
         for msg in results {
             app.handle(msg);
         }
@@ -719,13 +763,10 @@ mod tests {
         let (mut app, rx) = test_app();
         let (other, _) = test_app();
         app.servers.extend(other.servers);
-        let [Load::ContinueWatching(films), ..] = home_loads() else {
-            unreachable!()
-        };
-        let mut rows: Vec<Row> = item_rows(ServerId::default(), films.items.clone()).collect();
-        rows.extend(item_rows(ServerId(1), films.items));
-        let first = ServerId::default();
-        app.stack = vec![Screen::new(first, "Home".into(), Source::Home, rows, 0)];
+        for server in [ServerId(0), ServerId(1)] {
+            let [films, ..] = home_loads();
+            app.apply(server, films);
+        }
         (app, rx)
     }
 
@@ -766,7 +807,15 @@ mod tests {
                 duration_ms: 1000,
             },
         ));
-        assert_eq!(offsets(&app), [Some(500), Some(300)]);
+        assert_eq!(
+            offsets(&app),
+            [Some(300), Some(500)],
+            "the last played leads"
+        );
+        let Row::Item(film) = &app.stack[0].rows[3] else {
+            panic!("a film");
+        };
+        assert_eq!(film.server, ServerId(1));
     }
 
     #[tokio::test]

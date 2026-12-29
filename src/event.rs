@@ -23,9 +23,9 @@ pub enum Msg {
     Loaded(Box<Load>),
     Failed(String),
     Marked {
-        key: Key,
         task: tokio::task::Id,
-        error: Option<String>,
+        /// Every copy that was written to, and what went wrong with it.
+        copies: Vec<(Key, Option<String>)>,
     },
     Playback(Epoch, Playback),
     Cast(cast::Remote),

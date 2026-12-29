@@ -68,12 +68,14 @@ impl App {
         !self.hides(&unnamed) && home.shelves.iter().all(|shelf| self.hides(shelf))
     }
 
-    pub(super) fn rebuild_home(&mut self, from: ServerId, arrived: HomePart) {
-        // While the first parts are still coming the cursor keeps its place on the screen,
-        // which is the top; after that it keeps to its row. Any one server is enough,
+    pub(super) fn rebuild_home(&mut self, arrived: Option<(ServerId, HomePart)>) {
+        // While the first parts are still coming the cursor stays at the top, unless the
+        // viewer moved it; after that it keeps to its row. Any one server is enough,
         // because another may never answer.
         let whole = self.servers.iter().any(|known| known.home.whole());
-        self.servers[from.0].home.answered.insert(arrived, true);
+        if let Some((from, part)) = arrived {
+            self.servers[from.0].home.answered.insert(part, true);
+        }
 
         let known = || (self.servers.iter().enumerate()).map(|(id, known)| (ServerId(id), known));
         let connected =
@@ -91,14 +93,15 @@ impl App {
             })
             .collect();
 
-        let mut watching: Vec<&Item> = known()
+        let mut watching: Vec<Item> = known()
             .filter(|(_, known)| self.continues(&known.home))
-            .flat_map(|(_, known)| &known.home.continue_watching)
+            .flat_map(|(_, known)| known.home.continue_watching.iter().cloned())
             .collect();
         if several {
             watching.sort_by_key(|item| std::cmp::Reverse(item.last_played_at));
+            watching = fold(watching);
         }
-        let watching = watching.into_iter().cloned().map(Row::Item).collect();
+        let watching = watching.into_iter().map(Row::Item).collect();
         let mut watching = under("Continue Watching", None, None, watching);
         if several || known().all(|(_, known)| known.home.continue_shelf().is_none()) {
             rows.append(&mut watching);
@@ -138,8 +141,8 @@ impl App {
         );
         if let Some(old) = self.stack.first() {
             home.succeed(old);
-            if let (false, Some(position)) = (whole, old.state.selected()) {
-                home.select_near(position);
+            if !whole && !old.touched {
+                home.select_first();
             }
         }
         match self.stack.first_mut() {
@@ -175,7 +178,8 @@ impl App {
 mod tests {
     use super::super::fixtures::*;
     use super::*;
-    use wiremock::matchers::path;
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use wiremock::matchers::{path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
@@ -745,6 +749,267 @@ mod tests {
             assert_eq!(app.screen().expect("opened").server, SECOND);
             assert_eq!(app.server_name(), Some("uwu"));
             press(&mut app, KeyCode::Esc);
+        }
+    }
+
+    const SHARED_FIRST: &str = r#"{"MediaContainer":{"Metadata":[
+        {"type":"movie","title":"Newest","ratingKey":"56","guid":"plex://movie/n","lastViewedAt":300},
+        {"type":"movie","title":"Solaris","ratingKey":"57","guid":"plex://movie/s",
+         "duration":1000,"viewOffset":100,"lastViewedAt":100}]}}"#;
+    const SHARED_SECOND: &str = r#"{"MediaContainer":{"Metadata":[
+        {"type":"movie","title":"Solaris","ratingKey":"8","guid":"plex://movie/s",
+         "duration":1000,"viewOffset":200,"lastViewedAt":200},
+        {"type":"movie","title":"Oldest","ratingKey":"57","guid":"plex://movie/o","lastViewedAt":50}]}}"#;
+
+    fn watching(server: ServerId, films: &str) -> Msg {
+        from(server, Load::ContinueWatching(page(films)))
+    }
+
+    /// Two servers with Solaris half watched on both, last played on the second.
+    fn sharing(first: Running, second: Running) -> Running {
+        let (mut app, rx) = beside(first, second);
+        for part in all_parts() {
+            app.handle(part);
+        }
+        app.handle(watching(ServerId::default(), SHARED_FIRST));
+        app.handle(watching(SECOND, SHARED_SECOND));
+        select(&mut app, "Solaris");
+        (app, rx)
+    }
+
+    fn solaris(app: &App) -> &Item {
+        match app.stack[0].selected() {
+            Some(Row::Item(item)) if item.title.as_deref() == Some("Solaris") => item,
+            _ => panic!("the cursor left Solaris"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_film_on_two_servers_is_one_row_led_by_the_copy_played_last() {
+        let (mut app, _rx) = sharing(test_app(), test_app());
+        assert_eq!(
+            labels(&app)[1..5],
+            ["# Continue Watching", "Newest", "Solaris", "Oldest"]
+        );
+        let film = solaris(&app);
+        assert_eq!((film.server, film.offset_ms), (SECOND, Some(200)));
+
+        let drawn = |app: &mut App| {
+            let backend = ratatui::backend::TestBackend::new(160, 30);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| crate::ui::draw::draw(frame, app))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        assert!(drawn(&mut app).contains("on poemu · uwu"));
+        press(&mut app, KeyCode::Up);
+        assert!(!drawn(&mut app).contains("on poemu"), "not folded");
+    }
+
+    #[tokio::test]
+    async fn one_server_with_the_same_film_twice_shows_it_twice() {
+        let (mut app, _rx) = test_app();
+        let twice = SHARED_FIRST.replace("plex://movie/n", "plex://movie/s");
+        app.handle(watching(ServerId::default(), &twice));
+        assert_eq!(labels(&app)[2..4], ["Newest", "Solaris"]);
+    }
+
+    #[tokio::test]
+    async fn the_cursor_stays_on_a_folded_row_when_another_copy_comes_to_lead_it() {
+        let (mut app, _rx) = beside(test_app(), test_app());
+        let mut parts = all_parts();
+        parts.truncate(3);
+        parts[0] = watching(ServerId::default(), SHARED_FIRST);
+        for part in parts {
+            app.handle(part);
+        }
+        select(&mut app, "Solaris");
+        assert_eq!(solaris(&app).server, ServerId::default());
+
+        app.handle(watching(SECOND, SHARED_SECOND));
+        assert_eq!(solaris(&app).server, SECOND, "a server came late");
+
+        let newer = SHARED_FIRST.replace(":100}", ":400}");
+        app.handle(watching(ServerId::default(), &newer));
+        assert_eq!(solaris(&app).server, ServerId::default(), "refreshed");
+        assert_eq!(selected(&app), labels(&app)[2], "at the top");
+
+        let gone = r#"{"MediaContainer":{}}"#;
+        app.handle(watching(ServerId::default(), gone));
+        assert_eq!(solaris(&app).server, SECOND, "the leading copy went");
+    }
+
+    async fn marking(ids: &[&str]) -> MockServer {
+        let mock = serving(r#"{"MediaContainer":{}}"#).await;
+        for id in ids {
+            Mock::given(path("/:/scrobble"))
+                .and(query_param("key", *id))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1..)
+                .mount(&mock)
+                .await;
+        }
+        mock
+    }
+
+    async fn marked(app: &mut App, rx: &mut mpsc::Receiver<Msg>) {
+        press(app, KeyCode::Char('w'));
+        assert!(solaris(app).is_watched(), "at once");
+        settle(app, rx, "the marks", |app| app.marks.is_empty()).await;
+    }
+
+    #[tokio::test]
+    async fn a_mark_on_a_folded_row_reaches_every_copy() {
+        let (first, second) = (marking(&["57"]).await, marking(&["8"]).await);
+        let (mut app, mut rx) = sharing(app_against(&first), app_against(&second));
+        marked(&mut app, &mut rx).await;
+        assert_eq!(app.status, None);
+        assert_eq!(app.pending, 6, "home is asked for once");
+        for known in &mut app.servers {
+            let mut films = known.home.continue_watching.iter();
+            let film = films.find(|item| item.title.as_deref() == Some("Solaris"));
+            assert!(film.expect("the film").is_watched());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mark_that_fails_on_one_server_is_reported_and_kept_on_the_other() {
+        let (none, on_first, on_second): (&[&str], &[&str], &[&str]) = (&[], &["57"], &["8"]);
+        for (first, second, failing, shown) in [
+            (on_first, none, "uwu", (false, Some(200))),
+            (none, on_second, "poemu", (true, None)),
+        ] {
+            let (first, second) = (marking(first).await, marking(second).await);
+            let (mut app, mut rx) = sharing(app_against(&first), app_against(&second));
+            marked(&mut app, &mut rx).await;
+
+            let film = solaris(&app);
+            assert_eq!((film.is_watched(), film.offset_ms), shown, "{failing}");
+            let watched = [ServerId(0), SECOND].map(|server| {
+                let mut films = app.servers[server.0].home.continue_watching.iter();
+                let film = films.find(|item| item.title.as_deref() == Some("Solaris"));
+                film.expect("the film").is_watched()
+            });
+            assert_eq!(watched, [failing == "uwu", failing == "poemu"]);
+
+            settle(&mut app, &mut rx, "home", |app| app.pending == 0).await;
+            let status = app.status.clone().expect("a failure");
+            assert!(
+                status.starts_with(&format!("{failing}: Solaris: ")),
+                "{status}"
+            );
+            assert!(!status.contains(", "), "only the one: {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_mark_of_one_copy_gives_a_folded_row_back_what_it_showed() {
+        let first = marking(&[]).await;
+        let (mut app, mut rx) = sharing(app_against(&first), test_app());
+        let library = item_rows(ServerId::default(), page(SHARED_FIRST).items).collect();
+        let source = Source::Section("1".into());
+        app.place(Screen::new(
+            ServerId::default(),
+            "Movies".into(),
+            source,
+            library,
+            2,
+        ));
+        press(&mut app, KeyCode::Down);
+        marked(&mut app, &mut rx).await;
+        assert_eq!(solaris(&app).offset_ms, Some(200));
+    }
+
+    #[tokio::test]
+    async fn a_failed_mark_does_not_restore_what_an_earlier_one_only_showed() {
+        let (first, second) = (marking(&["57"]).await, marking(&[]).await);
+        let (mut app, mut rx) = sharing(app_against(&first), app_against(&second));
+        let promoted = PROMOTED.replace(r#""ratingKey":"9""#, r#""ratingKey":"57""#);
+        app.handle(from(
+            ServerId::default(),
+            Load::Promoted(shelves(&promoted)),
+        ));
+        select(&mut app, "# Recently Added · poemu");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('w'));
+
+        select(&mut app, "Solaris");
+        marked(&mut app, &mut rx).await;
+        let film = solaris(&app);
+        assert_eq!((film.server, film.offset_ms), (SECOND, Some(200)));
+        assert!(!film.is_watched());
+    }
+
+    #[tokio::test]
+    async fn the_copy_just_played_leads_its_row_at_once() {
+        for (position_ms, watched, offset_ms) in [(700, false, Some(700)), (1900, true, None)] {
+            let (mut app, _rx) = sharing(test_app(), test_app());
+            let longer = SHARED_FIRST.replace("1000", "2000");
+            app.handle(watching(ServerId::default(), &longer));
+            app.handle(Msg::Playback(
+                Epoch::default(),
+                Playback::Advanced {
+                    id: "57".into(),
+                    position_ms,
+                    duration_ms: 2000,
+                },
+            ));
+            let film = solaris(&app);
+            assert_eq!(film.key(), Some(Key::on_first("57")));
+            assert_eq!((film.offset_ms, film.duration_ms), (offset_ms, Some(2000)));
+            assert_eq!(film.is_watched(), watched);
+            assert_eq!(selected(&app), labels(&app)[2], "the newest of all");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cursor_moved_while_home_loads_stays_on_its_row() {
+        let newer = SHARED_SECOND.replace(":200}", ":400}");
+        let newest = r#"{"MediaContainer":{"Metadata":[
+            {"type":"movie","title":"Alien","ratingKey":"3","guid":"plex://movie/a","lastViewedAt":600},
+            {"type":"movie","title":"Solaris","ratingKey":"4","guid":"plex://movie/s","lastViewedAt":500}]}}"#;
+        let click = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        });
+        let down = Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        for input in [down, click] {
+            let (mut app, _rx) = beside(beside(test_app(), test_app()), test_app());
+            app.handle(watching(ServerId::default(), SHARED_FIRST));
+            app.hits.list = ratatui::layout::Rect::new(0, 0, 80, 20);
+            app.handle(Msg::Input(input));
+            app.handle(watching(SECOND, &newer));
+            assert_eq!(solaris(&app).server, SECOND);
+            app.handle(watching(ServerId(2), newest));
+            assert_eq!(
+                solaris(&app).server,
+                ServerId(2),
+                "it was sorted to the top"
+            );
+        }
+
+        let filter = |text: &str| text.chars().map(KeyCode::Char).collect();
+        let cancelled = vec![KeyCode::Char('/'), KeyCode::Esc];
+        for (before, keys, after, row) in [
+            (0, vec![KeyCode::Down], &[1][..], "Newest"),
+            (0, vec![KeyCode::End], &[1], "# Playlists"),
+            (0, filter("/est"), &[1], "Oldest"),
+            // Nothing matches until the first reply.
+            (2, filter("/l"), &[0, 1], "Oldest"),
+            (2, cancelled, &[0], "Undated"),
+        ] {
+            let (mut app, _rx) = test_app();
+            app.handle(all_parts().remove(before));
+            for key in &keys {
+                press(&mut app, *key);
+            }
+            for part in after {
+                app.handle(all_parts().remove(*part));
+            }
+            assert_eq!(selected(&app), row, "with one server, after {keys:?}");
         }
     }
 }

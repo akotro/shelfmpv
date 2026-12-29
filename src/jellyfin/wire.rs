@@ -493,6 +493,8 @@ impl From<Item> for media::Item {
             server: media::ServerId::default(),
             path: wire.id.as_ref().map(|id| format!("/Items?ids={id}")),
             id: wire.id,
+            guid: None,
+            copies: Vec::new(),
             queue_id: None,
             kind,
             title: wire.name,

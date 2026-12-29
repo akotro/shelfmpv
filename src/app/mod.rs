@@ -8,7 +8,7 @@ use crate::cast;
 use crate::details::{Detail, Details};
 use crate::event::{Epoch, HomePart, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
 use crate::media::{
-    Choice, Facet, Item, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
+    fold, Choice, Facet, Item, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
 };
 use crate::playback::{self, Kind};
 use crate::plex::timeline::Slot;
@@ -155,6 +155,18 @@ impl App {
         self.name_of(id).filter(|_| self.servers.len() > 1)
     }
 
+    /// The servers that have the title of a folded row.
+    pub fn sharing(&self, item: &Item) -> Vec<&str> {
+        if item.copies.is_empty() {
+            return Vec::new();
+        }
+        (0..self.servers.len())
+            .map(ServerId)
+            .filter(|id| item.keys().any(|key| key.server == *id))
+            .filter_map(|id| self.name_of(id))
+            .collect()
+    }
+
     fn blaming(&self, id: ServerId, error: String) -> String {
         match self.name_among_several(id) {
             Some(name) => format!("{name}: {error}"),
@@ -273,7 +285,7 @@ impl App {
                 self.pending = self.pending.saturating_sub(1);
                 self.status = Some(error);
             }
-            Msg::Marked { key, task, error } => self.marked(key, task, error),
+            Msg::Marked { task, copies } => self.marked(task, copies),
             Msg::Playback(epoch, playback) => self.on_playback(epoch, playback),
             Msg::Cast(remote) => self.on_cast(remote),
             Msg::Poster { round, .. } if round != self.posters.round() => {}
@@ -615,15 +627,15 @@ impl App {
         match load {
             Load::ContinueWatching(page) => {
                 self.servers[from.0].home.continue_watching = owned_by(from, page.items).collect();
-                self.rebuild_home(from, HomePart::ContinueWatching);
+                self.rebuild_home(Some((from, HomePart::ContinueWatching)));
             }
             Load::Promoted(shelves) => {
                 self.servers[from.0].home.keep_shelves(from, shelves);
-                self.rebuild_home(from, HomePart::Shelves);
+                self.rebuild_home(Some((from, HomePart::Shelves)));
             }
             Load::Libraries(sections) => {
                 self.servers[from.0].home.libraries = sections;
-                self.rebuild_home(from, HomePart::Libraries);
+                self.rebuild_home(Some((from, HomePart::Libraries)));
             }
             Load::Missing(part, error) => {
                 self.servers[from.0].home.missed(part);

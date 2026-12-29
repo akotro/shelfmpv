@@ -235,6 +235,8 @@ impl From<Hub> for media::Shelf {
 struct Metadata {
     #[serde(default, deserialize_with = "de::opt_string")]
     rating_key: Option<String>,
+    #[serde(default, deserialize_with = "de::opt_string")]
+    guid: Option<String>,
     #[serde(default, rename = "playQueueItemID", deserialize_with = "de::opt_i64")]
     play_queue_item_id: Option<i64>,
     #[serde(default, deserialize_with = "de::opt_string")]
@@ -361,6 +363,8 @@ impl From<Metadata> for media::Item {
         Self {
             server: media::ServerId::default(),
             id: wire.rating_key,
+            guid: wire.guid,
+            copies: Vec::new(),
             queue_id: wire.play_queue_item_id.map(|id| id.to_string()),
             path: wire.key,
             kind: wire.kind,

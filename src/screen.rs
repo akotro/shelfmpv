@@ -115,7 +115,7 @@ impl Row {
     fn is_same(&self, other: &Row) -> bool {
         match (self, other) {
             (Row::Item(a), Row::Item(b)) if a.id.is_some() => {
-                (a.server, &a.id) == (b.server, &b.id)
+                a.keys().any(|key| b.stands_for(&key))
             }
             (
                 Row::Section {
@@ -172,6 +172,8 @@ pub struct Screen {
     pub source: Source,
     pub rows: Vec<Row>,
     pub state: ListState,
+    /// The viewer has moved the cursor or filtered, even if its row has come to the top since.
+    pub(crate) touched: bool,
     pub total: i64,
     pub loading_more: bool,
     pub paged: usize,
@@ -198,6 +200,7 @@ impl Screen {
             source,
             rows,
             state: ListState::default(),
+            touched: false,
             total,
             loading_more: false,
             paged,
@@ -237,7 +240,9 @@ impl Screen {
     }
 
     pub(crate) fn set_filter(&mut self, filter: Option<String>) {
-        self.filter = filter.filter(|f| !f.is_empty());
+        let filter = filter.filter(|f| !f.is_empty());
+        self.touched |= filter != self.filter;
+        self.filter = filter;
         self.refresh_view();
     }
 
@@ -282,6 +287,7 @@ impl Screen {
         self.filter = old.filter.clone();
         self.refresh_view();
         let Some(position) = old.state.selected() else {
+            self.touched = old.touched;
             return;
         };
         let moved = old.view.get(position).and_then(|&row| self.find(old, row));
@@ -292,6 +298,7 @@ impl Screen {
             }
             None => self.select_near(position),
         }
+        self.touched = old.touched;
     }
 
     fn find(&self, old: &Screen, row: usize) -> Option<usize> {
@@ -312,6 +319,7 @@ impl Screen {
     }
 
     pub(crate) fn select_near(&mut self, position: usize) {
+        self.touched = true;
         let after = (position..self.view.len()).find(|&i| self.lands(i));
         match after.or_else(|| (0..self.view.len()).rfind(|&i| self.lands(i))) {
             Some(i) => {
@@ -323,6 +331,7 @@ impl Screen {
     }
 
     pub(crate) fn select_last(&mut self) {
+        self.touched = true;
         self.state
             .select((0..self.view.len()).rfind(|&i| self.lands(i)));
         self.reveal_heading();
@@ -345,6 +354,7 @@ impl Screen {
         };
 
         if let Some(index) = landed {
+            self.touched = true;
             self.state.select(Some(index));
             self.reveal_heading();
         }

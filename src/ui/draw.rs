@@ -478,14 +478,14 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if let Some(Row::Item(listed)) = app.screen().and_then(|s| s.selected()) {
         let (item, contents) = described(listed, &app.details);
-        draw_facts(frame, item, contents, rest);
+        draw_facts(frame, item, contents, &app.sharing(listed), rest);
     }
     if let Some(key) = &key {
         app.posters.draw(frame, key, art);
     }
 }
 
-fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
+fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], servers: &[&str], area: Rect) {
     let mut heading = Vec::new();
     if let Some(context) = context(item) {
         heading.push(Line::styled(context, Style::new().fg(theme::accent())));
@@ -494,10 +494,15 @@ fn draw_facts(frame: &mut Frame, item: &Item, contents: &[Item], area: Rect) {
         item.title.clone().unwrap_or_else(|| "Untitled".to_string()),
         Style::new().fg(theme::TEXT).bold(),
     ));
+    let shared_by = match servers {
+        [] => String::new(),
+        _ => format!("on {}", servers.join(" · ")),
+    };
     for line in [
         facts(item),
         item.ratings.join(" · "),
         item.genres.join(" · "),
+        shared_by,
     ] {
         if !line.is_empty() {
             heading.push(Line::styled(line, Style::new().fg(theme::MUTED)));

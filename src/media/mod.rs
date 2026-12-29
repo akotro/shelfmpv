@@ -263,6 +263,10 @@ pub struct Item {
     /// Set by `App` when the item arrives, not by the backend it came from.
     pub server: ServerId,
     pub id: Option<String>,
+    /// The same on every server that has this title.
+    pub guid: Option<String>,
+    /// Where else a folded row's title is, set by `fold`.
+    pub copies: Vec<Key>,
     pub queue_id: Option<String>,
     pub path: Option<String>,
     pub kind: Option<String>,
@@ -312,6 +316,19 @@ pub struct Item {
     pub player: Option<Player>,
 }
 
+/// Each title once, as the first copy of it. Not by name: a wrong match hides a film, a
+/// missed one only shows it twice.
+pub fn fold(items: impl IntoIterator<Item = Item>) -> Vec<Item> {
+    let mut folded: Vec<Item> = Vec::new();
+    for item in items {
+        match folded.iter_mut().find(|first| first.is_copy_of(&item)) {
+            Some(first) => first.copies.extend(item.key()),
+            None => folded.push(item),
+        }
+    }
+    folded
+}
+
 impl Item {
     pub fn key(&self) -> Option<Key> {
         let id = self.id.clone()?;
@@ -319,6 +336,27 @@ impl Item {
             server: self.server,
             id,
         })
+    }
+
+    /// Every copy a row stands for, its own first.
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.key().into_iter().chain(self.copies.iter().cloned())
+    }
+
+    pub fn is(&self, key: &Key) -> bool {
+        self.server == key.server && self.id.as_ref() == Some(&key.id)
+    }
+
+    pub fn stands_for(&self, key: &Key) -> bool {
+        self.is(key) || self.copies.contains(key)
+    }
+
+    fn is_copy_of(&self, other: &Item) -> bool {
+        // A server makes these up itself, so they say nothing about another's titles.
+        let shared = |guid: &str| {
+            !(guid.is_empty() || guid.starts_with("local://") || guid.contains("agents.none://"))
+        };
+        self.guid.as_deref().is_some_and(shared) && self.guid == other.guid
     }
 
     pub fn display_title(&self) -> String {
@@ -511,6 +549,36 @@ pub struct Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_fold_only_on_a_guid_that_servers_share() {
+        let copy = |server, guid: Option<&str>| Item {
+            server: ServerId(server),
+            id: Some("1".into()),
+            guid: guid.map(String::from),
+            title: Some("Solaris".into()),
+            ..Item::default()
+        };
+        for (guid, rows) in [
+            (Some("plex://movie/5d776825"), 1),
+            (Some("com.plexapp.agents.imdb://tt0069293?lang=en"), 1),
+            (Some("local://1"), 2),
+            (Some("com.plexapp.agents.none://1?lang=xn"), 2),
+            (Some(""), 2),
+            (None, 2),
+        ] {
+            let folded = fold([copy(1, guid), copy(0, guid)]);
+            assert_eq!(folded.len(), rows, "{guid:?}");
+            assert_eq!(folded[0].server, ServerId(1), "the first one leads");
+            let copies = folded.iter().map(|item| item.keys().count());
+            assert_eq!(copies.sum::<usize>(), 2, "none is lost");
+        }
+        let other = copy(1, Some("plex://movie/5d776826"));
+        assert_eq!(
+            fold([copy(0, Some("plex://movie/5d776825")), other]).len(),
+            2
+        );
+    }
 
     #[test]
     fn a_library_row_is_not_a_session() {
