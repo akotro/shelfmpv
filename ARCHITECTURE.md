@@ -86,7 +86,7 @@ on Jellyfin it is always absent.
 | `src/app/mod.rs` | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | Every Plex server at once: listing them, and letting each join as it answers |
 | `src/app/home.rs` | Assembling the home screen from what each server and its libraries gave |
-| `src/app/pins.rs` | Which Plex libraries are on home, changing that, and "More libraries" |
+| `src/app/pins.rs` | Which Plex libraries are on home and in what order, changing that, and "More libraries" |
 | `src/app/keys.rs` | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | Following a playback, what has been watched, and quality |
@@ -394,13 +394,13 @@ is no longer listed is not shown, but what it gave is kept, so that an older ans
 cannot bring its shelves back. Whether an unnamed Continue Watching shows depends on the server's
 own answer alone, and until that arrives it does.
 
-Which Plex libraries are on home is the viewer's choice (`src/app/pins.rs`). `Pins` in the state
-file is an ordered list of them over all servers, and the servers it covers. Every library of a
-server that is not covered is pinned, after the others. Each `p` first covers every server that has
-listed its libraries by then: those on home are written down in the order they have there, so that
-no other library moves. A server that has not listed any stays uncovered and so keeps its libraries,
-until the next `p` after it has. A library that a covered server gains later starts unpinned. A pin
-whose library is not listed is kept.
+Which Plex libraries are on home, and in what order, is the viewer's choice (`src/app/pins.rs`).
+`Pins` in the state file is an ordered list of them over all servers, and the servers it covers.
+Every library of a server that is not covered is pinned, after the others. Each change (`p`, `J` or
+`K`) first covers every server that has listed its libraries by then: those on home are written down
+in the order they have there, so that no other library moves. A server that has not listed any stays
+uncovered and so keeps its libraries, until the next change after it has. A library that a covered
+server gains later starts unpinned. A pin whose library is not listed is kept.
 
 `HomeRows` holds what the servers gave, unpinned libraries included, so that marks and progress
 reach their titles and pinning one again shows them at once. The pins are applied when home is built
@@ -412,12 +412,14 @@ unpinned library and dropped, except Popular: it is of the whole server, and pin
 further down the list that its heading opens. "More libraries" is a screen made from the same rows,
 and made again whenever home is, so asking it again asks for home.
 
-`p` only changes the pins in `App` and notes the change (`App::unsaved_pins`). `pump` then saves it,
-so that a test which presses the key never writes a state file. What is saved is the change, applied
-to the latest file, so two running copies keep each other's. It is refused if another account is
-signed in there. One that fails is named on the status line, holds until shelfmpv is closed, and is
-tried again with the next. The cursor goes to the next library, and a filter that leaves no library
-is lifted.
+These keys only change the pins in `App` and note the change (`App::unsaved_pins`). `pump` then saves
+it, so that a test which presses one never writes a state file. What is saved is the change, applied
+to the latest file, so two running copies keep each other's. A move is therefore saved as "directly
+before or after that library", the next one shown, and does nothing in a file where either of the two
+is no longer pinned. A change is refused if another account is signed in there. One that fails is
+named on the status line, holds until shelfmpv is closed, and is tried again with the next. After `p`
+the cursor goes to the next library, and a filter that leaves no library is lifted. After a move it
+stays on the library.
 
 Jellyfin has no opinion about what home holds, so its `promoted` is ours, laid out the way
 Jellyfin's own clients do it: Continue Watching, Next Up, then what is newest in each

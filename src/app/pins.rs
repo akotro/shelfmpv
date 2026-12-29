@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::Pin;
+use crate::state::{Pin, PinPlace};
 
 /// The key of the heading, which no server has.
 pub(super) const MORE_LIBRARIES: &str = "more libraries";
@@ -101,52 +101,61 @@ impl App {
         self.stack[at] = screen;
     }
 
-    /// Pins the library under the cursor in "More libraries", and unpins it on home.
-    pub(super) fn toggle_pin(&mut self) {
-        let Some(screen) = self.screen() else {
-            return;
+    /// The library under the cursor, if what is on home is chosen here.
+    fn library_to_change(&mut self) -> Option<(ServerId, String)> {
+        let row = self.screen()?.selected().filter(|row| is_library(row));
+        let Some(Row::Section { server, key, .. }) = row else {
+            return None;
         };
-        let pinned = match screen.source {
-            Source::Home => false,
-            Source::MoreLibraries => true,
-            _ => return,
-        };
-        let Some(Row::Section { server, key, .. }) = screen.selected() else {
-            return;
-        };
-        let (server, library) = (*server, key.clone());
-        if server == NOBODY {
-            return;
-        }
+        let library = (*server, key.clone());
         if self.backend() == Backend::Jellyfin {
             self.status = Some("what is on home is chosen on the Jellyfin server".into());
-            return;
+            return None;
         }
-        let above = match pinned {
-            true => usize::MAX,
-            false => {
-                let at = screen.view[screen.state.selected().unwrap_or(0)];
-                (screen.rows[..at].iter())
-                    .filter(|row| is_library(row))
-                    .count()
-            }
-        };
+        Some(library)
+    }
 
-        let pin = |server: ServerId, library: &str| Pin {
+    fn pin(&self, server: ServerId, library: &str) -> Pin {
+        Pin {
             server: self.servers[server.0].id.clone(),
             library: library.into(),
-        };
+        }
+    }
+
+    fn change_pins(&mut self, pin: Pin, to: PinPlace) {
+        let shown = self.pinned().into_iter();
+        let shown = shown.map(|(server, library)| self.pin(server, &library.id));
         let change = PinChange {
-            pin: pin(server, &library),
-            pinned,
-            shown: (self.pinned().into_iter())
-                .map(|(server, library)| pin(server, &library.id))
-                .collect(),
+            pin,
+            to,
+            shown: shown.collect(),
         };
         self.account.pins.apply(&change);
         self.unsaved_pins.push(change);
         self.status = None;
         self.rebuild_home(None);
+    }
+
+    /// Pins the library under the cursor in "More libraries", and unpins it on home.
+    pub(super) fn toggle_pin(&mut self) {
+        let pinned = match self.screen().map(|screen| &screen.source) {
+            Some(Source::Home) => false,
+            Some(Source::MoreLibraries) => true,
+            _ => return,
+        };
+        let Some((server, library)) = self.library_to_change() else {
+            return;
+        };
+        let (to, above) = match pinned {
+            true => (PinPlace::Last, usize::MAX),
+            false => {
+                let home = &self.stack[0];
+                let at = home.view[home.state.selected().unwrap_or(0)];
+                let above = home.rows[..at].iter().filter(|row| is_library(row));
+                (PinPlace::Off, above.count())
+            }
+        };
+        self.change_pins(self.pin(server, &library), to);
         if self
             .screen()
             .is_some_and(|front| front.source == Source::Home)
@@ -156,6 +165,34 @@ impl App {
         if pinned {
             self.load_library(server, library);
         }
+    }
+
+    /// Moves the library under the cursor on home past the one shown before or after it.
+    pub(super) fn move_library(&mut self, by: isize) {
+        if (self.screen()).is_none_or(|screen| screen.source != Source::Home) {
+            return;
+        }
+        let Some((server, library)) = self.library_to_change() else {
+            return;
+        };
+        let home = &mut self.stack[0];
+        let next = (home.state.selected()).and_then(|at| at.checked_add_signed(by));
+        let next = next.and_then(|at| home.visible().nth(at));
+        let Some(Row::Section {
+            server: of, key, ..
+        }) = next.filter(|row| is_library(row))
+        else {
+            return;
+        };
+        let (of, key) = (*of, key.clone());
+        // Or the cursor stays at the top while home is still coming in.
+        home.touched = true;
+        let other = self.pin(of, &key);
+        let to = match by > 0 {
+            true => PinPlace::After(other),
+            false => PinPlace::Before(other),
+        };
+        self.change_pins(self.pin(server, &library), to);
     }
 
     /// The library on home with this many above it, or the next one that the filter leaves. A
@@ -379,13 +416,15 @@ mod tests {
         select(&mut app, "# More libraries");
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('p'));
+        let headings = |app: &App| -> Vec<_> {
+            let shown = labels(app).into_iter();
+            shown.filter(|row| row.starts_with("# New")).collect()
+        };
         assert_eq!(library_labels(&app), ["[TV]", "[Kids]", "[Films]"]);
-        let shown = labels(&app);
-        let headings: Vec<_> = shown
-            .iter()
-            .filter(|row| row.starts_with("# New"))
-            .collect();
-        assert_eq!(headings, ["# New TV", "# New Kids", "# New Films"]);
+        assert_eq!(headings(&app), ["# New TV", "# New Kids", "# New Films"]);
+        press(&mut app, KeyCode::Char('K'));
+        assert_eq!(library_labels(&app), ["[TV]", "[Films]", "[Kids]"]);
+        assert_eq!(headings(&app), ["# New TV", "# New Films", "# New Kids"]);
     }
 
     fn on_three_servers(pins: Pins) -> App {
@@ -416,6 +455,75 @@ mod tests {
         expected.retain(|label| label != "[Kids · name-c]");
         saved.apply(&other.unsaved_pins[0]);
         assert_eq!(library_labels(&on_three_servers(saved)), expected);
+    }
+
+    #[tokio::test]
+    async fn a_library_moves_past_those_of_other_servers_and_the_cursor_follows() {
+        let mut app = on_three_servers(Pins::default());
+        let mut expected = library_labels(&app);
+        assert_eq!(expected[..2], ["[All Movies]", "[All TV Shows]"]);
+        app.pending = 0;
+        for (label, outwards) in [("[Films · name-a]", 'K'), ("[Kids · name-c]", 'J')] {
+            select(&mut app, label);
+            press(&mut app, KeyCode::Char(outwards));
+            assert_eq!(library_labels(&app), expected);
+            assert!(app.unsaved_pins.is_empty(), "nothing to save");
+        }
+
+        let mut saved = Pins::default();
+        let moved = "[Films · name-a]";
+        select(&mut app, moved);
+        for (key, places) in [('J', [2, 3, 4, 5]), ('K', [5, 4, 3, 2])] {
+            for at in places {
+                expected.swap(at, at + 1);
+                press(&mut app, KeyCode::Char(key));
+                assert_eq!(library_labels(&app), expected);
+                assert_eq!(selected(&app), moved);
+                saved.apply(app.unsaved_pins.last().expect("a change"));
+                let reloaded = on_three_servers(saved.clone());
+                assert_eq!(library_labels(&reloaded), expected);
+            }
+        }
+        assert_eq!(app.pending, 0, "no server is asked");
+    }
+
+    #[tokio::test]
+    async fn the_cursor_follows_a_library_that_moves_while_home_is_still_coming_in() {
+        let (mut app, _rx) = test_app();
+        app.handle(libraries(FIRST, &LIBRARIES));
+        press(&mut app, KeyCode::Char('J'));
+        assert_eq!(library_labels(&app), ["[TV]", "[Films]", "[Kids]"]);
+        assert_eq!(selected(&app), "[Films]");
+    }
+
+    #[tokio::test]
+    async fn a_library_moves_past_the_next_one_that_the_filter_shows() {
+        let (mut app, _rx) = test_app();
+        app.handle(libraries(FIRST, &LIBRARIES));
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "s");
+        press(&mut app, KeyCode::Enter);
+        select(&mut app, "[Films]");
+        press(&mut app, KeyCode::Char('J'));
+        assert_eq!(library_labels(&app), ["[Kids]", "[Films]"]);
+        assert_eq!(selected(&app), "[Films]");
+        assert_eq!(app.stack[0].filter.as_deref(), Some("s"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(library_labels(&app), ["[TV]", "[Kids]", "[Films]"]);
+    }
+
+    #[tokio::test]
+    async fn a_library_that_is_not_listed_is_passed_unseen_and_keeps_its_pin() {
+        let (mut app, _rx) = test_app();
+        app.handle(libraries(FIRST, &LIBRARIES));
+        select(&mut app, "[Films]");
+        press(&mut app, KeyCode::Char('J'));
+        app.handle(libraries(FIRST, &[LIBRARIES[1], LIBRARIES[2]]));
+        select(&mut app, "[TV]");
+        press(&mut app, KeyCode::Char('J'));
+        assert_eq!(library_labels(&app), ["[Kids]", "[TV]"]);
+        app.handle(libraries(FIRST, &LIBRARIES));
+        assert_eq!(library_labels(&app), ["[Films]", "[Kids]", "[TV]"]);
     }
 
     #[tokio::test]
@@ -586,7 +694,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_library_of_a_plex_server_can_be_pinned() {
+    async fn only_a_library_of_a_plex_server_can_be_pinned_or_moved() {
         let (mut app, _rx) = joined_to(&["a", "b"]);
         for id in [FIRST, SECOND] {
             for part in whole_home(id, false) {
@@ -595,22 +703,36 @@ mod tests {
         }
         let before = labels(&app);
         for row in ["[All Movies]", "Half", "# Playlists · name-a"] {
-            pin(&mut app, row);
-            assert_eq!((labels(&app), &app.status), (before.clone(), &None));
+            for key in ['p', 'J', 'K'] {
+                select(&mut app, row);
+                press(&mut app, KeyCode::Char(key));
+                assert_eq!((labels(&app), &app.status), (before.clone(), &None));
+            }
         }
+        pin(&mut app, "[Films · name-a]");
+        pin(&mut app, "[TV · name-a]");
+        select(&mut app, "# More libraries");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('J'));
+        assert_eq!(labels(&app), ["[Films · name-a]", "[TV · name-a]"]);
+        assert_eq!(app.unsaved_pins.len(), 2);
 
         let (mut app, _rx) = test_app();
         app.handle(switched_to_jellyfin("pharos", "jf-1", DEAD));
         app.handle(Msg::Loaded(Box::new(Load::Libraries(sections(&listing(
             &LIBRARIES,
         ))))));
-        pin(&mut app, "[Films]");
-        assert_eq!(library_labels(&app), ["[Films]", "[TV]", "[Kids]"]);
-        let status = app.status.as_deref();
-        assert_eq!(
-            status,
-            Some("what is on home is chosen on the Jellyfin server")
-        );
+        select(&mut app, "[Films]");
+        for key in ['p', 'J', 'K'] {
+            app.status = None;
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(library_labels(&app), ["[Films]", "[TV]", "[Kids]"]);
+            let status = app.status.as_deref();
+            assert_eq!(
+                status,
+                Some("what is on home is chosen on the Jellyfin server")
+            );
+        }
     }
 
     #[tokio::test]

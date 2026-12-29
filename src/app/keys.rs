@@ -43,6 +43,8 @@ impl App {
             KeyCode::Char('w') => self.mark_watched(true),
             KeyCode::Char('u') => self.mark_watched(false),
             KeyCode::Char('p') => self.toggle_pin(),
+            KeyCode::Char('J') => self.move_library(1),
+            KeyCode::Char('K') => self.move_library(-1),
             KeyCode::Char('r') => {
                 self.refresh();
                 match self.stack.len() {

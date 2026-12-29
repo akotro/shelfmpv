@@ -66,9 +66,19 @@ pub struct Pin {
 
 pub struct PinChange {
     pub pin: Pin,
-    pub pinned: bool,
+    pub to: PinPlace,
     /// The pinned libraries of all servers before the change, in the order they have on home.
     pub shown: Vec<Pin>,
+}
+
+pub enum PinPlace {
+    Off,
+    /// After all others, unless it is pinned already.
+    Last,
+    /// Directly before this one, if both are still pinned.
+    Before(Pin),
+    /// Directly after this one, if both are still pinned.
+    After(Pin),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,10 +299,21 @@ impl Pins {
             }
             self.libraries.push(pin.clone());
         }
-        if !change.pinned {
-            self.libraries.retain(|pin| *pin != change.pin);
-        } else if !self.libraries.contains(&change.pin) {
-            self.libraries.push(change.pin.clone());
+        let place = |wanted: &Pin| self.libraries.iter().position(|pin| pin == wanted);
+        let from = place(&change.pin);
+        match &change.to {
+            PinPlace::Off => self.libraries.retain(|pin| *pin != change.pin),
+            PinPlace::Last if from.is_none() => self.libraries.push(change.pin.clone()),
+            PinPlace::Last => {}
+            PinPlace::Before(other) | PinPlace::After(other) => {
+                let (Some(from), Some(other)) = (from, place(other)) else {
+                    return;
+                };
+                let pin = self.libraries.remove(from);
+                let other = other - usize::from(from < other);
+                let after = matches!(change.to, PinPlace::After(_));
+                self.libraries.insert(other + usize::from(after), pin);
+            }
         }
     }
 }

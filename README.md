@@ -138,10 +138,11 @@ keep to one server: the one chosen before. If there was none, one is picked, pre
 On Plex, `p` on a library in the "Libraries" part of home takes it off home: its own shelves go, and
 its titles leave "Continue Watching", "Popular", "Recently Added" and "All Movies" and the like.
 "More libraries" below the others lists the ones that are off, and `p` there puts one back, after
-the rest. Search still covers every library, and a heading of one server's own shelf still opens all
-of it. A library that is added to a server after the first `p` starts under "More libraries". A
-server that could not be reached until then keeps all of its libraries on home. On Jellyfin this is
-chosen on the server.
+the rest. `J` and `K` move a library down and up among those on home, of whichever server, and the
+shelves that the libraries of one server give follow that order. Search still covers every library,
+and a heading of one server's own shelf still opens all of it. A library that is added to a server
+after the first of these changes starts under "More libraries". A server that could not be reached
+until then keeps all of its libraries on home. On Jellyfin this is chosen on the server.
 
 Tokens, the server in use, the libraries on home and the last known address are stored in `state.json`, in
 `~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
@@ -176,6 +177,7 @@ a newer version needs them, and the options stay where they are.
 | `i`               | jump to a letter                |
 | `w` / `u`         | mark watched / unwatched        |
 | `p`               | take a Plex library off home, or put it back |
+| `J` / `K`         | move a Plex library down / up on home |
 | `r`               | refresh this screen, and on home retry unreachable servers |
 | `tab`             | switch server, or use all Plex servers |
 | `Q`               | picture quality                 |
