@@ -9,7 +9,7 @@ impl App {
         app
     }
 
-    /// The one that searches and controllers ask, and whose changes are followed.
+    /// The one asked by searches and by controllers that name none, and whose changes are followed.
     pub(super) fn primary(&self) -> ServerId {
         let Some(account) = &self.all_plex else {
             return ServerId::default();
@@ -339,9 +339,81 @@ mod tests {
 
         app.handle(joined(0, "a", DEAD));
         assert!(app.events.is_some());
+        app.epoch.server = app.primary();
         start(&mut app, "Andor");
         let video = line(&app.cast.as_ref().unwrap().timeline(None), "video");
         assert!(video.contains("machineIdentifier=\"a\""), "{video}");
         assert!(video.contains("address=\"127.0.0.1\""), "{video}");
+    }
+
+    fn cast_play(app: &mut App, server: Option<&str>) {
+        app.handle(Msg::Cast(cast::Remote::Play(cast::Chosen {
+            server: server.map(str::to_string),
+            ..cast::Chosen::new("/library/metadata/901", 0)
+        })));
+    }
+
+    #[tokio::test]
+    async fn a_controller_plays_from_the_server_it_names() {
+        let (first, second) = (with_a_library().await, with_a_library().await);
+        let (mut app, mut rx) = choosing_all(&["a", "b", "c"]);
+        app.handle(joined(0, "a", &first.uri()));
+        app.handle(joined(0, "b", &second.uri()));
+        home_settles(&mut app, &mut rx).await;
+        for mock in [&first, &second] {
+            mock.reset().await;
+            let film = r#"{"MediaContainer":{"Metadata":[{"type":"movie","title":"Solaris",
+                "ratingKey":"901","Media":[{"Part":[{"key":"/library/parts/9/file.mkv"}]}]}]}}"#;
+            Mock::given(wiremock::matchers::path("/library/metadata/901"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(film))
+                .mount(mock)
+                .await;
+        }
+        app.how.mpv.binary = "shelfmpv-no-such-player".into();
+
+        for (named, status) in [
+            ("c", "name-c is not connected"),
+            ("d", "the server that item is on is not connected"),
+        ] {
+            cast_play(&mut app, Some(named));
+            assert_eq!(app.pending, 0);
+            assert_eq!(app.status.as_deref(), Some(status));
+        }
+
+        for (named, place) in [(Some("b"), 1), (None, 0)] {
+            cast_play(&mut app, named);
+            settle(&mut app, &mut rx, "the film", |app| app.pending == 0).await;
+            assert!(app.player.is_some(), "{:?}", app.status);
+            assert_eq!(app.epoch.server, ServerId(place));
+        }
+    }
+
+    #[tokio::test]
+    async fn controllers_are_told_the_server_of_what_plays_and_then_the_primary() {
+        let (mut app, _rx) = choosing_all(&["a", "b"]);
+        let cast = castable();
+        app.cast = Some(cast.clone());
+        app.handle(joined(0, "b", "http://localhost:1"));
+        app.epoch.server = ServerId(1);
+        start(&mut app, "Andor");
+        let names = |id: &str, address: &str, port: u16| {
+            let video = line(&cast.timeline(None), "video");
+            let named = format!(
+                r#"machineIdentifier="{id}" protocol="http" address="{address}" port="{port}""#
+            );
+            assert!(video.contains(&named), "{video}");
+        };
+        names("b", "localhost", 1);
+        assert_eq!(cast.server_host(), "pms.example.com");
+
+        app.handle(joined(0, "a", DEAD));
+        names("b", "localhost", 1);
+        assert_eq!(cast.server_host(), "127.0.0.1");
+
+        app.handle(Msg::Cast(cast::Remote::Stop));
+        assert!(!cast.timeline(None).contains("machineIdentifier"));
+        app.epoch.server = ServerId(0);
+        start(&mut app, "Stalker");
+        names("a", "127.0.0.1", 1);
     }
 }

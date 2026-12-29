@@ -50,7 +50,6 @@ const NOBODY: ServerId = ServerId(usize::MAX);
 
 #[derive(Default)]
 struct Known {
-    /// Empty for a server used alone.
     id: String,
     name: Option<String>,
     /// A shared server does not say what is playing on it. One used alone counts as owned,
@@ -101,7 +100,12 @@ pub struct App {
 
 impl App {
     pub fn new(server: Server, tx: mpsc::Sender<Msg>) -> Self {
+        let id = match &server {
+            Server::Plex(plex) => plex.machine_id.clone(),
+            Server::Jellyfin(_) => None,
+        };
         let alone = Known {
+            id: id.unwrap_or_default(),
             owned: true,
             server: Some(server),
             ..Known::default()
@@ -620,7 +624,8 @@ impl App {
     {
         match self.server(id).cloned() {
             Some(server) => self.run(id, build(server)),
-            // Rows only lead to servers that are connected, so this is about the primary.
+            // Rows only lead to servers that are connected, so this is about the primary or one
+            // a controller named.
             None => {
                 let name = self.name_of(id).unwrap_or("the primary server");
                 self.status = Some(format!("{name} is not connected"));
@@ -797,6 +802,7 @@ impl App {
                     (Server::Jellyfin(_), None) => self.leave_plex_casting(),
                 }
                 self.servers = vec![Known {
+                    id,
                     name: Some(name.clone()),
                     owned: true,
                     server: Some(*server),

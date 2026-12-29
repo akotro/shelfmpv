@@ -78,7 +78,13 @@ impl App {
             } => {
                 self.status = None;
                 if let Some(cast) = self.cast.as_ref() {
+                    let elsewhere = (self.servers.get(epoch.server.0))
+                        .filter(|_| epoch.server != self.primary());
                     cast.started(cast::plex::Snapshot {
+                        server: elsewhere.and_then(|known| {
+                            let base = known.server.as_ref()?.base();
+                            Some(cast::plex::Target::new(&known.id, base))
+                        }),
                         kind,
                         id: id.clone(),
                         key: key.clone(),

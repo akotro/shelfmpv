@@ -63,7 +63,7 @@ impl Player {
     pub const CAPABILITIES: &'static str = "timeline,playback,navigation";
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Target {
     pub machine_identifier: String,
     web_origin: Option<String>,
@@ -116,6 +116,8 @@ impl Nav {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
+    /// Where the item is, if not on the target.
+    pub server: Option<Target>,
     pub kind: Kind,
     pub id: String,
     pub key: String,
@@ -276,15 +278,16 @@ impl Shared {
 
     pub fn timeline(&self, command_id: Option<i64>) -> String {
         let (snapshot, volume) = self.snapshot();
+        let elsewhere = snapshot.as_ref().and_then(|now| now.server.as_ref());
         xml::timeline(
-            &self.target.lock().unwrap(),
+            elsewhere.unwrap_or(&self.target.lock().unwrap()),
             snapshot.as_ref(),
             volume,
             command_id,
         )
     }
 
-    fn server_host(&self) -> String {
+    pub(crate) fn server_host(&self) -> String {
         self.target.lock().unwrap().address.clone()
     }
 
@@ -580,6 +583,7 @@ mod tests {
 
     fn snapshot(kind: Kind) -> Snapshot {
         Snapshot {
+            server: None,
             kind,
             id: "20472".into(),
             key: "/library/metadata/20472".into(),

@@ -240,6 +240,7 @@ mod document {
 
     fn now(kind: Kind) -> Snapshot {
         Snapshot {
+            server: None,
             kind,
             id: "20472".into(),
             key: "/library/metadata/20472".into(),

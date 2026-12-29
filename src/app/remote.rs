@@ -6,7 +6,18 @@ impl App {
             cast::Remote::Play(chosen) => {
                 self.asked += 1;
                 let asked = self.asked;
-                self.spawn(self.primary(), move |server| async move {
+                let server = match &chosen.server {
+                    None => self.primary(),
+                    Some(id) => match self.servers.iter().position(|known| known.id == *id) {
+                        Some(place) => ServerId(place),
+                        None => {
+                            self.status =
+                                Some("the server that item is on is not connected".into());
+                            return;
+                        }
+                    },
+                };
+                self.spawn(server, move |server| async move {
                     Ok(Load::Chosen {
                         asked,
                         page: server.named(&chosen.key).await?,
@@ -104,6 +115,29 @@ mod tests {
             61_000,
         ))));
         assert_eq!(app.pending, 1);
+    }
+
+    #[tokio::test]
+    async fn a_server_used_alone_only_plays_what_is_on_it() {
+        let (mut app, _rx) = test_app();
+        let play = |server: &str| {
+            Msg::Cast(cast::Remote::Play(cast::Chosen {
+                server: Some(server.into()),
+                ..cast::Chosen::new("/library/metadata/901", 0)
+            }))
+        };
+        app.handle(play("elsewhere"));
+        assert_eq!(app.pending, 0);
+        assert!(app.status.is_some());
+        app.handle(play("test-machine"));
+        assert_eq!(app.pending, 1);
+
+        app.handle(switched_to("spare", "server-2", "http://spare:32400"));
+        let pending = app.pending;
+        app.handle(play("test-machine"));
+        assert_eq!(app.pending, pending, "that server was left");
+        app.handle(play("server-2"));
+        assert_eq!(app.pending, pending + 1);
     }
 
     #[tokio::test]

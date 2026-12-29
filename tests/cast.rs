@@ -81,6 +81,7 @@ async fn a_command_from_outside_reaches_the_app() {
 async fn what_the_player_is_doing_can_be_read_from_outside() {
     let castable = Castable::start().await;
     castable.cast.shared.started(cast::plex::Snapshot {
+        server: None,
         kind: shelfmpv::playback::Kind::Video,
         id: "20472".into(),
         key: "/library/metadata/20472".into(),

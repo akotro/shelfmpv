@@ -106,6 +106,8 @@ pub enum Remote {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chosen {
+    /// The identifier of the server `key` is on, if the controller named one.
+    pub server: Option<String>,
     pub key: String,
     /// The controller's word wins over the server's resume point; 0 means the beginning.
     pub offset_ms: i64,
@@ -118,6 +120,7 @@ pub struct Chosen {
 impl Chosen {
     pub fn new(key: impl Into<String>, offset_ms: i64) -> Self {
         Self {
+            server: None,
             key: key.into(),
             offset_ms,
             queue: None,

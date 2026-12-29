@@ -77,6 +77,7 @@ fn play(data: &Value) -> Option<Remote> {
     }
     let subtitle = number(&data["SubtitleStreamIndex"]).map(subtitle);
     Some(Remote::Play(Chosen {
+        server: None,
         key: ids.get(at)?.clone(),
         offset_ms: number(&data["StartPositionTicks"]).map_or(0, |ticks| ticks / 10_000),
         queue: Some((ids, at)),
@@ -187,6 +188,7 @@ mod tests {
         assert_eq!(
             remote,
             Some(Remote::Play(Chosen {
+                server: None,
                 key: "a".into(),
                 offset_ms: 61_000,
                 queue: Some((vec!["a".into(), "b".into(), "a".into()], 2)),

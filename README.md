@@ -123,8 +123,8 @@ discovery supports QuickConnect; passwords and API keys require an explicit URL.
 With two or more Plex servers, `shelfmpv use-server --all`, or "All Plex servers" under `tab`,
 puts all of them on one home screen. It opens as soon as one answers and the others join as they
 do. The status line names any that could not be reached, and `r` on home tries those again.
-Search, casting, `serve` and the other commands keep to one server: the one chosen before. If there
-was none, one is picked, preferably one you own.
+A Plex controller can play from any of them. Search, `serve` and the other commands keep to one
+server: the one chosen before. If there was none, one is picked, preferably one you own.
 
 Tokens, the server in use and the last known address are stored in `state.json`, in
 `~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
@@ -264,7 +264,9 @@ local control without LAN discovery.
 
 For Plex Web, use `https://app.plex.tv` or the exact origin (scheme, host and port)
 of the Plex server shelfmpv is using. A different proxy address or port does not
-match. Native remotes do not need a browser origin.
+match. With all Plex servers in use, it has to be the one you had chosen before that,
+even while something plays from another. If you are not sure which that is, use
+`https://app.plex.tv`. Native remotes do not need a browser origin.
 
 | Setting      | Command line        | Environment              | Default                       |
 | ------------ | ------------------- | ------------------------ | ----------------------------- |

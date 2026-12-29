@@ -248,10 +248,11 @@ are told apart by a `Key`: the server and the id. What says that two servers hav
 title is Plex's `guid`, and `media::fold` makes one row of them. Opening a row asks the
 row's server, and so do its details, poster, marks and playback. Paging, refreshing,
 sorting and filtering ask the screen's. A change of quality asks the one playback came
-from, which its `Epoch` names. Home asks every server that is connected. Search and what a
-controller sends ask the primary (`App::primary`), and say so if it is not connected. Work
-that is no server's, such as listing them or switching, goes through `App::run`, which
-`spawn` is built on, so it needs none to be connected.
+from, which its `Epoch` names. Home asks every server that is connected. A controller
+can name the server to play from (see [Casting](#casting)). Search and a controller that names
+none ask the primary (`App::primary`), and say so if it is not connected. Work that is no
+server's, such as listing them or switching, goes through `App::run`, which `spawn` is built
+on, so it needs none to be connected.
 
 `stack: Vec<Screen>` is the navigation history — `Esc` pops. A `Screen` owns its rows, its
 filter, and its cursor, so going back restores exactly what you left.
@@ -908,9 +909,9 @@ loopback skips UDP discovery entirely.
 
 The HTTP middleware checks browser origins before dispatch, including on GET and
 OPTIONS. It allows Plex Web at `https://app.plex.tv` and the current target's origin,
-which changes on a server switch. It rejects requests with browser fetch metadata
-or a referrer but no origin. A native controller can omit all three headers, so
-this check does not authenticate LAN peers.
+which changes on a server switch but not with what plays. It rejects requests with
+browser fetch metadata or a referrer but no origin. A native controller can omit all
+three headers, so this check does not authenticate LAN peers.
 
 State flows the other way through `cast::plex::Shared`. Controllers either subscribe (we
 push) or long-poll `/player/timeline/poll`. Polling waits on a `watch::Sender<u64>` revision
@@ -930,6 +931,14 @@ sent directly registers us just as well - it carries no address of its own, so t
 reads ours off the packet, which is also why we only ever announce to a server on our own
 network. Announcing repeats because a registration expires: a server drops a player it
 stops hearing from after about two and a half minutes.
+
+`playMedia` names the server its key is on, and the same key is another title elsewhere, so the
+name travels with the request and `App` looks it up among its servers. Without one the primary is
+asked. One that is not connected plays nothing: the status line says so, but the controller has
+already had its `200`, which only means that the request was passed on. While an item from another
+server than the primary plays, its `Snapshot` carries that server's `Target` and the timeline names
+it. An idle timeline names no server. The `Target` in `Shared` stays the primary, since that is
+where the announcements go.
 
 A **Jellyfin** controller never talks to us. It asks the server, and the server passes the
 command on over the socket we already hold open for the change feed
@@ -986,7 +995,8 @@ the move described below, and a missing file means the defaults. Sign-ins and ch
   gave;
 - the plex.tv account, with the chosen server's last address and its token, whether all its
   servers are in use at once (`all_servers`), and the last connection of each, most preferred
-  first. The chosen one stays the primary: subcommands, `serve` and casting use it;
+  first. The chosen one stays the primary: subcommands and `serve` use it, and so does casting
+  unless a controller names another;
 - every Jellyfin server signed in to, each its own account with its own token, and the
   address the viewer gave - never the one the server says it has, which behind a proxy is
   an address nobody outside can reach.

@@ -255,10 +255,10 @@ async fn play_media(
     note(&ctx, &headers, &params);
     ask(
         &ctx,
-        Remote::Play(Chosen::new(
-            key,
-            number(&params, "offset").unwrap_or(0).max(0),
-        )),
+        Remote::Play(Chosen {
+            server: params.get("machineIdentifier").cloned(),
+            ..Chosen::new(key, number(&params, "offset").unwrap_or(0).max(0))
+        }),
     )
     .await
 }
@@ -499,15 +499,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn playing_something_carries_its_key_and_where_to_start() {
+    async fn playing_something_carries_its_server_its_key_and_where_to_start() {
         let mut harness = Harness::start().await;
         harness
-            .get("/player/playback/playMedia?key=%2Flibrary%2Fmetadata%2F20472&offset=61000")
+            .get("/player/playback/playMedia?key=%2Flibrary%2Fmetadata%2F20472&offset=61000&machineIdentifier=server-2")
             .await;
 
         assert_eq!(
             harness.asked(),
-            Remote::Play(Chosen::new("/library/metadata/20472", 61_000))
+            Remote::Play(Chosen {
+                server: Some("server-2".into()),
+                ..Chosen::new("/library/metadata/20472", 61_000)
+            })
         );
     }
 
@@ -619,6 +622,7 @@ mod tests {
     async fn polling_answers_straight_away_with_what_is_happening_now() {
         let harness = Harness::start().await;
         harness.shared.started(Snapshot {
+            server: None,
             kind: Kind::Video,
             id: "20472".into(),
             key: "/library/metadata/20472".into(),
@@ -645,6 +649,7 @@ mod tests {
         // Long enough for the request to have reached the handler and started waiting.
         tokio::time::sleep(Duration::from_millis(100)).await;
         harness.shared.started(Snapshot {
+            server: None,
             kind: Kind::Music,
             id: "31000".into(),
             key: "/library/metadata/31000".into(),
