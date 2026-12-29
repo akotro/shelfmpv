@@ -97,7 +97,7 @@ impl App {
             self.stack.remove(at);
             return;
         }
-        screen.succeed(&self.stack[at]);
+        screen.succeed(&self.stack[at], &[]);
         self.stack[at] = screen;
     }
 
@@ -122,14 +122,14 @@ impl App {
         }
     }
 
-    fn change_pins(&mut self, pin: Pin, to: PinPlace) {
+    fn place_pin(&mut self, pin: Pin, to: PinPlace) {
         let shown = self.pinned().into_iter();
         let shown = shown.map(|(server, library)| self.pin(server, &library.id));
-        let change = PinChange {
-            pin,
-            to,
-            shown: shown.collect(),
-        };
+        let shown = shown.collect();
+        self.change_pins(PinChange::Place { pin, to, shown });
+    }
+
+    fn change_pins(&mut self, change: PinChange) {
         self.account.pins.apply(&change);
         self.unsaved_pins.push(change);
         self.status = None;
@@ -155,7 +155,7 @@ impl App {
                 (PinPlace::Off, above.count())
             }
         };
-        self.change_pins(self.pin(server, &library), to);
+        self.place_pin(self.pin(server, &library), to);
         if self
             .screen()
             .is_some_and(|front| front.source == Source::Home)
@@ -192,7 +192,32 @@ impl App {
             true => PinPlace::After(other),
             false => PinPlace::Before(other),
         };
-        self.change_pins(self.pin(server, &library), to);
+        self.place_pin(self.pin(server, &library), to);
+    }
+
+    /// Between one Recently Added of all servers and the rows of each library.
+    pub(super) fn switch_layout(&mut self) {
+        if (self.screen()).is_none_or(|screen| screen.source != Source::Home) {
+            return;
+        }
+        if self.servers.len() < 2 {
+            self.status = Some("home has only one server to show".into());
+            return;
+        }
+        let home = &mut self.stack[0];
+        let row = home.selected().cloned();
+        // Or the cursor goes to the top while home is still coming in.
+        home.touched |= row.is_some();
+        self.change_pins(PinChange::ByLibrary(!self.account.pins.by_library));
+        let home = &mut self.stack[0];
+        let is_it = |now: &Row| row.as_ref().is_some_and(|row| now.is_same(row));
+        // Its shelf may not be in this layout, but another can have it.
+        if !home.selected().is_some_and(is_it) {
+            let elsewhere = home.visible().position(is_it);
+            if let Some(at) = elsewhere {
+                home.select_near(at);
+            }
+        }
     }
 
     /// The library on home with this many above it, or the next one that the filter leaves. A
@@ -230,7 +255,7 @@ impl App {
         match saved {
             Ok(_) => self.unsaved_pins.clear(),
             Err(error) => {
-                let said = format!("could not save the pinned libraries: {error:#}");
+                let said = format!("could not save the changes to home: {error:#}");
                 tracing::warn!("{said}");
                 self.status = Some(said);
             }
@@ -691,6 +716,294 @@ mod tests {
         home_settles(&mut app, &mut rx).await;
         assert_eq!(app.stack.len(), 2);
         assert_eq!(labels(&app), ["Hit", "Kids Hit", "Hit", "Kids Too"]);
+    }
+
+    /// Two servers that share the film "Both". The one library that gave nothing itself is TV.
+    fn sharing(pins: Pins) -> App {
+        let (mut app, _rx) = joined_to(&["a", "b"]);
+        app.account.pins = pins;
+        for (id, own) in [(FIRST, "A"), (SECOND, "B")] {
+            let added = |title: &str, library, at: i64| {
+                let mut film = film(title, library);
+                film["guid"] = format!("plex://movie/{title}").into();
+                film["addedAt"] = at.into();
+                film
+            };
+            let film = |title: &str, library| added(title, library, 99);
+            let new = |kind: &str, library: i64, films: &[Value]| {
+                let name = format!("{kind}.recentlyadded");
+                let mut hub = hub(&name, &format!("New in {library}"), films);
+                hub["hubIdentifier"] = format!("{name}.{library}").into();
+                hub["key"] = format!("/{name}/{library}").into();
+                hub
+            };
+            let films = new(
+                "movie",
+                1,
+                &[film("Both", 1), film(&format!("Film {own}"), 1)],
+            );
+            let kids: Vec<_> = (0..14)
+                .map(|n| added(&format!("Kid {own}{n}"), 3, n))
+                .collect();
+            let kids = new("movie", 3, &kids);
+            let best = [film("Best", 1), film("Guest of Kids", 3)];
+            let mut best = hub("movie.curated.1.1", "Best", &best);
+            // Two shelves of a library can open the same list.
+            best["key"] = films["key"].clone();
+            let whole = [
+                hub("home.continue", "Continue Watching", &[]),
+                hub("home.popular", "Popular", &[film("Hit", 1)]),
+                hub("home.ondeck", "On Deck", &[film("Deck", 1)]),
+                new("tv", 2, &[film("Show", 2)]),
+                films.clone(),
+            ];
+            app.handle(libraries(id, &LIBRARIES));
+            app.handle(watching(id, &[film("Half", 1)]));
+            app.handle(from(id, Load::Promoted(hubs(&whole))));
+            app.handle(from(id, Load::PromotedIn("1".into(), hubs(&[films, best]))));
+            app.handle(from(id, Load::PromotedIn("3".into(), hubs(&[kids]))));
+        }
+        app
+    }
+
+    fn headings(app: &App) -> Vec<String> {
+        let shown = labels(app).into_iter();
+        shown.filter(|label| label.starts_with('#')).collect()
+    }
+
+    fn by_library(of_libraries: &[&str]) -> Vec<String> {
+        let first = ["# Continue Watching", "# Popular in Your Libraries"];
+        let last = [
+            "# Libraries",
+            "# Playlists · name-a",
+            "# Playlists · name-b",
+        ];
+        let all = first.iter().chain(of_libraries).chain(&last);
+        all.map(|heading| heading.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn by_library_each_pinned_one_has_the_rows_it_gave_in_the_order_of_the_pins() {
+        let mut app = sharing(Pins::default());
+        let merged = labels(&app);
+        for shown in ["# On Deck · name-a", "# Recently Added TV", "Show"] {
+            assert!(merged.contains(&shown.into()), "{shown} in {merged:?}");
+        }
+        app.pending = 0;
+        press(&mut app, KeyCode::Char('m'));
+        let shown = labels(&app);
+        assert_eq!(
+            shown[..9],
+            [
+                "# Continue Watching",
+                "Half",
+                "# Popular in Your Libraries",
+                "Hit",
+                "# New in 1 · name-a",
+                "Both",
+                "Film A",
+                "# Best · name-a",
+                "Best",
+            ]
+        );
+        let [films_a, best_a, kids_a, films_b, best_b, kids_b] = [
+            "# New in 1 · name-a",
+            "# Best · name-a",
+            "# New in 3 · name-a",
+            "# New in 1 · name-b",
+            "# Best · name-b",
+            "# New in 3 · name-b",
+        ];
+        assert_eq!(
+            headings(&app),
+            by_library(&[films_a, best_a, kids_a, films_b, best_b, kids_b])
+        );
+        let count = |label: &str| shown.iter().filter(|row| *row == label).count();
+        assert_eq!(["Half", "Hit", "Both"].map(count), [1, 1, 2]);
+
+        select(&mut app, "[Kids · name-a]");
+        press(&mut app, KeyCode::Char('J'));
+        let mixed = by_library(&[films_a, best_a, films_b, best_b, kids_a, kids_b]);
+        assert_eq!(headings(&app), mixed);
+        let restarted = sharing(app.account.pins.clone());
+        assert_eq!(labels(&restarted), labels(&app));
+        press(&mut app, KeyCode::Char('K'));
+
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(labels(&app), merged);
+        press(&mut app, KeyCode::Char('m'));
+
+        pin(&mut app, "[Kids · name-a]");
+        let shown = labels(&app);
+        let guests = shown.iter().filter(|row| *row == "Guest of Kids");
+        assert_eq!(guests.count(), 1, "only where Kids is on home: {shown:?}");
+        app.hidden_shelves = vec!["movie.curated.1.1".into()];
+        pin(&mut app, "[Films · name-b]");
+        let mut left = by_library(&[films_a, kids_b]);
+        left.insert(5, "# More libraries".into());
+        assert_eq!(headings(&app), left);
+        assert_eq!(app.pending, 0, "home is not asked for again");
+    }
+
+    #[tokio::test]
+    async fn the_cursor_keeps_its_row_in_the_other_layout_or_goes_near_it() {
+        for (row, by_library, back) in [
+            ("Half", "Half", "Half"),
+            ("Hit", "Hit", "Hit"),
+            ("Film B", "Film B", "Film B"),
+            ("Best", "Best", "Best"),
+            ("[TV · name-b]", "[TV · name-b]", "[TV · name-b]"),
+            (
+                "# Recently Added Movies",
+                "# New in 1 · name-a",
+                "# Recently Added Movies",
+            ),
+        ] {
+            let mut app = sharing(Pins::default());
+            select(&mut app, row);
+            press(&mut app, KeyCode::Char('m'));
+            assert_eq!(selected(&app), by_library);
+            press(&mut app, KeyCode::Char('m'));
+            assert_eq!(selected(&app), back);
+        }
+
+        for gone in ["Deck", "Show"] {
+            let mut app = sharing(Pins::default());
+            select(&mut app, gone);
+            press(&mut app, KeyCode::Char('m'));
+            assert!(app.stack[0].selected().is_some());
+        }
+        let mut app = sharing(Pins::default());
+        press(&mut app, KeyCode::Char('m'));
+        select(&mut app, "Kid B0");
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(selected(&app), "# Recently Added Movies", "it has only 12");
+    }
+
+    #[tokio::test]
+    async fn a_filter_stays_in_the_other_layout() {
+        let mut app = sharing(Pins::default());
+        press(&mut app, KeyCode::Char('/'));
+        type_in(&mut app, "film b");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(labels(&app), ["# New in 1 · name-b", "Film B"]);
+        assert_eq!(selected(&app), "Film B");
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(labels(&app), ["# Recently Added Movies", "Film B"]);
+        assert_eq!(selected(&app), "Film B");
+    }
+
+    #[tokio::test]
+    async fn the_cursor_goes_to_what_the_filter_shows_in_the_other_layout() {
+        for (filter, row, by_library) in [
+            (
+                "spirit",
+                "Spirited Away",
+                ["# New · name-a", "Spirited Away"],
+            ),
+            (
+                "ali",
+                "# Recently Added Movies",
+                ["# New · name-a", "Alice"],
+            ),
+            ("", "Alien", ["# Best · name-a", "Alien"]),
+        ] {
+            let (mut app, _rx) = joined_to(&["a", "b"]);
+            app.account.pins.servers = vec!["a".into(), "b".into()];
+            app.account.pins.libraries = [SECOND, FIRST].map(|id| app.pin(id, "1")).into();
+            for (id, title) in [(FIRST, "Spirited Away"), (SECOND, "Chihiro")] {
+                let mut spirited = film(title, 1);
+                spirited["guid"] = "plex://movie/s".into();
+                let mut new = vec![spirited];
+                new.extend((id == FIRST).then(|| film("Alice", 1)));
+                let given = [
+                    hub("movie.recentlyadded", "New", &new),
+                    hub("best", "Best", &[film("Alien", 1), film("Spirit", 1)]),
+                ];
+                app.handle(libraries(id, &LIBRARIES[..1]));
+                app.handle(from(id, Load::PromotedIn("1".into(), hubs(&given))));
+            }
+            let deck = hub("home.ondeck", "On Deck", &[film("Alien", 1)]);
+            app.handle(from(FIRST, Load::Promoted(hubs(&[deck]))));
+            app.stack[0].set_filter(Some(filter.into()));
+            select(&mut app, row);
+            press(&mut app, KeyCode::Char('m'));
+            let at = app.stack[0].state.selected().expect("a cursor");
+            let at = at + usize::from(row.starts_with('#'));
+            assert_eq!(labels(&app)[at - 1..=at], by_library, "from {row}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_cursor_tells_shelves_of_one_name_apart_in_the_other_layout() {
+        let (mut app, _rx) = joined_to(&["a", "b"]);
+        press(&mut app, KeyCode::Char('m'));
+        app.handle(libraries(FIRST, &LIBRARIES[..2]));
+        for (id, kind) in [("1", "movie"), ("2", "tv")] {
+            let new = hub(&format!("{kind}.recentlyadded"), "New", &[film(kind, 1)]);
+            app.handle(from(FIRST, Load::PromotedIn(id.into(), hubs(&[new]))));
+        }
+        assert_eq!(labels(&app)[2..4], ["# New · name-a", "tv"]);
+        app.stack[0].select_near(2);
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(selected(&app), "# Recently Added TV");
+    }
+
+    #[tokio::test]
+    async fn the_cursor_keeps_its_row_in_the_other_layout_though_home_is_still_coming_in() {
+        let gives = |library: i64, title: &str| {
+            let mut film = film(title, library);
+            film["addedAt"] = library.into();
+            let new = hub("movie.recentlyadded", "New", &[film]);
+            from(FIRST, Load::PromotedIn(library.to_string(), hubs(&[new])))
+        };
+        let (mut app, _rx) = joined_to(&["a", "b"]);
+        press(&mut app, KeyCode::Char('m'));
+        app.handle(libraries(FIRST, &LIBRARIES));
+        app.handle(gives(3, "New"));
+        assert_eq!(selected(&app), "New", "nothing was selected before");
+        app.handle(gives(1, "Old"));
+        assert_eq!(selected(&app), "Old", "the viewer has not moved it");
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(labels(&app)[1..3], ["New", "Old"]);
+        assert_eq!(selected(&app), "Old");
+        app.handle(watching(FIRST, &[film("Half", 1)]));
+        assert_eq!(selected(&app), "Old");
+
+        let (mut app, _rx) = joined_to(&["a", "b"]);
+        let deck = hub("home.ondeck", "On Deck", &[film("Deck", 1)]);
+        app.handle(from(FIRST, Load::Promoted(hubs(&[deck]))));
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(selected(&app), "# Playlists · name-b", "all there is");
+    }
+
+    #[tokio::test]
+    async fn the_layout_is_only_switched_on_a_home_of_several_servers() {
+        let (one, _rx) = test_app();
+        let (mut jellyfin, _rx) = test_app();
+        jellyfin.handle(switched_to_jellyfin("pharos", "jf-1", DEAD));
+        for mut app in [one, jellyfin] {
+            app.account.pins.by_library = true;
+            let deck = hub("home.ondeck", "On Deck", &[film("Deck", 1)]);
+            app.handle(Msg::Loaded(Box::new(Load::Promoted(hubs(&[deck])))));
+            let before = labels(&app);
+            assert!(before.contains(&"# On Deck".into()), "{before:?}");
+            press(&mut app, KeyCode::Char('m'));
+            assert_eq!(labels(&app), before);
+            assert_eq!(
+                app.status.as_deref(),
+                Some("home has only one server to show")
+            );
+            assert!(app.unsaved_pins.is_empty());
+        }
+
+        let mut app = sharing(Pins::default());
+        pin(&mut app, "[Films · name-a]");
+        select(&mut app, "# More libraries");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!((app.unsaved_pins.len(), &app.status), (1, &None));
     }
 
     #[tokio::test]

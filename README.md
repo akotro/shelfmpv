@@ -144,8 +144,14 @@ and a heading of one server's own shelf still opens all of it. A library that is
 after the first of these changes starts under "More libraries". A server that could not be reached
 until then keeps all of its libraries on home. On Jellyfin this is chosen on the server.
 
-Tokens, the server in use, the libraries on home and the last known address are stored in `state.json`, in
-`~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
+With several Plex servers, `m` on home switches to a layout by library, much like Plex Web's. In
+place of one "Recently Added" of all servers, each library on home has its own shelves, in the order
+of the libraries. "Continue Watching" and "Popular in Your Libraries" stay one shelf each, and
+shelves of a whole server, such as "On Deck", are left out. `m` again goes back, and the choice is
+remembered.
+
+Tokens, the server in use, the libraries and layout of home and the last known address are stored in
+`state.json`, in `~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
 shelfmpv manages that file itself. It does not write `config.json`, except for the one-time
 move below, so the config file can be tracked in a dotfiles repo.
 
@@ -178,6 +184,7 @@ a newer version needs them, and the options stay where they are.
 | `w` / `u`         | mark watched / unwatched        |
 | `p`               | take a Plex library off home, or put it back |
 | `J` / `K`         | move a Plex library down / up on home |
+| `m`               | show home by library, or all Plex servers merged |
 | `r`               | refresh this screen, and on home retry unreachable servers |
 | `tab`             | switch server, or use all Plex servers |
 | `Q`               | picture quality                 |

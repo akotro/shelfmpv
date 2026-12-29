@@ -49,13 +49,16 @@ pub struct PlexAccount {
     pub pins: Pins,
 }
 
-/// Which Plex libraries are on home.
+/// Which Plex libraries are on home, and how.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pins {
     /// The servers that `libraries` speaks for. Every library of another server is pinned.
     pub servers: Vec<String>,
     /// In the order they have on home. One that its server does not list now stays here.
     pub libraries: Vec<Pin>,
+    /// Each library has its own rows on home, though there are several servers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_library: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,11 +67,14 @@ pub struct Pin {
     pub library: String,
 }
 
-pub struct PinChange {
-    pub pin: Pin,
-    pub to: PinPlace,
-    /// The pinned libraries of all servers before the change, in the order they have on home.
-    pub shown: Vec<Pin>,
+pub enum PinChange {
+    Place {
+        pin: Pin,
+        to: PinPlace,
+        /// The pinned libraries of all servers before the change, in the order they have on home.
+        shown: Vec<Pin>,
+    },
+    ByLibrary(bool),
 }
 
 pub enum PinPlace {
@@ -292,18 +298,25 @@ impl Pins {
     }
 
     pub fn apply(&mut self, change: &PinChange) {
+        let (pin, to, shown) = match change {
+            PinChange::Place { pin, to, shown } => (pin, to, shown),
+            PinChange::ByLibrary(by_library) => {
+                self.by_library = *by_library;
+                return;
+            }
+        };
         let covered = self.servers.clone();
-        for pin in (change.shown.iter()).filter(|pin| !covered.contains(&pin.server)) {
+        for pin in (shown.iter()).filter(|pin| !covered.contains(&pin.server)) {
             if !self.servers.contains(&pin.server) {
                 self.servers.push(pin.server.clone());
             }
             self.libraries.push(pin.clone());
         }
         let place = |wanted: &Pin| self.libraries.iter().position(|pin| pin == wanted);
-        let from = place(&change.pin);
-        match &change.to {
-            PinPlace::Off => self.libraries.retain(|pin| *pin != change.pin),
-            PinPlace::Last if from.is_none() => self.libraries.push(change.pin.clone()),
+        let from = place(pin);
+        match to {
+            PinPlace::Off => self.libraries.retain(|known| known != pin),
+            PinPlace::Last if from.is_none() => self.libraries.push(pin.clone()),
             PinPlace::Last => {}
             PinPlace::Before(other) | PinPlace::After(other) => {
                 let (Some(from), Some(other)) = (from, place(other)) else {
@@ -311,7 +324,7 @@ impl Pins {
                 };
                 let pin = self.libraries.remove(from);
                 let other = other - usize::from(from < other);
-                let after = matches!(change.to, PinPlace::After(_));
+                let after = matches!(to, PinPlace::After(_));
                 self.libraries.insert(other + usize::from(after), pin);
             }
         }

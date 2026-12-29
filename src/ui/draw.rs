@@ -51,6 +51,7 @@ const KEYS: [(&str, &str); 22] = [
     ("w / u", "mark watched / unwatched"),
     ("p", "pin home libraries"),
     ("J / K", "reorder home libraries"),
+    ("m", "switch home layout"),
     ("r", "refresh this screen"),
     ("tab", "switch server"),
     ("Q", "picture quality"),
@@ -59,7 +60,6 @@ const KEYS: [(&str, &str); 22] = [
     ("space", "play / pause (in mpv)"),
     ("q", "quit"),
     ("?", "this help"),
-    ("any key", "close this help"),
 ];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -86,7 +86,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_logs(frame, app, body);
     }
     if app.help {
-        draw_help(frame, body);
+        draw_help(frame);
     }
     skip_after_vs16(frame.buffer_mut());
 }
@@ -322,7 +322,8 @@ fn controlling(names: &[String]) -> Option<Span<'static>> {
     }
 }
 
-fn draw_help(frame: &mut Frame, area: Rect) {
+fn draw_help(frame: &mut Frame) {
+    let area = frame.area();
     let widest = KEYS.iter().map(|(_, what)| what.len()).max().unwrap_or(0);
     let width = (widest as u16 + 20).min(area.width);
     let height = (KEYS.len() as u16 + 2).min(area.height);
@@ -351,6 +352,10 @@ fn draw_help(frame: &mut Frame, area: Rect) {
                 .title(Span::styled(
                     " keys ",
                     Style::new().fg(theme::accent()).bold(),
+                ))
+                .title_bottom(Span::styled(
+                    " any key: close this help ",
+                    Style::new().fg(theme::FAINT),
                 )),
         ),
         popup,

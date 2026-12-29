@@ -478,6 +478,16 @@ fn signing_out_of_plex_leaves_a_jellyfin_choice_alone() {
     assert_eq!(state.server, Some(Chosen::Jellyfin("f00d".into())));
 }
 
+fn unreachable(id: &str) -> shelfmpv::plex::Server {
+    // Port 1 needs privileges to bind, so nothing answers.
+    shelfmpv::plex::Server::new(
+        shelfmpv::plex::Http::new("test-client").unwrap(),
+        "http://127.0.0.1:1".into(),
+        "token".into(),
+        Some(id.into()),
+    )
+}
+
 /// A running copy of shelfmpv with three libraries on its home, given the state it started with.
 struct Running {
     app: App,
@@ -488,14 +498,7 @@ struct Running {
 impl Running {
     fn start(state: State) -> Self {
         let (tx, rx) = tokio::sync::mpsc::channel(64);
-        // Port 1 needs privileges to bind, so nothing answers.
-        let server = shelfmpv::plex::Server::new(
-            shelfmpv::plex::Http::new("test-client").unwrap(),
-            "http://127.0.0.1:1".into(),
-            "token".into(),
-            Some("server-1".into()),
-        );
-        let mut app = App::new(server.into(), tx.clone());
+        let mut app = App::new(unreachable("server-1").into(), tx.clone());
         app.use_account(state.plex);
         let libraries = r#"{"MediaContainer":{"Directory":[
             {"key":"1","title":"Films","type":"movie"},
@@ -597,6 +600,40 @@ fn moving_a_library_keeps_what_another_running_copy_changed() {
 }
 
 #[test]
+fn the_layout_of_home_is_saved_beside_what_another_running_copy_changed() {
+    with_state_dir(|path| {
+        in_runtime(async {
+            let state = signed_in();
+            let mut first = Running::start(state.clone());
+            let mut second = Running::start(state.clone());
+            for running in [&mut first, &mut second] {
+                running.press('m', 0).await;
+                assert_eq!(State::load().unwrap(), state, "there is one server");
+                running.app.handle(Msg::Joined {
+                    switches: 0,
+                    known: plex_server("server-2"),
+                    server: unreachable("server-2"),
+                });
+            }
+            let by_library = || State::load().unwrap().plex.pins.by_library;
+
+            first.press('m', 0).await;
+            assert!(by_library() && saved_pins().is_empty());
+            // "All Movies" is above the libraries.
+            second.press('p', 1).await;
+            assert!(by_library());
+            assert_eq!(saved_pins(), ["2", "3"]);
+            second.press('m', 0).await;
+            assert!(by_library(), "it was not on there");
+            first.press('m', 0).await;
+            assert_eq!(saved_pins(), ["2", "3"]);
+            let saved = std::fs::read_to_string(path).unwrap();
+            assert!(!saved.contains("by_library"), "{saved}");
+        });
+    });
+}
+
+#[test]
 fn a_change_that_cannot_be_saved_is_named_and_holds_until_it_can() {
     with_state_dir(|path| {
         in_runtime(async {
@@ -605,7 +642,7 @@ fn a_change_that_cannot_be_saved_is_named_and_holds_until_it_can() {
             std::fs::rename(path, &aside).unwrap();
             running.press('p', 0).await;
             let status = running.app.status.clone().expect("a failure");
-            assert!(status.starts_with("could not save the pinned libraries: "));
+            assert!(status.starts_with("could not save the changes to home: "));
             assert_eq!(running.shown(), ["TV", "Kids"]);
             assert!(!path.exists());
 
@@ -639,7 +676,7 @@ fn a_library_pinned_while_the_servers_are_looked_for_does_not_lose_the_list() {
             server: "a".into(),
             library: library.into(),
         };
-        let change = PinChange {
+        let change = PinChange::Place {
             pin: pin("1"),
             to: PinPlace::Off,
             shown: vec![pin("1"), pin("2")],

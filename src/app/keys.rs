@@ -45,6 +45,7 @@ impl App {
             KeyCode::Char('p') => self.toggle_pin(),
             KeyCode::Char('J') => self.move_library(1),
             KeyCode::Char('K') => self.move_library(-1),
+            KeyCode::Char('m') => self.switch_layout(),
             KeyCode::Char('r') => {
                 self.refresh();
                 match self.stack.len() {

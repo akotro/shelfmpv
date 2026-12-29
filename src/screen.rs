@@ -113,7 +113,7 @@ impl Row {
         !matches!(self, Row::Header { key: None, .. })
     }
 
-    fn is_same(&self, other: &Row) -> bool {
+    pub(crate) fn is_same(&self, other: &Row) -> bool {
         match (self, other) {
             (Row::Item(a), Row::Item(b)) if a.id.is_some() => {
                 a.keys().any(|key| b.stands_for(&key))
@@ -147,16 +147,23 @@ impl Row {
     }
 }
 
-/// Every row under this heading that is the same thing as `wanted`: a playlist can hold one
-/// twice, and home can list one on several shelves. A heading is under itself, so that what
+/// Every row under a heading of this title that is the same thing as `wanted`: a playlist can hold
+/// one twice, and home can list one on several shelves. A heading is under itself, so that what
 /// comes before it does not matter.
-fn places(rows: &[Row], heading: Option<&str>, wanted: &Row) -> Vec<usize> {
+fn places<'a>(
+    rows: impl Iterator<Item = &'a Row>,
+    heading: Option<&Row>,
+    wanted: &Row,
+) -> Vec<usize> {
+    let title = |row: &Row| match row {
+        Row::Header { title, .. } => Some(title.clone()),
+        _ => None,
+    };
+    let heading = heading.and_then(title);
     let mut under = None;
     let mut found = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        if let Row::Header { title, .. } = row {
-            under = Some(title.as_str());
-        }
+    for (index, row) in rows.enumerate() {
+        under = title(row).or(under);
         if under == heading && row.is_same(wanted) {
             found.push(index);
         }
@@ -288,8 +295,9 @@ impl Screen {
     }
 
     /// Take the place of an older copy: its filter, and the row it was on wherever that has
-    /// gone, or whatever is where it was.
-    pub(crate) fn succeed(&mut self, old: &Screen) {
+    /// gone, or whatever is where it was. `heirs` are headings that are gone, each with one that
+    /// has its rows now.
+    pub(crate) fn succeed(&mut self, old: &Screen, heirs: &[(Row, Row)]) {
         self.id = old.id;
         self.filter = old.filter.clone();
         self.refresh_view();
@@ -297,20 +305,31 @@ impl Screen {
             self.touched = old.touched;
             return;
         };
-        let moved = old.view.get(position).and_then(|&row| self.find(old, row));
-        self.select_near(moved.unwrap_or(position));
+        self.select_near(self.find(old, position, heirs).unwrap_or(position));
         self.touched = old.touched;
     }
 
-    fn find(&self, old: &Screen, row: usize) -> Option<usize> {
-        let heading = old.rows[..=row].iter().rev().find_map(|row| match row {
-            Row::Header { title, .. } => Some(title.as_str()),
-            _ => None,
-        });
-        let nth = places(&old.rows[..row], heading, &old.rows[row]).len();
-        let now = places(&self.rows, heading, &old.rows[row]);
-        let row = now.get(nth).or(now.last())?;
-        self.view.iter().position(|index| index == row)
+    fn find(&self, old: &Screen, position: usize, heirs: &[(Row, Row)]) -> Option<usize> {
+        let wanted = old.visible().nth(position)?;
+        let above = old.visible().take(position + 1);
+        let heading = above.filter(|row| matches!(row, Row::Header { .. })).last();
+        let nth = places(old.visible().take(position), heading, wanted).len();
+        let now = places(self.visible(), heading, wanted);
+        if let Some(at) = now.get(nth).or(now.last()) {
+            return Some(*at);
+        }
+        let heirs = (heirs.iter())
+            .filter(|(gone, _)| {
+                // One server can call several shelves the same.
+                heading.is_some_and(|above| above.is_same(gone) && above.shelf() == gone.shelf())
+            })
+            .map(|(_, heir)| heir);
+        let under = |heir| places(self.visible(), Some(heir), wanted).first().copied();
+        let itself = |heir| self.visible().position(|row| row.is_same(heir));
+        heirs
+            .clone()
+            .find_map(under)
+            .or_else(|| heirs.clone().find_map(itself))
     }
 
     pub(crate) fn select_first(&mut self) {
@@ -420,7 +439,7 @@ mod tests {
 
     fn after(old: &Screen, ids: &[&str]) -> Option<usize> {
         let mut new = listed(ids);
-        new.succeed(old);
+        new.succeed(old, &[]);
         new.state.selected()
     }
 
@@ -466,7 +485,7 @@ mod tests {
             let mut old = screen(vec![second.clone()]);
             old.select_near(0);
             let mut new = screen(vec![first, second]);
-            new.succeed(&old);
+            new.succeed(&old, &[]);
             assert_eq!(new.state.selected(), Some(1));
         }
     }
@@ -477,7 +496,7 @@ mod tests {
         old.set_filter(Some("a".into()));
         old.select_last();
         let mut new = listed(&["b1", "b2", "a0", "a1", "a2"]);
-        new.succeed(&old);
+        new.succeed(&old, &[]);
         assert_eq!(new.view, [2, 3, 4]);
         assert_eq!(new.state.selected(), Some(2));
     }
@@ -493,7 +512,7 @@ mod tests {
         };
         item.title = Some("Solaris".into());
         new.refresh_view();
-        new.succeed(&old);
+        new.succeed(&old, &[]);
         assert_eq!(new.state.selected(), Some(1), "not the other shelf's copy");
     }
 

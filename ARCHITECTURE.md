@@ -86,7 +86,7 @@ on Jellyfin it is always absent.
 | `src/app/mod.rs` | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | Every Plex server at once: listing them, and letting each join as it answers |
 | `src/app/home.rs` | Assembling the home screen from what each server and its libraries gave |
-| `src/app/pins.rs` | Which Plex libraries are on home and in what order, changing that, and "More libraries" |
+| `src/app/pins.rs` | Which Plex libraries are on home, in what order and in which layout, changing that, and "More libraries" |
 | `src/app/keys.rs` | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | Following a playback, what has been watched, and quality |
@@ -314,8 +314,9 @@ a Playlists heading per server. If at least two pinned libraries hold films, "Al
 Libraries, and the same goes for "All TV Shows" and "All Music". Headings and libraries that belong
 to one server carry its name, and so does a failure on the status line. The names are added when
 home is built, since a server can join after the others have answered, and a heading is recognised
-by its title and server without the name. With one server nothing is named, sorted or folded, and
-Continue Watching stays where that server puts it.
+by its title and server without the name. Where a shelf is merged, or no longer is, the cursor looks
+for its row under the headings that took over (`heirs`), then goes to the first of those. With one
+server nothing is named, sorted or folded, and Continue Watching stays where that server puts it.
 
 The shelves that servers share (`SHARED` in `src/app/home.rs`) are recognised by `hubIdentifier` or
 `context`, and `hide_shelves` applies to each server's own before they are merged. In Recently
@@ -325,6 +326,15 @@ several have is folded into its best place. Plex sends `globalViewCount` too, bu
 with the most viewers would fill the shelf. Only then is a shelf cut to 12. Their headings belong to
 no server (`NOBODY`) and open the whole of what is behind those shelves, in the same order
 (`as_one_shelf`).
+
+`m` switches to a second layout, by library (`Pins::by_library`). There only Popular is shared, and
+the shelves server by server give way to what each pinned library gave itself, in the order of the
+pins over all servers. The rest of `rebuild_home` is the same. The answers for the whole server are
+only used for Popular and for whether Continue Watching is hidden, so a library that has not answered
+has no rows, and On Deck and the like are gone. The same title is in the rows of each library that
+has it. If the row under the cursor is not in the shelf that took over, `m` looks for it on the
+others, among what the filter shows. With one server the layout is ignored, and `m` says that there is only one. Which lists are
+behind "All Movies" and the merged headings (`App::parts`) does not depend on it.
 
 A folded row is one copy of the title and the keys of the others (`Item::copies`). In
 Continue Watching the copy played last leads, in Recently Added the one on the server
@@ -366,9 +376,9 @@ the news is from (`App::forgive`). A part of home that fails is only named if th
 
 Until one server has answered for all three of its parts, the cursor stays on the first row while
 others come in above it, unless the viewer has moved it or filtered. For the shelves of a Plex
-server it is enough that all its pinned libraries have answered. Then it keeps its row, even one
-that sorting has since brought to the top (`Screen::touched`), and once a server has answered it
-always does. A part that failed (`Load::Missing`) counts as answered, unless that server has given
+server it is enough that all its pinned libraries have answered, and by library that is needed. Then
+it keeps its row, even one that sorting has since brought to the top (`Screen::touched`), and once a
+server has answered it always does. A part that failed (`Load::Missing`) counts as answered, unless that server has given
 nothing at all. If a Plex server fails to give its own shelves, those of its libraries are waited
 for.
 
@@ -412,12 +422,15 @@ unpinned library and dropped, except Popular: it is of the whole server, and pin
 further down the list that its heading opens. "More libraries" is a screen made from the same rows,
 and made again whenever home is, so asking it again asks for home.
 
+The layout is kept in `Pins` too, so that it goes wherever they go. `m` covers no server and moves
+no pin.
+
 These keys only change the pins in `App` and note the change (`App::unsaved_pins`). `pump` then saves
 it, so that a test which presses one never writes a state file. What is saved is the change, applied
 to the latest file, so two running copies keep each other's. A move is therefore saved as "directly
 before or after that library", the next one shown, and does nothing in a file where either of the two
-is no longer pinned. A change is refused if another account is signed in there. One that fails is
-named on the status line, holds until shelfmpv is closed, and is tried again with the next. After `p`
+is no longer pinned. Of the layout the last one saved counts. A change is refused if another account
+is signed in there. One that fails is named on the status line, holds until shelfmpv is closed, and is tried again with the next. After `p`
 the cursor goes to the next library, and a filter that leaves no library is lifted. After a move it
 stays on the library.
 
@@ -1093,8 +1106,8 @@ the move described below, and a missing file means the defaults. Sign-ins and ch
 - the plex.tv account, with the chosen server's last address and its token, whether all its
   servers are in use at once (`all_servers`), and the last connection of each, most preferred
   first. The chosen one stays the primary: subcommands and `serve` use it, and so does casting
-  unless a controller names another. The libraries pinned to home are kept here too (`Pins`), so
-  signing out forgets them and switching servers does not;
+  unless a controller names another. The libraries pinned to home and its layout are kept here too
+  (`Pins`), so signing out forgets them and switching servers does not;
 - every Jellyfin server signed in to, each its own account with its own token, and the
   address the viewer gave - never the one the server says it has, which behind a proxy is
   an address nobody outside can reach.

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 const SHELF_LIMIT: i64 = 12;
 const CONTINUE_WATCHING: &str = "home.continue";
 const POPULAR: &str = "home.popular";
-/// Several servers share one shelf of each of these.
+/// Several servers share one shelf of each of these, but by library only of the first.
 const SHARED: [(&str, &str); 4] = [
     (POPULAR, "Popular in Your Libraries"),
     ("movie.recentlyadded", "Recently Added Movies"),
@@ -63,7 +63,7 @@ impl HomeRows {
     /// starts over.
     pub(super) fn missed(&mut self, part: HomePart) {
         self.answered.entry(part).or_insert(false);
-        if self.settled() && !self.answered.values().any(|arrived| *arrived) {
+        if self.settled(false) && !self.answered.values().any(|arrived| *arrived) {
             self.answered.clear();
         }
     }
@@ -73,12 +73,12 @@ impl HomeRows {
     }
 
     /// The answer for the whole server may take long or never come, so those of all the
-    /// libraries do as well.
-    fn settled(&self) -> bool {
+    /// libraries do as well. By library, only theirs do.
+    fn settled(&self, by_library: bool) -> bool {
         let answered = |part: &HomePart| self.answered.contains_key(part);
         let libraries = (self.awaited.as_ref()).map(|parts| parts.iter().all(answered));
         let shelves = match self.answered.get(&HomePart::Shelves) {
-            Some(arrived) => *arrived || libraries != Some(false),
+            Some(arrived) => (*arrived && !by_library) || libraries != Some(false),
             None => libraries == Some(true),
         };
         shelves && answered(&HomePart::ContinueWatching) && answered(&HomePart::Libraries)
@@ -168,10 +168,15 @@ impl App {
     }
 
     pub(super) fn rebuild_home(&mut self, arrived: Option<(ServerId, HomePart)>) {
+        let several = self.servers.len() > 1;
+        let by_library = several && self.account.pins.by_library;
         // While the first parts are still coming the cursor stays at the top, unless the
         // viewer moved it; after that it keeps to its row. Any one server is enough,
         // because another may never answer.
-        let settled = self.servers.iter().any(|known| known.home.settled());
+        let settled = self
+            .servers
+            .iter()
+            .any(|known| known.home.settled(by_library));
         if let Some((from, part)) = arrived {
             self.servers[from.0].home.answered.insert(part, true);
         }
@@ -180,7 +185,6 @@ impl App {
         let connected =
             || known().filter_map(|(id, known)| Some((id, known, known.server.as_ref()?)));
         let named = |id| self.name_among_several(id).map(String::from);
-        let several = self.servers.len() > 1;
         let several_owned = self.servers.iter().filter(|known| known.owned).count() > 1;
 
         let mut rows: Vec<Row> = connected()
@@ -208,14 +212,25 @@ impl App {
             rows.append(&mut watching);
         }
         let shelves: Vec<_> = known().map(|(id, _)| (id, self.shelves_of(id))).collect();
-        let mut merged = Vec::new();
-        for (name, title) in SHARED.into_iter().filter(|_| several) {
+        let is_merged = |name: &str| several && (!by_library || name == POPULAR);
+        let heading = |title: &str, key| Row::Header {
+            title: title.into(),
+            name: None,
+            key,
+        };
+        let merged = |name, title| heading(title, Some((NOBODY, Listing::new(name))));
+        // A merged shelf and those it is made of have different headings, so one takes the place of
+        // the other when the layout changes or a second server comes.
+        let mut heirs = Vec::new();
+        for (name, title) in SHARED.into_iter().filter(|(name, _)| is_merged(name)) {
             let mut items = Vec::new();
             for (id, shelves) in &shelves {
                 let called = |shelf: &&Shelf| shelf.is_called(name) && !self.hides(shelf);
                 for shelf in shelves.iter().filter(called) {
                     items.extend(shelf.items.iter().cloned());
-                    merged.extend(shelf.key.clone().map(|key| ((*id, key), title)));
+                    let key = shelf.key.clone().map(|key| (*id, key));
+                    let own = shelf.title.as_ref().map(|own| heading(own, key));
+                    heirs.extend(own.map(|own| (own, merged(name, title))));
                 }
             }
             let items = as_one_shelf(name, items).into_iter();
@@ -223,8 +238,6 @@ impl App {
             let key = Some((NOBODY, Listing::new(name)));
             rows.extend(under(title, None, key, items));
         }
-        let is_merged =
-            |shelf: &Shelf| several && (SHARED.iter()).any(|(name, _)| shelf.is_called(name));
         let mut libraries: Vec<Row> = (EVERYWHERE.into_iter())
             .filter(|(kind, _)| {
                 several && self.parts(&Source::Everywhere((*kind).into())).len() > 1
@@ -236,14 +249,32 @@ impl App {
                 kind: kind.into(),
             })
             .collect();
+        let shelves = match by_library {
+            false => shelves,
+            true => (self.pinned().into_iter())
+                .filter_map(|(id, library)| {
+                    let given = self.servers[id.0].home.by_library.get(&library.id)?;
+                    Some((id, given.clone()))
+                })
+                .collect(),
+        };
         for (id, shelves) in shelves {
             for shelf in shelves.into_iter().filter(|shelf| !self.hides(shelf)) {
+                let shared = SHARED.iter().find(|(name, _)| shelf.is_called(name));
                 if shelf.is_called(CONTINUE_WATCHING) {
                     // Nothing is left here if it already went to the top.
                     rows.append(&mut watching);
-                } else if let Some(title) = shelf.title.as_ref().filter(|_| !is_merged(&shelf)) {
+                } else if let Some(title) = (shelf.title.as_ref())
+                    .filter(|_| !shared.is_some_and(|(name, _)| is_merged(name)))
+                {
                     let key = shelf.key.clone().map(|key| (id, key));
-                    let items = shelf.items.into_iter().map(Row::Item).collect();
+                    if let Some((name, all)) = shared {
+                        heirs.push((merged(name, all), heading(title, key.clone())));
+                    }
+                    let items = (shelf.items.into_iter())
+                        .filter(|item| self.is_on_home(item))
+                        .map(Row::Item)
+                        .collect();
                     rows.extend(under(title, named(id), key, items));
                 }
             }
@@ -264,24 +295,8 @@ impl App {
             rows,
             0,
         );
-        if let Some(old) = self.stack.first_mut() {
-            // A shelf shown while there was one server had that server's title, and the
-            // cursor finds its row by the heading above it.
-            for row in &mut old.rows {
-                let Row::Header {
-                    title,
-                    key: Some(key),
-                    ..
-                } = row
-                else {
-                    continue;
-                };
-                if let Some((_, now)) = merged.iter().find(|(from, _)| key == from) {
-                    *title = (*now).into();
-                    key.0 = NOBODY;
-                }
-            }
-            home.succeed(old);
+        if let Some(old) = self.stack.first() {
+            home.succeed(old, &heirs);
             if !settled && !old.touched {
                 home.select_first();
             }
@@ -885,6 +900,14 @@ mod tests {
         app.handle(from(first, Load::Libraries(sections(LIBRARIES))));
         app.handle(films());
         assert_eq!(selected(&app), "Films", "the first ones it gave");
+
+        let (mut app, _rx) = beside(test_app(), test_app());
+        app.account.pins.by_library = true;
+        app.handle(from(first, Load::ContinueWatching(nothing())));
+        app.handle(from(first, Load::Libraries(sections(LIBRARIES))));
+        app.handle(from(first, Load::Promoted(shelves(PROMOTED))));
+        app.handle(films());
+        assert_eq!(selected(&app), "Films", "by library only they matter");
     }
 
     #[tokio::test]

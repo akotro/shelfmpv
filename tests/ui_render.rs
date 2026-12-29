@@ -394,10 +394,15 @@ async fn the_help_popup_covers_the_list_and_lists_the_keys() {
     let before = render(&mut app, 100, 24);
     assert!(before.iter().any(|l| l.contains("Kusanagi and Togusa")));
 
+    app.handle(started("Ghost in the Shell"));
     app.help = true;
-    let screen = render(&mut app, 100, 24).join("\n");
+    let lines = render(&mut app, 100, 24);
+    let screen = lines.join("\n");
 
-    assert!(screen.contains(" keys "), "{screen}");
+    assert!(lines[0].contains(" keys "), "{screen}");
+    assert!(lines[1].contains("move down / up"), "{screen}");
+    assert!(lines[22].contains("this help"), "{screen}");
+    assert!(lines[23].contains("any key: close this help"), "{screen}");
     assert!(screen.contains("filter the rows on screen"), "{screen}");
     assert!(
         screen.contains("previous / next episode (in mpv)"),

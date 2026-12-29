@@ -721,7 +721,7 @@ impl App {
         match old {
             Some(old) => {
                 let mut screen = screen;
-                screen.succeed(old);
+                screen.succeed(old, &[]);
                 *old = screen;
             }
             None => self.stack.push(screen),
