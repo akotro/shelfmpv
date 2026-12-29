@@ -2,6 +2,12 @@ use super::*;
 
 const SHELF_LIMIT: i64 = 12;
 const CONTINUE_WATCHING: &str = "home.continue";
+/// Several servers share one shelf of each of these.
+const RECENTLY_ADDED: [(&str, &str); 3] = [
+    ("movie.recentlyadded", "Recently Added Movies"),
+    ("tv.recentlyadded", "Recently Added TV"),
+    ("music.recent.added", "Recently Added Music"),
+];
 
 /// What one server has said so far about its part of home.
 #[derive(Default)]
@@ -106,13 +112,32 @@ impl App {
         if several || known().all(|(_, known)| known.home.continue_shelf().is_none()) {
             rows.append(&mut watching);
         }
+        let mut merged = Vec::new();
+        for (name, title) in RECENTLY_ADDED.into_iter().filter(|_| several) {
+            let mut added = Vec::new();
+            for (id, known) in known() {
+                let shelves = known.home.shelves.iter();
+                for shelf in shelves.filter(|shelf| shelf.is_called(name) && !self.hides(shelf)) {
+                    added.extend(shelf.items.iter().cloned());
+                    merged.extend(shelf.key.clone().map(|key| ((id, key), title)));
+                }
+            }
+            let mut added = fold(added);
+            added.sort_by_key(|item| std::cmp::Reverse(item.added_at));
+            added.truncate(SHELF_LIMIT as usize);
+            let added = added.into_iter().map(Row::Item).collect();
+            rows.extend(under(title, None, None, added));
+        }
+        let is_merged = |shelf: &Shelf| {
+            several && (RECENTLY_ADDED.iter()).any(|(name, _)| shelf.is_called(name))
+        };
         let mut libraries = Vec::new();
         for (id, known) in known() {
             for shelf in known.home.shelves.iter().filter(|shelf| !self.hides(shelf)) {
                 if shelf.is_called(CONTINUE_WATCHING) {
                     // Nothing is left here if it already went to the top.
                     rows.append(&mut watching);
-                } else if let Some(title) = &shelf.title {
+                } else if let Some(title) = shelf.title.as_ref().filter(|_| !is_merged(shelf)) {
                     let key = shelf.key.clone().map(|key| (id, key));
                     let items = shelf.items.iter().cloned().map(Row::Item).collect();
                     rows.extend(under(title, named(id), key, items));
@@ -139,7 +164,18 @@ impl App {
             rows,
             0,
         );
-        if let Some(old) = self.stack.first() {
+        if let Some(old) = self.stack.first_mut() {
+            // A shelf shown while there was one server had that server's title, and the
+            // cursor finds its row by the heading above it.
+            for row in &mut old.rows {
+                let Row::Header { title, key, .. } = row else {
+                    continue;
+                };
+                if let Some((_, now)) = merged.iter().find(|(from, _)| key.as_ref() == Some(from)) {
+                    *title = (*now).into();
+                    *key = None;
+                }
+            }
             home.succeed(old);
             if !whole && !old.touched {
                 home.select_first();
@@ -484,12 +520,11 @@ mod tests {
             "Between",
             "Oldest",
             "Undated",
-            "# Recently Added · poemu",
+            "# Recently Added Movies",
+            "Solaris",
             "Solaris",
             "# On Deck · poemu",
             "Stalker",
-            "# Recently Added · uwu",
-            "Solaris",
             "# On Deck · uwu",
             "Stalker",
             "# Libraries",
@@ -687,7 +722,8 @@ mod tests {
     #[tokio::test]
     async fn names_appear_when_a_server_joins_and_the_cursor_stays() {
         for (row, renamed) in [
-            ("# Recently Added", "# Recently Added · poemu"),
+            ("# Recently Added", "Solaris"),
+            ("Solaris", "Solaris"),
             ("# On Deck", "# On Deck · poemu"),
             ("[Movies]", "[Movies · poemu]"),
             ("# Playlists", "# Playlists · poemu"),
@@ -721,10 +757,10 @@ mod tests {
         for part in parts.split_off(3) {
             app.handle(part);
         }
-        select(&mut app, "# Recently Added · uwu");
+        select(&mut app, "[Movies · uwu]");
         for part in parts {
             app.handle(part);
-            assert_eq!(selected(&app), "# Recently Added · uwu");
+            assert_eq!(selected(&app), "[Movies · uwu]");
         }
     }
 
@@ -953,8 +989,7 @@ mod tests {
             ServerId::default(),
             Load::Promoted(shelves(&promoted)),
         ));
-        select(&mut app, "# Recently Added · poemu");
-        press(&mut app, KeyCode::Down);
+        select(&mut app, "# Recently Added Movies");
         press(&mut app, KeyCode::Char('w'));
 
         select(&mut app, "Solaris");
@@ -1034,5 +1069,112 @@ mod tests {
             }
             assert_eq!(selected(&app), row, "with one server, after {keys:?}");
         }
+    }
+
+    /// A shelf of films given as id, guid and when each was added.
+    fn recent(name: &str, films: &[(&str, &str, i64)]) -> serde_json::Value {
+        let films: Vec<_> = (films.iter())
+            .map(|(id, guid, added)| {
+                serde_json::json!({ "type": "movie", "title": guid, "ratingKey": id,
+                    "guid": format!("plex://movie/{guid}"), "addedAt": added })
+            })
+            .collect();
+        serde_json::json!({ "title": format!("New in {name}"), "context": format!("hub.{name}"),
+            "hubIdentifier": format!("{name}.1"), "key": format!("/{name}"), "Metadata": films })
+    }
+
+    fn promoting(server: ServerId, hubs: &[serde_json::Value]) -> Msg {
+        let hubs = serde_json::json!({ "MediaContainer": { "Hub": hubs } });
+        from(server, Load::Promoted(shelves(&hubs.to_string())))
+    }
+
+    #[tokio::test]
+    async fn what_was_added_to_several_servers_is_one_shelf_per_kind() {
+        let (mut app, _rx) = beside(test_app(), test_app());
+        app.hidden_shelves = vec!["music.recent.added.1".into()];
+        let mut other_music = recent("music.recent.added", &[("5", "Shown", 1)]);
+        other_music["hubIdentifier"] = "music.recent.added.2".into();
+        app.handle(promoting(
+            SECOND,
+            &[
+                other_music,
+                recent("tv.recentlyadded", &[("4", "Late", 40)]),
+                recent(
+                    "movie.recentlyadded",
+                    &[("1", "Both", 30), ("2", "New", 20)],
+                ),
+            ],
+        ));
+        app.handle(promoting(
+            ServerId::default(),
+            &[
+                recent("music.recent.added", &[("5", "Hidden", 2)]),
+                recent("movie.recentlyadded", &[("1", "Old", 5), ("2", "Both", 10)]),
+                recent("tv.recentlyadded", &[("3", "Early", 3)]),
+            ],
+        ));
+        assert_eq!(
+            labels(&app)[1..11],
+            [
+                "# Recently Added Movies",
+                "New",
+                "Both",
+                "Old",
+                "# Recently Added TV",
+                "Late",
+                "Early",
+                "# Recently Added Music",
+                "Shown",
+                "# Playlists · poemu",
+            ]
+        );
+        let rows = &app.stack[0].rows;
+        assert!(rows[1].shelf().is_none(), "the heading does not open");
+        let Row::Item(both) = &rows[3] else {
+            panic!("a film");
+        };
+        let second = Key {
+            server: SECOND,
+            id: "1".into(),
+        };
+        assert!(both.keys().eq([Key::on_first("2"), second]));
+    }
+
+    #[tokio::test]
+    async fn a_shared_title_takes_one_of_the_twelve_places() {
+        let (mut app, _rx) = beside(test_app(), test_app());
+        let names: Vec<String> = (0..14).map(|n| format!("film{n}")).collect();
+        let films: Vec<_> = (names.iter().zip(1..))
+            .map(|(name, n)| (name.as_str(), name.as_str(), 100 - n))
+            .collect();
+        for (server, films) in [(ServerId::default(), &films[2..]), (SECOND, &films[..12])] {
+            app.handle(promoting(server, &[recent("movie.recentlyadded", films)]));
+        }
+        assert_eq!(labels(&app)[2..14], names[..12]);
+        assert_eq!(labels(&app)[14], "# Playlists · poemu");
+    }
+
+    #[tokio::test]
+    async fn a_late_server_merges_into_the_shelf_shown_and_the_cursor_stays() {
+        let (mut app, rx) = test_app();
+        let shelf = recent(
+            "movie.recentlyadded",
+            &[("1", "Both", 20), ("2", "Old", 10)],
+        );
+        app.handle(promoting(ServerId::default(), &[shelf]));
+        assert_eq!(labels(&app)[1], "# New in movie.recentlyadded");
+        select(&mut app, "Old");
+
+        let (mut app, _rx) = beside((app, rx), test_app());
+        let shelf = recent(
+            "movie.recentlyadded",
+            &[("8", "New", 30), ("9", "Both", 25)],
+        );
+        app.handle(promoting(SECOND, &[shelf]));
+        assert_eq!(
+            labels(&app)[1..5],
+            ["# Recently Added Movies", "New", "Both", "Old"]
+        );
+        assert_eq!(selected(&app), "Old");
     }
 }

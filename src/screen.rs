@@ -292,13 +292,7 @@ impl Screen {
             return;
         };
         let moved = old.view.get(position).and_then(|&row| self.find(old, row));
-        match moved {
-            Some(position) => {
-                self.state.select(Some(position));
-                self.reveal_heading();
-            }
-            None => self.select_near(position),
-        }
+        self.select_near(moved.unwrap_or(position));
         self.touched = old.touched;
     }
 

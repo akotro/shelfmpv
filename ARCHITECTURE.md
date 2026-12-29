@@ -90,14 +90,14 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
 | `src/app/mod.rs` | 1076 | **The state machine.** Nav stack, all `Msg` handling, the server list |
 | `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
-| `src/app/home.rs` | 182 | Assembling the home screen from three fetches per server |
+| `src/app/home.rs` | 218 | Assembling the home screen from three fetches per server |
 | `src/app/keys.rs` | 243 | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | 382 | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | 93 | Doing as a controller asks, by the route a keypress takes |
 | `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
-| `src/screen.rs` | 364 | One list: its rows, its filter, its cursor |
+| `src/screen.rs` | 358 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 63 | The whole of items whose listing gave only part |
 | `src/ui/draw.rs` | 937 | Rendering, and noting down where a click would land |
 | `src/ui/mod.rs` | 152 | TUI startup and teardown, and the splash while connecting |
@@ -299,21 +299,26 @@ item is made in `HomeRows` as well as on the screens (`App::items_mut`).
 
 With several servers the layout follows the list and never the order of arrival: Now
 Playing for each server the account owns, since shared ones refuse to say, one Continue
-Watching sorted by when each item was last played, with each title once, the other shelves
-server by server, one Libraries heading, then a Playlists heading per server. Headings and
-libraries that belong to one server carry its name, and so does a failure on the status
-line. The names are added when home is built, since a server can join after the others
-have answered, and a heading is recognised by its title and server without the name. With
-one server nothing is named, sorted or folded, and Continue Watching stays where that
-server puts it.
+Watching sorted by when each item was last played, with each title once, one Recently Added
+shelf each for movies, TV and music, the other shelves server by server, one Libraries
+heading, then a Playlists heading per server. Headings and libraries that belong to one
+server carry its name, and so does a failure on the status line. The names are added when
+home is built, since a server can join after the others have answered, and a heading is
+recognised by its title and server without the name. With one server nothing is named,
+sorted or folded, and Continue Watching stays where that server puts it.
 
-A folded row is one copy of the title, here the one played last, and the keys of the others
-(`Item::copies`). It is played, opened, described and pictured as that copy. Two rows are the
-same to the cursor if they have a copy in common, so it stays when another copy comes to lead.
-`HomeRows` keeps every copy apart, and home folds them again each time it is built. With
-several servers that includes each time playback reports how far a title got, so the copy
-just played leads at once, with its own position and file. Titles never match by name, nor by
-a `local://` or `agents.none://` guid, which a server makes up itself.
+The Recently Added shelves are recognised by their `context`, and `hide_shelves` applies to
+each server's own before they are merged. Titles are folded, sorted by when the leading copy
+was added and only then cut to 12. Their headings belong to no server, so they do not open.
+
+A folded row is one copy of the title and the keys of the others (`Item::copies`). In
+Continue Watching the copy played last leads, in Recently Added the one on the server
+listed first. It is played, opened, described and pictured as that copy. Two rows are the
+same to the cursor if they have a copy in common, so it stays when another copy comes to
+lead. `HomeRows` keeps every copy apart, and home folds them again each time it is built.
+With several servers that includes each time playback reports how far a title got, so the
+copy just played leads Continue Watching at once, with its own position and file. Titles
+never match by name, nor by a `local://` or `agents.none://` guid, which a server makes up itself.
 
 With several servers, a part of home that arrives does not clear another's failure from the
 status line. Asking for home again does, and so does an answer to anything else, such as the
