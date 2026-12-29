@@ -205,6 +205,15 @@ impl State {
         self.server = Some(Chosen::Plex);
     }
 
+    pub fn choose_all_plex(&mut self, primary: &str) {
+        self.choose_plex(primary);
+        self.plex.all_servers = true;
+    }
+
+    pub fn uses_all_plex(&self) -> bool {
+        self.plex.all_servers && !matches!(self.server, Some(Chosen::Jellyfin(_)))
+    }
+
     pub fn choose_jellyfin(&mut self, server: JellyfinServer) {
         self.server = Some(Chosen::Jellyfin(server.id.clone()));
         match self.jellyfin.iter_mut().find(|known| known.id == server.id) {

@@ -192,7 +192,14 @@ enum Command {
     /// List every server known: the plex.tv account's, and the Jellyfin ones signed in to.
     Servers,
     /// Choose which server to use, by name or machine identifier.
-    UseServer { server: String },
+    UseServer {
+        #[arg(required_unless_present = "all")]
+        server: Option<String>,
+        /// Browse every Plex server on the account at once. Other commands keep to one: the
+        /// server chosen before, or the most preferred.
+        #[arg(long, conflicts_with = "server")]
+        all: bool,
+    },
     /// List library sections.
     Sections,
     /// List items in a library section.
@@ -267,7 +274,10 @@ async fn main() -> Result<()> {
         Some(Command::Logout) => logout(),
         Some(Command::Config) => show_config(cli.settings, cli.cast),
         Some(Command::Servers) => servers().await,
-        Some(Command::UseServer { server }) => use_server(&server).await,
+        Some(Command::UseServer { server, .. }) => match server {
+            Some(server) => use_server(&server).await,
+            None => use_all_servers().await,
+        },
         Some(Command::Sections) => {
             let server = connect().await?;
             print_sections(&server.sections().await?);
@@ -336,7 +346,7 @@ async fn main() -> Result<()> {
         None => {
             let cast = cli.cast.into();
             ui::run(
-                async { castable(connect().await?, cast) },
+                open(cast),
                 settings,
                 records.expect("the browsing session records its logs"),
             )
@@ -630,6 +640,15 @@ async fn use_server(needle: &str) -> Result<()> {
     Ok(())
 }
 
+async fn use_all_servers() -> Result<()> {
+    let state = State::load()?;
+    let mut reaching = connect::Reaching::start(Http::new(&state.client_id)?, state);
+    reaching.list().await?;
+    reaching.choose().await?;
+    println!("Using all Plex servers.");
+    Ok(())
+}
+
 fn show_config(asked: SettingsArgs, cast_asked: CastArgs) -> Result<()> {
     let configured = Config::load()?;
     let state = State::load()?;
@@ -699,21 +718,40 @@ fn settle(asked: SettingsArgs, floor: settings::Options) -> Result<settings::Set
         .settle())
 }
 
-fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast::plex::Launch>)> {
+async fn open(cast: cast::Options) -> Result<(ui::Opened, Option<cast::plex::Launch>)> {
     let state = State::load()?;
+    if !state.uses_all_plex() {
+        let (server, castable) = castable(connect().await?, cast)?;
+        return Ok((ui::Opened::One(server), castable));
+    }
+    let setup = cast_setup(&state, cast)?;
+    let mut reaching = connect::Reaching::start(Http::new(&state.client_id)?, state);
+    reaching.any().await?;
+    let castable = setup.map(|setup| cast::plex::Launch {
+        setup,
+        target: Some(reaching.cast_target()),
+    });
+    Ok((ui::Opened::AllPlex(Box::new(reaching)), castable))
+}
+
+fn cast_setup(state: &State, asked: cast::Options) -> Result<Option<cast::plex::Setup>> {
     let settings = Config::load()?
         .cast
         .overridden_by(cast::Options::from_env()?)
         .overridden_by(asked)
         .settle();
 
-    if !settings.enabled {
-        return Ok((server, None));
-    }
-    let setup = cast::plex::Setup {
-        player: cast::plex::Player::new(state.client_id, settings.name, settings.port),
+    Ok(settings.enabled.then(|| cast::plex::Setup {
+        player: cast::plex::Player::new(&state.client_id, settings.name, settings.port),
         bind: settings.bind,
         interface: settings.interface,
+    }))
+}
+
+fn castable(server: Server, asked: cast::Options) -> Result<(Server, Option<cast::plex::Launch>)> {
+    let state = State::load()?;
+    let Some(setup) = cast_setup(&state, asked)? else {
+        return Ok((server, None));
     };
     let (server, target) = match server {
         Server::Jellyfin(jellyfin) => (

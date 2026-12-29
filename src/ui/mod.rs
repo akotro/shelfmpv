@@ -10,12 +10,18 @@ use tokio::sync::mpsc;
 
 use crate::app::{self, App, Terminate};
 use crate::cast;
+use crate::connect::Reaching;
 use crate::event::{spawn_input, spawn_ticks, Msg};
 use crate::server::Server;
 use poster::Posters;
 
+pub enum Opened {
+    One(Server),
+    AllPlex(Box<Reaching>),
+}
+
 pub async fn run(
-    connecting: impl Future<Output = Result<(Server, Option<cast::plex::Launch>)>>,
+    connecting: impl Future<Output = Result<(Opened, Option<cast::plex::Launch>)>>,
     settings: crate::settings::Settings,
     records: crate::logging::Records,
 ) -> Result<()> {
@@ -28,7 +34,7 @@ pub async fn run(
     spawn_ticks(tx.clone());
 
     let mut terminal = ratatui::init();
-    let (server, castable) = match behind_splash(
+    let (opened, castable) = match behind_splash(
         &mut terminal,
         settings.splash,
         connecting,
@@ -44,24 +50,23 @@ pub async fn run(
         }
     };
 
-    let plex = match (&server, &castable) {
-        (
-            Server::Plex(plex),
-            Some(cast::plex::Launch {
-                setup,
-                target: Some(target),
-            }),
-        ) => Some((setup.clone(), target.clone(), plex.http().clone())),
-        _ => None,
+    let http = match &opened {
+        Opened::One(Server::Plex(plex)) => Some(plex.http().clone()),
+        Opened::One(Server::Jellyfin(_)) => None,
+        Opened::AllPlex(reaching) => Some(reaching.http.clone()),
     };
-    let mut app = App::new(server, tx.clone());
+    let mut app = match opened {
+        Opened::One(server) => App::new(server, tx.clone()),
+        Opened::AllPlex(reaching) => App::all_plex(*reaching, tx.clone()),
+    };
     app.how = settings.how();
     app.hidden_shelves = settings.hide_shelves;
     app.posters = posters;
     app.logs = records;
-    app.casting = castable.map(|launch| launch.setup);
+    app.casting = castable.as_ref().map(|launch| launch.setup.clone());
 
-    if let Some((setup, target, http)) = plex {
+    let target = castable.and_then(|launch| Some((launch.setup, launch.target?)));
+    if let (Some(http), Some((setup, target))) = (http, target) {
         if let Some(cast) = cast::plex::try_start(setup, target, http, tx).await {
             app.hold(cast);
         }

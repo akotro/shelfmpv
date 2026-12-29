@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use shelfmpv::connect::{reach, Reached};
+use shelfmpv::connect::{reach, Reached, Reaching};
 use shelfmpv::plex::discover::reach_all;
 use shelfmpv::plex::{Http, Server};
 use shelfmpv::state::{PlexAccount, PlexConnection, PlexServer, Route, State};
@@ -560,4 +560,106 @@ async fn a_server_that_answered_remotely_is_sent_again_only_if_a_better_route_wi
             connection(stuck, "stuck-fresh", Route::Remote),
         ]
     );
+}
+
+#[tokio::test]
+async fn choosing_all_servers_leaves_the_subcommands_on_the_primary() {
+    let mut stubs = Vec::new();
+    for id in ["shared", "owned"] {
+        let stub = MockServer::start().await;
+        identity(&stub, id).await;
+        Mock::given(path("/library/sections/all"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": { "Directory": [{ "key": "1", "title": format!("{id} films") }] }
+            })))
+            .mount(&stub)
+            .await;
+        stubs.push(stub);
+    }
+    let plex_tv = MockServer::start().await;
+    let list = serde_json::json!([
+        listed("shared", false, &stubs[0].uri(), true, false),
+        listed("owned", true, &stubs[1].uri(), false, false),
+    ]);
+    resources(&plex_tv, list).await;
+
+    for (chosen, primary) in [(Some("shared"), "shared"), (None, "owned")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut state = signed_in(None, None);
+        state.plex.server_id = chosen.map(String::from);
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let run = async |args: &[&str]| {
+            let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_shelfmpv"))
+                .args(args)
+                .env("SHELFMPV_CONFIG", dir.path().join("config.json"))
+                .env("SHELFMPV_STATE", &path)
+                .env("SHELFMPV_PLEX_TV", plex_tv.uri())
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        run(&["use-server", "--all"]).await;
+        let sections = run(&["sections"]).await;
+
+        assert!(sections.contains(&format!("{primary} films")), "{sections}");
+        let saved: State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.uses_all_plex());
+        assert_eq!(saved.plex.server_id.as_deref(), Some(primary));
+        let known: Vec<_> = (saved.plex.servers.iter())
+            .map(|known| (known.id.as_str(), known.connection.is_some()))
+            .collect();
+        assert_eq!(known, [("owned", true), ("shared", true)]);
+    }
+}
+
+#[tokio::test]
+async fn a_primary_is_found_without_asking_twice_or_losing_an_answer() {
+    // More than the channel holds.
+    let ids: Vec<_> = ('a'..='l').map(String::from).collect();
+    let servers = MockServer::start().await;
+    let mut list = Vec::new();
+    for id in &ids {
+        Mock::given(path(format!("/{id}/identity")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": { "machineIdentifier": id }
+            })))
+            .mount(&servers)
+            .await;
+        let uri = format!("{}/{id}", servers.uri());
+        list.push(listed(id, id == "k", &uri, true, false));
+    }
+    let plex_tv = MockServer::start().await;
+    Mock::given(path("/api/v2/resources"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .up_to_n_times(1)
+        .mount(&plex_tv)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let mut state = signed_in(None, None);
+    state.plex.server_id = None;
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    // The other tests here only read this in a process of their own, where they set it.
+    std::env::set_var("SHELFMPV_STATE", &path);
+
+    let mut reaching = Reaching::start(http(&plex_tv), state);
+    reaching.any().await.expect("one answers");
+    tokio::time::timeout(Duration::from_secs(10), reaching.choose())
+        .await
+        .expect("no answer is left blocking the rest")
+        .expect("the list already asked for is enough");
+
+    assert_eq!(reaching.state.plex.server_id.as_deref(), Some("k"));
+    let mut answered = Vec::new();
+    while let Some((known, _)) = reaching.next().await {
+        answered.push(known.id);
+    }
+    answered.sort();
+    assert_eq!(answered, ids);
+    let first = &reaching.finish().await.expect("still known")[0];
+    assert_eq!(first.id, "k");
 }

@@ -41,7 +41,12 @@ impl App {
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.activate(),
             KeyCode::Char('w') => self.mark_watched(true),
             KeyCode::Char('u') => self.mark_watched(false),
-            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('r') => {
+                self.refresh();
+                if self.stack.len() == 1 {
+                    self.reach_missing();
+                }
+            }
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => self.back(),
             KeyCode::Char('/') => self.open_prompt(PromptKind::Filter),
             KeyCode::Char('f') => self.open_prompt(PromptKind::Search),
@@ -130,7 +135,7 @@ impl App {
                 self.prompt = None;
                 if kind == PromptKind::Search && !text.is_empty() {
                     self.open(
-                        ServerId::default(),
+                        self.primary(),
                         format!("Search: {text}"),
                         Source::Search(text),
                     );

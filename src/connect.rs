@@ -1,5 +1,10 @@
-use anyhow::{bail, Context, Result};
+use std::collections::VecDeque;
 
+use anyhow::{bail, Context, Result};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::cast::plex::Target;
 use crate::jellyfin;
 use crate::plex::{self, Http};
 use crate::server::Server;
@@ -35,6 +40,103 @@ pub async fn reach(http: &Http, state: &State) -> Result<Reached> {
         server: server.into(),
         token,
     })
+}
+
+type Answer = (PlexServer, plex::Server);
+
+/// Every Plex server on the account, handed over one by one as they answer.
+pub struct Reaching {
+    pub http: Http,
+    pub state: State,
+    /// Received, but not yet returned by `next`.
+    early: VecDeque<Answer>,
+    found: mpsc::Receiver<Answer>,
+    listing: JoinHandle<Result<Vec<PlexServer>>>,
+    listed: Option<Vec<PlexServer>>,
+}
+
+impl Reaching {
+    pub fn start(http: Http, state: State) -> Self {
+        let (tx, found) = mpsc::channel(8);
+        let (asking, account) = (http.clone(), state.plex.clone());
+        let listing =
+            tokio::spawn(async move { plex::discover::reach_all(&asking, &account, tx).await });
+        Self {
+            http,
+            state,
+            early: VecDeque::new(),
+            found,
+            listing,
+            listed: None,
+        }
+    }
+
+    /// Waits for one to answer, which `next` then returns.
+    pub async fn any(&mut self) -> Result<()> {
+        let Some(first) = self.found.recv().await else {
+            self.list().await?;
+            bail!("none of the Plex servers on this account could be reached");
+        };
+        self.early.push_back(first);
+        Ok(())
+    }
+
+    /// Every server on the account, which takes until all of them were tried.
+    pub async fn list(&mut self) -> Result<Vec<PlexServer>> {
+        while let Some(answer) = self.found.recv().await {
+            self.early.push_back(answer);
+        }
+        if self.listed.is_none() {
+            self.listed = Some((&mut self.listing).await??);
+        }
+        Ok(self.listed.clone().unwrap_or_default())
+    }
+
+    /// Saves the choice of all servers, and the list if it is known. Without a primary, the most
+    /// preferred server becomes it, which takes the list.
+    pub async fn choose(&mut self) -> Result<()> {
+        let primary = match &self.state.plex.server_id {
+            Some(id) => id.clone(),
+            None => {
+                let first = self.list().await?.into_iter().next();
+                first.context("no servers on this account")?.id
+            }
+        };
+        self.state = self.state.update(|current| {
+            current.choose_all_plex(&primary);
+            if let Some(listed) = &self.listed {
+                current.plex.servers.clone_from(listed);
+            }
+        })?;
+        Ok(())
+    }
+
+    pub async fn next(&mut self) -> Option<Answer> {
+        match self.early.pop_front() {
+            Some(first) => Some(first),
+            None => self.found.recv().await,
+        }
+    }
+
+    /// Saves and returns the whole list.
+    pub async fn finish(mut self) -> Result<Vec<PlexServer>> {
+        let servers = self.list().await?;
+        remember_all(&self.state, servers.clone())?;
+        Ok(servers)
+    }
+
+    /// The primary, at the address it last answered at.
+    pub fn cast_target(&self) -> Target {
+        let account = &self.state.plex;
+        let id = account.server_id.as_deref().unwrap_or_default();
+        let saved = (account.servers.iter())
+            .find(|known| known.id == id)
+            .and_then(|known| known.connection.as_ref());
+        let base = saved
+            .map(|saved| &saved.uri)
+            .or(account.server_uri.as_ref());
+        Target::new(id, base.map_or("", String::as_str))
+    }
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

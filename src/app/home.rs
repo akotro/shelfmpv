@@ -156,21 +156,27 @@ impl App {
         if self.servers.len() > 1 {
             self.status = None;
         }
-        let missing = |part| move |e: anyhow::Error| Load::Missing(part, format!("{e:#}"));
         for id in (0..self.servers.len()).map(ServerId) {
-            self.spawn(id, move |server| async move {
-                let answer = server.continue_watching().await;
-                Ok(answer.map_or_else(missing(HomePart::ContinueWatching), Load::ContinueWatching))
-            });
-            self.spawn(id, move |server| async move {
-                let answer = server.promoted(SHELF_LIMIT).await;
-                Ok(answer.map_or_else(missing(HomePart::Shelves), Load::Promoted))
-            });
-            self.spawn(id, move |server| async move {
-                let answer = server.sections().await;
-                Ok(answer.map_or_else(missing(HomePart::Libraries), Load::Libraries))
-            });
+            if self.server(id).is_some() {
+                self.load_home_of(id);
+            }
         }
+    }
+
+    pub(super) fn load_home_of(&mut self, id: ServerId) {
+        let missing = |part| move |e: anyhow::Error| Load::Missing(part, format!("{e:#}"));
+        self.spawn(id, move |server| async move {
+            let answer = server.continue_watching().await;
+            Ok(answer.map_or_else(missing(HomePart::ContinueWatching), Load::ContinueWatching))
+        });
+        self.spawn(id, move |server| async move {
+            let answer = server.promoted(SHELF_LIMIT).await;
+            Ok(answer.map_or_else(missing(HomePart::Shelves), Load::Promoted))
+        });
+        self.spawn(id, move |server| async move {
+            let answer = server.sections().await;
+            Ok(answer.map_or_else(missing(HomePart::Libraries), Load::Libraries))
+        });
     }
 }
 
@@ -501,6 +507,23 @@ mod tests {
             }
             assert_eq!(labels(&app), expected, "turned by {turned}");
         }
+    }
+
+    #[tokio::test]
+    async fn one_server_naming_continue_watching_after_a_shelf_has_it_there() {
+        let (mut app, _rx) = test_app();
+        for part in all_parts().into_iter().take(3) {
+            app.handle(part);
+        }
+        assert_eq!(
+            labels(&app)[..4],
+            [
+                "# Now Playing",
+                "# Recently Added",
+                "Solaris",
+                "# Continue Watching"
+            ]
+        );
     }
 
     #[tokio::test]

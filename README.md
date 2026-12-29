@@ -37,6 +37,7 @@ from Wikimedia Commons.
 - Transcoding support with selectable quality profiles.
 - Acts as a cast target with an optional headless mode.
 - Switch between different servers across both Plex and Jellyfin
+- One home screen for every Plex server on the account.
 - Auto refresh
 - Customisable home screen for libraries and shelves.
 - Mouse support.
@@ -102,7 +103,7 @@ Plex:
 ```
 shelfmpv login plex          # sign in to plex.tv with a PIN
 shelfmpv servers             # see what this account can reach
-shelfmpv use-server <name>
+shelfmpv use-server <name>   # or --all, to browse every Plex server at once
 shelfmpv                     # open the TUI
 ```
 
@@ -118,6 +119,12 @@ A changed address requires a fresh sign-in, even if the server ID matches. LAN
 discovery supports QuickConnect; passwords and API keys require an explicit URL.
 
 `shelfmpv servers` lists signed in servers, and `shelfmpv use-server` switches between them.
+
+With two or more Plex servers, `shelfmpv use-server --all`, or "All Plex servers" under `tab`,
+puts all of them on one home screen. It opens as soon as one answers and the others join as they
+do. The status line names any that could not be reached, and `r` on home tries those again.
+Search, casting, `serve` and the other commands keep to one server: the one chosen before. If there
+was none, one is picked, preferably one you own.
 
 Tokens, the server in use and the last known address are stored in `state.json`, in
 `~/.local/state/shelfmpv` on Linux and in your platform's local data directory elsewhere.
@@ -151,8 +158,8 @@ a newer version needs them, and the options stay where they are.
 | `F`               | narrow the library to           |
 | `i`               | jump to a letter                |
 | `w` / `u`         | mark watched / unwatched        |
-| `r`               | refresh this screen             |
-| `tab`             | switch server                   |
+| `r`               | refresh this screen, and on home retry unreachable servers |
+| `tab`             | switch server, or use all Plex servers |
 | `Q`               | picture quality                 |
 | `L`               | logs                        |
 | `<` / `>`         | previous / next episode (in mpv)|
@@ -169,7 +176,7 @@ The same client without the UI, for scripting.
 | `login`      | sign in to plex.tv or to a Jellyfin server    |
 | `logout`     | forget the sign-in for the server in use      |
 | `servers`    | list every server signed in to or reachable   |
-| `use-server` | choose a server, by name or identifier        |
+| `use-server` | choose a server, by name or identifier, or `--all` Plex servers |
 | `sections`   | list library sections                         |
 | `browse`     | list items in a section                       |
 | `item`       | show one item, including media parts          |

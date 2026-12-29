@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{self, Event};
 use tokio::sync::mpsc;
 
 use crate::cast;
+use crate::connect::Reaching;
 use crate::details::Detail;
 use crate::media::events::News;
 use crate::media::{
@@ -13,6 +14,7 @@ use crate::playback::Kind;
 use crate::plex::timeline::Slot;
 use crate::screen::Row;
 use crate::server::Server;
+use crate::state::PlexServer;
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -21,6 +23,12 @@ pub enum Msg {
     /// A load or its failure, from this one of the servers in use this many switches in.
     From(u64, ServerId, Box<Msg>),
     Loaded(Box<Load>),
+    /// One of all the Plex servers answered, asked for this many switches in.
+    Joined {
+        switches: u64,
+        known: PlexServer,
+        server: crate::plex::Server,
+    },
     Failed(String),
     Marked {
         task: tokio::task::Id,
@@ -242,6 +250,12 @@ pub enum Load {
         name: String,
         cast: Option<cast::plex::Cast>,
     },
+    SwitchedToAll {
+        reaching: Box<Reaching>,
+        cast: Option<cast::plex::Cast>,
+    },
+    /// Every Plex server was tried. Holds the ones on the account, if plex.tv said.
+    Reached(Option<Vec<PlexServer>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

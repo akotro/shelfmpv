@@ -39,7 +39,8 @@ pub enum Row {
     Item(Item),
     Server {
         kind: Backend,
-        id: String,
+        /// Missing on the row for every Plex server at once.
+        id: Option<String>,
         name: String,
         current: bool,
     },

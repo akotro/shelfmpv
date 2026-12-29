@@ -6,7 +6,7 @@ impl App {
             cast::Remote::Play(chosen) => {
                 self.asked += 1;
                 let asked = self.asked;
-                self.spawn(ServerId::default(), move |server| async move {
+                self.spawn(self.primary(), move |server| async move {
                     Ok(Load::Chosen {
                         asked,
                         page: server.named(&chosen.key).await?,

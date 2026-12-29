@@ -16,7 +16,7 @@ use crate::plex::{self, Http, Page};
 use crate::quality::{Quality, LADDER};
 use crate::screen::{with_name, Backend, Pick, Prompt, PromptKind, Row, Screen};
 use crate::server::Server;
-use crate::state::State;
+use crate::state::{PlexAccount, State};
 use crate::ui::poster::{self, Posters};
 
 const PAGE_SIZE: i64 = 50;
@@ -45,7 +45,13 @@ impl Terminate {
     }
 }
 
+/// Not a place in the list: for work that is no server's, or whose server is not there yet.
+const NOBODY: ServerId = ServerId(usize::MAX);
+
+#[derive(Default)]
 struct Known {
+    /// Empty for a server used alone.
+    id: String,
     name: Option<String>,
     /// A shared server does not say what is playing on it. One used alone counts as owned,
     /// and is asked anyway.
@@ -57,6 +63,8 @@ struct Known {
 
 pub struct App {
     servers: Vec<Known>,
+    /// The account as it was when opened, if every Plex server was chosen.
+    all_plex: Option<PlexAccount>,
     tx: mpsc::Sender<Msg>,
     player: Option<playback::Handle>,
     writes: JoinSet<()>,
@@ -87,18 +95,24 @@ pub struct App {
     lookups: Arc<Semaphore>,
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
+    watching: bool,
     events: Option<tokio::task::AbortHandle>,
 }
 
 impl App {
     pub fn new(server: Server, tx: mpsc::Sender<Msg>) -> Self {
+        let alone = Known {
+            owned: true,
+            server: Some(server),
+            ..Known::default()
+        };
+        Self::with(vec![alone], tx)
+    }
+
+    fn with(servers: Vec<Known>, tx: mpsc::Sender<Msg>) -> Self {
         Self {
-            servers: vec![Known {
-                name: None,
-                owned: true,
-                server: Some(server),
-                home: HomeRows::default(),
-            }],
+            servers,
+            all_plex: None,
             tx,
             player: None,
             writes: JoinSet::new(),
@@ -129,6 +143,7 @@ impl App {
             switches: 0,
             again: None,
             lookups: Arc::new(Semaphore::new(LOOKUPS)),
+            watching: false,
             events: None,
         }
     }
@@ -139,12 +154,17 @@ impl App {
 
     /// What the screen in front of the viewer comes from.
     pub fn server_name(&self) -> Option<&str> {
-        let on_home = |screen: &Screen| screen.source == Source::Home;
-        if self.servers.len() > 1 && self.screen().is_none_or(on_home) {
-            return Some("all servers");
+        let of_one = self.screen().filter(|screen| {
+            !matches!(
+                screen.source,
+                Source::Home | Source::Servers | Source::Quality
+            )
+        });
+        match of_one {
+            Some(screen) => self.name_of(screen.server),
+            None if self.servers.len() > 1 => Some("all servers"),
+            None => self.name_of(ServerId::default()),
         }
-        let server = self.screen().map(|screen| screen.server);
-        self.name_of(server.unwrap_or_default())
     }
 
     fn name_of(&self, id: ServerId) -> Option<&str> {
@@ -175,17 +195,17 @@ impl App {
     }
 
     pub fn watch_server(&mut self) {
-        let Some(server) = self.server(ServerId::default()).cloned() else {
-            return;
-        };
-        let listening = tokio::spawn(server.listen(self.tx.clone()));
-        if let Some(previous) = self.events.replace(listening.abort_handle()) {
+        self.watching = true;
+        let listening = (self.server(self.primary()).cloned())
+            .map(|server| tokio::spawn(server.listen(self.tx.clone())).abort_handle());
+        if let Some(previous) = std::mem::replace(&mut self.events, listening) {
             previous.abort();
         }
     }
 
     pub fn backend(&self) -> Backend {
         match self.server(ServerId::default()) {
+            _ if self.all_plex.is_some() => Backend::Plex,
             Some(Server::Jellyfin(_)) => Backend::Jellyfin,
             _ => Backend::Plex,
         }
@@ -266,8 +286,8 @@ impl App {
             Msg::Input(_) => {}
             // Only a switch is still wanted from a server left behind: the state file names it.
             Msg::From(switches, server, load) => {
-                let switched =
-                    matches!(&*load, Msg::Loaded(load) if matches!(**load, Load::Switched { .. }));
+                let switched = matches!(&*load, Msg::Loaded(load)
+                    if matches!(**load, Load::Switched { .. } | Load::SwitchedToAll { .. }));
                 if switches == self.switches || switched {
                     match *load {
                         Msg::Loaded(load) => self.loaded(server, *load),
@@ -281,6 +301,15 @@ impl App {
                 }
             }
             Msg::Loaded(load) => self.loaded(ServerId::default(), *load),
+            Msg::Joined {
+                switches,
+                known,
+                server,
+            } => {
+                if switches == self.switches {
+                    self.join(&known, server);
+                }
+            }
             Msg::Failed(error) => {
                 self.pending = self.pending.saturating_sub(1);
                 self.status = Some(error);
@@ -416,7 +445,7 @@ impl App {
             self.status = Some(reason);
             return;
         }
-        self.spawn(ServerId::default(), |_| async move {
+        self.run(NOBODY, async move {
             let state = State::load()?;
             let plex = match state.plex.token.as_deref() {
                 Some(token) => Some(Http::new(&state.client_id)?.resources(token).await),
@@ -426,7 +455,7 @@ impl App {
         });
     }
 
-    fn switch_to(&mut self, kind: Backend, id: String, name: String) {
+    fn switch_to(&mut self, kind: Backend, id: Option<String>, name: String) {
         if let Some(reason) = self.busy_playing() {
             self.status = Some(reason);
             return;
@@ -435,8 +464,11 @@ impl App {
         let casting = self.casting.clone();
         let targeting = self.plex_target.is_some();
         let tx = self.tx.clone();
-        self.spawn(ServerId::default(), move |_| async move {
+        self.run(NOBODY, async move {
             let state = State::load()?;
+            let Some(id) = id else {
+                return reach_all(state, casting.filter(|_| !targeting), tx).await;
+            };
             let mut next = state.clone();
             let (server, cast) = reach(&mut next, kind, &id, casting, targeting, tx).await?;
             state.update(|current| {
@@ -584,16 +616,27 @@ impl App {
     fn spawn<F, Fut>(&mut self, id: ServerId, build: F)
     where
         F: FnOnce(Server) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<Load>> + Send,
+        Fut: std::future::Future<Output = Result<Load>> + Send + 'static,
     {
-        let Some(server) = self.server(id).cloned() else {
-            return;
-        };
+        match self.server(id).cloned() {
+            Some(server) => self.run(id, build(server)),
+            // Rows only lead to servers that are connected, so this is about the primary.
+            None => {
+                let name = self.name_of(id).unwrap_or("the primary server");
+                self.status = Some(format!("{name} is not connected"));
+            }
+        }
+    }
+
+    fn run<Fut>(&mut self, id: ServerId, work: Fut)
+    where
+        Fut: std::future::Future<Output = Result<Load>> + Send + 'static,
+    {
         self.pending += 1;
         let tx = self.tx.clone();
         let (switches, again) = (self.switches, self.again);
         tokio::spawn(async move {
-            let msg = match build(server).await {
+            let msg = match work.await {
                 Ok(load) => Msg::Loaded(Box::new(match again {
                     Some(screen) => Load::Again {
                         screen,
@@ -610,7 +653,7 @@ impl App {
     fn loaded(&mut self, server: ServerId, load: Load) {
         self.pending = self.pending.saturating_sub(1);
         let keeps_status = match load {
-            Load::Page { .. } => true,
+            Load::Page { .. } | Load::Reached(_) => true,
             Load::ContinueWatching(_) | Load::Promoted(_) | Load::Libraries(_) => {
                 self.servers.len() > 1
             }
@@ -743,10 +786,7 @@ impl App {
                 name,
                 cast,
             } => {
-                self.switches += 1;
-                self.stop_player();
-                self.switched_at = self.epoch.count;
-                self.lookups = Arc::new(Semaphore::new(LOOKUPS));
+                self.leave_servers();
                 match (&*server, cast) {
                     (_, Some(cast)) => self.hold(cast),
                     (Server::Plex(_), None) => {
@@ -760,18 +800,28 @@ impl App {
                     name: Some(name.clone()),
                     owned: true,
                     server: Some(*server),
-                    home: HomeRows::default(),
+                    ..Known::default()
                 }];
-                if self.events.is_some() {
+                self.all_plex = None;
+                if self.watching {
                     self.watch_server();
                 }
-                self.marks.clear();
-                self.posters.clear();
-                self.details.clear();
-                self.stack.clear();
                 self.status = Some(format!("on {name}"));
                 self.load_home();
             }
+            Load::SwitchedToAll { reaching, cast } => {
+                self.leave_servers();
+                match (cast, &self.cast) {
+                    (Some(cast), _) => self.hold(cast),
+                    (None, Some(cast)) => cast.retarget(reaching.cast_target()),
+                    (None, None) => {}
+                }
+                self.open_all(*reaching);
+                if self.watching {
+                    self.watch_server();
+                }
+            }
+            Load::Reached(listed) => self.reached(listed),
             Load::Again { screen, load } => {
                 if self.stack.iter().any(|open| open.id == screen) {
                     self.again = Some(screen);
@@ -926,6 +976,8 @@ pub async fn pump(
     }
 }
 
+mod all;
+use all::reach_all;
 mod home;
 mod keys;
 mod mouse;
@@ -970,21 +1022,34 @@ async fn reach(
 
 fn servers(state: &State, plex: Option<Result<Vec<plex::client::Resource>>>) -> Result<Vec<Row>> {
     let jellyfin_in_use = state.chosen_jellyfin().map(|known| known.id.as_str());
+    let all = state.uses_all_plex();
     let mut rows = Vec::new();
     match plex {
-        Some(Ok(resources)) => rows.extend(
-            resources
-                .into_iter()
-                .filter(|resource| resource.provides.contains("server"))
-                .map(|resource| Row::Server {
+        Some(Ok(resources)) => {
+            rows.extend(
+                resources
+                    .into_iter()
+                    .filter(|resource| resource.provides.contains("server"))
+                    .map(|resource| Row::Server {
+                        kind: Backend::Plex,
+                        current: jellyfin_in_use.is_none()
+                            && !all
+                            && state.plex.server_id.as_deref()
+                                == Some(resource.client_identifier.as_str()),
+                        id: Some(resource.client_identifier),
+                        name: resource.name,
+                    }),
+            );
+            if rows.len() > 1 {
+                let every = Row::Server {
                     kind: Backend::Plex,
-                    current: jellyfin_in_use.is_none()
-                        && state.plex.server_id.as_deref()
-                            == Some(resource.client_identifier.as_str()),
-                    id: resource.client_identifier,
-                    name: resource.name,
-                }),
-        ),
+                    id: None,
+                    name: "All Plex servers".into(),
+                    current: all,
+                };
+                rows.insert(0, every);
+            }
+        }
         Some(Err(e)) if state.jellyfin.is_empty() => return Err(e),
         Some(Err(e)) => tracing::warn!("plex.tv did not say which servers there are: {e:#}"),
         None => {}
@@ -992,7 +1057,7 @@ fn servers(state: &State, plex: Option<Result<Vec<plex::client::Resource>>>) -> 
     rows.extend(state.jellyfin.iter().map(|known| Row::Server {
         kind: Backend::Jellyfin,
         current: jellyfin_in_use == Some(known.id.as_str()),
-        id: known.id.clone(),
+        id: Some(known.id.clone()),
         name: known.name.clone(),
     }));
     if rows.is_empty() {
@@ -1735,7 +1800,10 @@ mod tests {
         let (mut app, _rx) = test_app();
         app.handle(server_list());
 
-        assert_eq!(labels(&app), vec!["<poemu>", "<spare>", "<pharos>"]);
+        assert_eq!(
+            labels(&app),
+            vec!["<All Plex servers>", "<poemu>", "<spare>", "<pharos>"]
+        );
         assert_eq!(in_use(&servers_of(&app)), vec!["server-1"]);
     }
 
@@ -1744,7 +1812,7 @@ mod tests {
             .filter_map(|row| match row {
                 Row::Server {
                     id, current: true, ..
-                } => Some(id.as_str()),
+                } => Some(id.as_deref().unwrap_or("all")),
                 _ => None,
             })
             .collect()
@@ -1769,12 +1837,35 @@ mod tests {
         let rows = servers(&state, Some(Ok(plex_resources()))).unwrap();
 
         use Backend::{Jellyfin, Plex};
-        assert_eq!(kinds(&rows), vec![Plex, Plex, Jellyfin]);
+        assert_eq!(kinds(&rows), vec![Plex, Plex, Plex, Jellyfin]);
         assert_eq!(
             in_use(&rows),
             vec!["jf-1"],
             "a Plex server is not in use while Jellyfin is"
         );
+    }
+
+    #[test]
+    fn all_plex_servers_can_be_chosen_where_there_are_several() {
+        let mut state = signed_in(serde_json::json!({ "kind": "plex" }));
+        state.choose_all_plex("server-1");
+        let listed = |state: &State, resources| {
+            in_use(&servers(state, Some(Ok(resources))).unwrap())
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(&state, plex_resources()), ["all"]);
+
+        let mut one = plex_resources();
+        one.truncate(1);
+        let rows = servers(&state, Some(Ok(one))).unwrap();
+        assert_eq!(kinds(&rows), [Backend::Plex, Backend::Jellyfin]);
+
+        state.choose_jellyfin(state.jellyfin[0].clone());
+        assert_eq!(listed(&state, plex_resources()), ["jf-1"]);
+        state.choose_plex("server-2");
+        assert_eq!(listed(&state, plex_resources()), ["server-2"]);
     }
 
     #[test]
@@ -1819,6 +1910,7 @@ mod tests {
         app.handle(server_list());
         assert_eq!(app.stack.len(), 2);
 
+        press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.stack.len(), 1, "should be back on home");
         assert_eq!(app.status, None, "nothing to report");

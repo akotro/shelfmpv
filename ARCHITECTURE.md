@@ -87,19 +87,20 @@ declares a test-only fixtures module thirty lines above its own tests.
 
 | File | Code | Owns |
 |---|---|---|
-| `src/main.rs` | 905 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 1011 | **The state machine.** Nav stack, all `Msg` handling, the server list |
-| `src/app/home.rs` | 176 | Assembling the home screen from three fetches per server |
-| `src/app/keys.rs` | 238 | What a keypress does, and the two prompts that swallow keys |
+| `src/main.rs` | 916 | CLI, subcommands, signing in to either server, settings layering, connecting |
+| `src/app/mod.rs` | 1076 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/all.rs` | 157 | Every Plex server at once: listing them, and letting each join as it answers |
+| `src/app/home.rs` | 182 | Assembling the home screen from three fetches per server |
+| `src/app/keys.rs` | 243 | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
 | `src/app/playing.rs` | 382 | Following a playback, what has been watched, and quality |
-| `src/app/remote.rs` | 87 | Doing as a controller asks, by the route a keypress takes |
+| `src/app/remote.rs` | 93 | Doing as a controller asks, by the route a keypress takes |
 | `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
-| `src/screen.rs` | 363 | One list: its rows, its filter, its cursor |
+| `src/screen.rs` | 364 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 63 | The whole of items whose listing gave only part |
 | `src/ui/draw.rs` | 937 | Rendering, and noting down where a click would land |
-| `src/ui/mod.rs` | 145 | TUI startup and teardown, and the splash while connecting |
+| `src/ui/mod.rs` | 152 | TUI startup and teardown, and the splash while connecting |
 | `src/ui/poster.rs` | 85 | Artwork decoding and terminal graphics detection |
 | `src/ui/theme.rs` | 10 | Colours |
 | `src/logging.rs` | 244 | Where logs go, and the recent ones the log pane reads |
@@ -141,11 +142,11 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/cast/plex/xml.rs` | 177 | The documents Plex controllers read, and the writer for them |
 | `src/cast/jellyfin.rs` | 164 | What we offer a Jellyfin server's controllers, and their commands |
 | `src/config.rs` | 36 | The on-disk config file: options only |
-| `src/state.rs` | 310 | The on-disk state file: sign-ins, and which server is in use |
+| `src/state.rs` | 352 | The on-disk state file: sign-ins, and which server is in use |
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
-| `src/connect.rs` | 67 | Reaching the server in use, whichever kind it is |
-| `src/event.rs` | 276 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/connect.rs` | 183 | Reaching the server in use, whichever kind it is, or all Plex servers |
+| `src/event.rs` | 290 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
@@ -211,8 +212,15 @@ better route wins.
 
 The result is every server on the account, most preferred first: owned, then local, remote and
 relay, then those never reached. A server that could not be reached keeps its last connection,
-and one that left the account is dropped. `connect::remember_all` saves the result. Nothing
-calls either yet.
+and one that left the account is dropped.
+
+With all Plex servers chosen, the TUI uses this through `connect::Reaching`. The splash ends when
+the first server answers, `App` passes the others on to itself as `Msg::Joined`, and
+`connect::remember_all` saves the list for the next start. Subcommands and `serve` never do any of
+this: they connect to the **primary**, the server whose id the state file holds. Choosing all
+servers keeps the primary (`Reaching::choose`). If there was none, the most preferred one becomes
+it, which is known only once every server was tried. `use-server --all` always tries them all and
+saves the list, so that the next start can do without plex.tv.
 
 Every path asks `/identity` without a token and requires the expected machine ID before
 sending credentials. This catches stale addresses; it does not authenticate a server.
@@ -232,8 +240,8 @@ server to ask and a closure that borrows nothing, spawns it with a clone of that
 and turns the result into `Msg::Loaded(Load::…)` or `Msg::Failed`. `App::apply` folds the
 `Load` into `self.stack`.
 
-`App` keeps its servers in a list, though so far it only ever holds one, and a `ServerId`
-is a place in it. The answer names the server that was asked (`Msg::From`), and
+`App` keeps its servers in a list, which holds one unless all Plex servers were chosen, and
+a `ServerId` is a place in it. The answer names the server that was asked (`Msg::From`), and
 `App::apply` puts that id on the screen and on every row that leads to a request. The
 backends never see it. Plex servers share item ids, so items, marks, posters and details
 are told apart by a `Key`: the server and the id. What says that two servers have the same
@@ -241,7 +249,9 @@ title is Plex's `guid`, and `media::fold` makes one row of them. Opening a row a
 row's server, and so do its details, poster, marks and playback. Paging, refreshing,
 sorting and filtering ask the screen's. A change of quality asks the one playback came
 from, which its `Epoch` names. Home asks every server that is connected. Search and what a
-controller sends ask the first.
+controller sends ask the primary (`App::primary`), and say so if it is not connected. Work
+that is no server's, such as listing them or switching, goes through `App::run`, which
+`spawn` is built on, so it needs none to be connected.
 
 `stack: Vec<Screen>` is the navigation history — `Esc` pops. A `Screen` owns its rows, its
 filter, and its cursor, so going back restores exactly what you left.
@@ -546,7 +556,7 @@ same socket carries controllers' commands, which is why `serve` opens it too - s
 
 Nothing pushes until a front end calls `watch_server`, which keeps tests off the network,
 and `Load::Switched` restarts the task because a feed only speaks for the server it was
-opened against.
+opened against. With several servers only the primary's feed is followed, from when it joins.
 
 ### Switching servers
 
@@ -573,6 +583,18 @@ is still loading is stopped when it lands, before casting moves: the choice is a
 the state file, so refusing it then would leave the run on another server than the file
 names. The old playback keeps its own `Server`, so its last position still reaches the
 server it came from, but anything it reports to the app is dropped (`switched_at`).
+
+The list also offers all Plex servers where the account has several. That arrives as
+`Load::SwitchedToAll` once one server has answered (`src/app/all.rs`). `App` then lists every
+server the state file knows, in the saved order of preference and not yet connected. Each
+`Msg::Joined` connects one, asks for its part of home, and draws home again at once, so that the
+names are there even if every request fails. A server new to the account goes at the end for this
+run, since the others must keep their `ServerId`. One that answers again at a better address
+replaces its connection and keeps its rows until the new ones arrive. A `Joined` from before a
+switch is dropped. `Load::Reached` comes last and names the servers still missing, except those
+plex.tv no longer lists, which only keep their place. `r` on home starts over for the missing ones.
+It reads the state file again, and refuses if the plex.tv token there is not the one the session
+was opened with: rows of one user must not lead to requests made as another.
 
 ### Playing something
 
@@ -915,7 +937,8 @@ are forgotten with it. There is no mirror either: what a Jellyfin controller sho
 from our progress reports.
 
 Casting follows the server in use (see [Switching servers](#switching-servers)): a Plex
-target runs only while a Plex server is chosen, and the Jellyfin offer lasts as long as the
+target runs only while a Plex server is chosen, and points at the primary when all of them are,
+at its last known address until it answers. The Jellyfin offer lasts as long as the
 socket it was made on.
 
 Casting is **non-fatal in the TUI** (a warning; you still get a browser) and **fatal in

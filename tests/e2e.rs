@@ -540,6 +540,137 @@ async fn an_unreachable_server_fails_before_the_ui_starts() {
     );
 }
 
+/// A second server, to go with the one of `fake_plex`.
+async fn away() -> MockServer {
+    let away = MockServer::start().await;
+    for (at, body) in [
+        (
+            "/identity",
+            serde_json::json!({ "machineIdentifier": "SERVER-0" }),
+        ),
+        (
+            "/library/sections/all",
+            serde_json::json!({ "Directory": [{ "key": "1", "title": "Films", "type": "movie" }] }),
+        ),
+    ] {
+        Mock::given(path(at))
+            .respond_with(json(serde_json::json!({ "MediaContainer": body })))
+            .mount(&away)
+            .await;
+    }
+    away
+}
+
+async fn list_beside(stub: &MockServer, away: &str, priority: u8) {
+    let server = |name: &str, id: &str, uri: &str| {
+        serde_json::json!({
+            "name": name, "clientIdentifier": id, "provides": "server",
+            "accessToken": "SERVER_TOKEN", "owned": true,
+            "connections": [{ "uri": uri, "protocol": "http" }]
+        })
+    };
+    Mock::given(path("/api/v2/resources"))
+        .respond_with(json(serde_json::json!([
+            server("away", "SERVER-0", away),
+            server("stubbed", "SERVER-1", &stub.uri()),
+        ])))
+        .with_priority(priority)
+        .mount(stub)
+        .await;
+}
+
+fn all_plex_state(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("state.json");
+    let state = serde_json::json!({
+        "client_id": "e2e-client",
+        "server": { "kind": "plex" },
+        "plex": { "token": "ACCOUNT_TOKEN", "server_id": "SERVER-0", "all_servers": true }
+    });
+    std::fs::write(&path, state.to_string()).expect("write state");
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_plex_servers_open_on_the_first_answer() {
+    let (stub, away) = (fake_plex().await, away().await);
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let held = format!("http://{}", gate.local_addr().unwrap());
+    list_beside(&stub, &held, 1).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let mut session = Session::start(&all_plex_state(dir.path()), &stub.uri());
+    session.wait_for("TV Shows");
+
+    // Had the start waited, the probe would have given up by now and it could not join.
+    let address = *away.address();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = gate.accept().await {
+            tokio::spawn(async move {
+                let mut server = tokio::net::TcpStream::connect(address).await?;
+                tokio::io::copy_bidirectional(&mut client, &mut server).await
+            });
+        }
+    });
+    session.wait_for_all(&["Movies · stubbed", "Films · away"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_plex_servers_open_without_the_primary_and_can_be_left_and_chosen_again() {
+    let stub = fake_plex().await;
+    list_beside(&stub, "http://127.0.0.1:1", 2).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = all_plex_state(dir.path());
+    let plex = || -> serde_json::Value {
+        let saved = std::fs::read(&state).expect("read state");
+        serde_json::from_slice::<serde_json::Value>(&saved).expect("state parses")["plex"].clone()
+    };
+
+    let mut session = Session::start(&state, &stub.uri());
+    session.wait_for_all(&[
+        "all servers (plex)",
+        "Movies · stubbed",
+        "could not reach away",
+    ]);
+    let order: Vec<_> = (plex()["servers"].as_array().expect("saved").iter())
+        .map(|server| server["name"].clone())
+        .collect();
+    assert_eq!(order, ["stubbed", "away"]);
+
+    session.send("\t");
+    session.wait_for_all(&["* All Plex servers", "  stubbed  (plex)"]);
+    session.send("G\r");
+    session.wait_for_all(&["  stubbed (plex)", "LIBRARIES"]);
+    assert_eq!(plex()["server_id"], "SERVER-1");
+    assert!(plex()["all_servers"].is_null());
+
+    session.send("\t");
+    session.wait_for_all(&["  All Plex servers", "* stubbed"]);
+    session.send("g\r");
+    session.wait_for_all(&[
+        "all servers (plex)",
+        "Movies · stubbed",
+        "could not reach away",
+    ]);
+    assert_eq!(plex()["server_id"], "SERVER-1");
+    assert_eq!(plex()["all_servers"], true);
+
+    let back = away().await;
+    list_beside(&stub, &back.uri(), 1).await;
+    let ours = std::fs::read_to_string(&state).expect("read state");
+    std::fs::write(&state, ours.replace("ACCOUNT_TOKEN", "SOMEONE_ELSE")).expect("write state");
+    session.send("r");
+    session.wait_for("the plex.tv sign-in has changed");
+    let asked = stub.received_requests().await.expect("recorded");
+    let theirs = |token: &reqwest::header::HeaderValue| token == "SOMEONE_ELSE";
+    assert!(!asked
+        .iter()
+        .any(|request| request.headers.get("X-Plex-Token").is_some_and(theirs)));
+
+    std::fs::write(&state, ours).expect("write state");
+    session.send("r");
+    session.wait_for("Films · away");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_out_state_says_how_to_sign_in() {
     let stub = MockServer::start().await;
