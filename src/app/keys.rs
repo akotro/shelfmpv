@@ -172,11 +172,13 @@ impl App {
             return;
         };
         match screen.selected() {
-            Some(Row::Header {
-                title,
-                key: Some((server, key)),
-            }) => {
-                let (server, title, key) = (*server, title.clone(), key.clone());
+            Some(
+                row @ Row::Header {
+                    key: Some((server, key)),
+                    ..
+                },
+            ) => {
+                let (server, title, key) = (*server, row.label(), key.clone());
                 let sessions = self.server(server).map(Server::sessions_listing);
                 let source = if sessions.as_ref() == Some(&key) {
                     Source::Sessions

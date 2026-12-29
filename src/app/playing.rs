@@ -221,13 +221,16 @@ impl App {
     }
 
     pub(super) fn update_item(&mut self, key: &Key, edit: impl Fn(&mut Item)) {
-        for screen in &mut self.stack {
-            for row in &mut screen.rows {
-                if let Row::Item(item) = row {
-                    if item.server == key.server && item.id.as_ref() == Some(&key.id) {
-                        edit(item);
-                    }
-                }
+        let shown = self.stack.iter_mut().flat_map(|screen| &mut screen.rows);
+        let shown = shown.filter_map(|row| match row {
+            Row::Item(item) => Some(item),
+            _ => None,
+        });
+        // Home is built again whenever a part of it arrives, from what each server last said.
+        let kept = (self.servers.iter_mut()).flat_map(|known| known.home.items_mut());
+        for item in shown.chain(kept) {
+            if item.server == key.server && item.id.as_ref() == Some(&key.id) {
+                edit(item);
             }
         }
     }
@@ -630,7 +633,7 @@ mod tests {
 
         let replaced = app.epoch;
         app.epoch.count += 1;
-        app.handle(started("Andor"));
+        start(&mut app, "Andor");
 
         app.handle(Msg::Playback(
             replaced,
@@ -773,7 +776,7 @@ mod tests {
         app.handle(started("Andor"));
         let replaced = app.epoch;
         app.epoch.count += 1;
-        app.handle(started("Andor"));
+        start(&mut app, "Andor");
 
         app.handle(Msg::Playback(
             replaced,

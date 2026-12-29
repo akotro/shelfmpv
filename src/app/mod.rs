@@ -6,13 +6,15 @@ use tokio::task::JoinSet;
 
 use crate::cast;
 use crate::details::{Detail, Details};
-use crate::event::{Epoch, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
-use crate::media::{Choice, Facet, Item, Key, Letter, Listing, PageItems, ServerId, Shelf, Sort};
+use crate::event::{Epoch, HomePart, Load, Menu, Msg, Narrowing, Playback, Refine, Source};
+use crate::media::{
+    Choice, Facet, Item, Key, Letter, Listing, PageItems, Section, ServerId, Shelf, Sort,
+};
 use crate::playback::{self, Kind};
 use crate::plex::timeline::Slot;
 use crate::plex::{self, Http, Page};
 use crate::quality::{Quality, LADDER};
-use crate::screen::{Backend, Pick, Prompt, PromptKind, Row, Screen};
+use crate::screen::{with_name, Backend, Pick, Prompt, PromptKind, Row, Screen};
 use crate::server::Server;
 use crate::state::State;
 use crate::ui::poster::{self, Posters};
@@ -45,8 +47,12 @@ impl Terminate {
 
 struct Known {
     name: Option<String>,
+    /// A shared server does not say what is playing on it. One used alone counts as owned,
+    /// and is asked anyway.
+    owned: bool,
     /// Missing until it is connected to.
     server: Option<Server>,
+    home: HomeRows,
 }
 
 pub struct App {
@@ -82,7 +88,6 @@ pub struct App {
     pub hidden_shelves: Vec<String>,
     pub how: playback::How,
     events: Option<tokio::task::AbortHandle>,
-    home: HomeRows,
 }
 
 impl App {
@@ -90,7 +95,9 @@ impl App {
         Self {
             servers: vec![Known {
                 name: None,
+                owned: true,
                 server: Some(server),
+                home: HomeRows::default(),
             }],
             tx,
             player: None,
@@ -111,7 +118,6 @@ impl App {
             quit: false,
             posters: Posters::disabled(),
             details: Details::default(),
-            home: HomeRows::default(),
             cast: None,
             casting: None,
             plex_target: None,
@@ -131,8 +137,29 @@ impl App {
         self.servers.get(id.0)?.server.as_ref()
     }
 
+    /// What the screen in front of the viewer comes from.
     pub fn server_name(&self) -> Option<&str> {
-        self.servers.first()?.name.as_deref()
+        let on_home = |screen: &Screen| screen.source == Source::Home;
+        if self.servers.len() > 1 && self.screen().is_none_or(on_home) {
+            return Some("all servers");
+        }
+        let server = self.screen().map(|screen| screen.server);
+        self.name_of(server.unwrap_or_default())
+    }
+
+    fn name_of(&self, id: ServerId) -> Option<&str> {
+        self.servers.get(id.0)?.name.as_deref()
+    }
+
+    fn name_among_several(&self, id: ServerId) -> Option<&str> {
+        self.name_of(id).filter(|_| self.servers.len() > 1)
+    }
+
+    fn blaming(&self, id: ServerId, error: String) -> String {
+        match self.name_among_several(id) {
+            Some(name) => format!("{name}: {error}"),
+            None => error,
+        }
     }
 
     pub fn watch_server(&mut self) {
@@ -232,7 +259,10 @@ impl App {
                 if switches == self.switches || switched {
                     match *load {
                         Msg::Loaded(load) => self.loaded(server, *load),
-                        failed => return self.handle(failed),
+                        Msg::Failed(error) => {
+                            return self.handle(Msg::Failed(self.blaming(server, error)));
+                        }
+                        other => return self.handle(other),
                     }
                 } else {
                     self.pending = self.pending.saturating_sub(1);
@@ -470,7 +500,7 @@ impl App {
         let (server, title) = (screen.server, screen.title.clone());
         // As much as was paged in, or the row the viewer is on may not come back.
         let size = PAGE_SIZE.max(screen.paged as i64);
-        self.again = Some(screen.id);
+        self.again = (screen.source != Source::Home).then_some(screen.id);
         match screen.source.clone() {
             Source::Home => self.load_home(),
             Source::Servers => self.open_servers(),
@@ -567,7 +597,14 @@ impl App {
 
     fn loaded(&mut self, server: ServerId, load: Load) {
         self.pending = self.pending.saturating_sub(1);
-        if !matches!(load, Load::Page { .. }) {
+        let keeps_status = match load {
+            Load::Page { .. } => true,
+            Load::ContinueWatching(_) | Load::Promoted(_) | Load::Libraries(_) => {
+                self.servers.len() > 1
+            }
+            _ => false,
+        };
+        if !keeps_status {
             self.status = None;
         }
         self.apply(server, load);
@@ -577,30 +614,20 @@ impl App {
     fn apply(&mut self, from: ServerId, load: Load) {
         match load {
             Load::ContinueWatching(page) => {
-                self.home.continue_watching = group(from, "Continue Watching", None, page.items);
-                self.rebuild_home(home::Part::ContinueWatching);
+                self.servers[from.0].home.continue_watching = owned_by(from, page.items).collect();
+                self.rebuild_home(from, HomePart::ContinueWatching);
             }
             Load::Promoted(shelves) => {
-                self.home.shelves = self.shelves_of(from, shelves);
-                self.rebuild_home(home::Part::Shelves);
+                self.servers[from.0].home.keep_shelves(from, shelves);
+                self.rebuild_home(from, HomePart::Shelves);
             }
             Load::Libraries(sections) => {
-                self.home.libraries = if sections.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut rows = vec![Row::Header {
-                        title: "Libraries".into(),
-                        key: None,
-                    }];
-                    rows.extend(sections.into_iter().map(|section| Row::Section {
-                        server: from,
-                        key: section.id,
-                        title: section.title,
-                        kind: section.kind,
-                    }));
-                    rows
-                };
-                self.rebuild_home(home::Part::Libraries);
+                self.servers[from.0].home.libraries = sections;
+                self.rebuild_home(from, HomePart::Libraries);
+            }
+            Load::Missing(part, error) => {
+                self.servers[from.0].home.missed(part);
+                self.status = Some(self.blaming(from, error));
             }
             Load::Screen {
                 title,
@@ -719,7 +746,9 @@ impl App {
                 }
                 self.servers = vec![Known {
                     name: Some(name.clone()),
+                    owned: true,
                     server: Some(*server),
+                    home: HomeRows::default(),
                 }];
                 if self.events.is_some() {
                     self.watch_server();
@@ -728,7 +757,6 @@ impl App {
                 self.posters.clear();
                 self.details.clear();
                 self.stack.clear();
-                self.home = HomeRows::default();
                 self.status = Some(format!("on {name}"));
                 self.load_home();
             }
@@ -831,14 +859,20 @@ fn item_rows(server: ServerId, items: Vec<Item>) -> impl Iterator<Item = Row> {
 }
 
 fn group(server: ServerId, title: &str, key: Option<Listing>, items: Vec<Item>) -> Vec<Row> {
-    if items.is_empty() {
-        return Vec::new();
+    let key = key.map(|key| (server, key));
+    under(title, None, key, item_rows(server, items).collect())
+}
+
+fn under(
+    title: &str,
+    name: Option<String>,
+    key: Option<(ServerId, Listing)>,
+    mut rows: Vec<Row>,
+) -> Vec<Row> {
+    if !rows.is_empty() {
+        let title = title.into();
+        rows.insert(0, Row::Header { title, name, key });
     }
-    let mut rows = vec![Row::Header {
-        title: title.into(),
-        key: key.map(|key| (server, key)),
-    }];
-    rows.extend(item_rows(server, items));
     rows
 }
 
@@ -2536,7 +2570,7 @@ mod tests {
         let started = "/video/:/transcode/universal/decision";
         let started = requests.iter().filter(|r| r.url.path() == started);
         assert_eq!(started.count(), 2, "played, then played again");
-        // A mark asks for home again, which is the first server's.
+        // A mark asks every server for home again.
         let home = [
             "/hubs/continueWatching",
             "/hubs/promoted",

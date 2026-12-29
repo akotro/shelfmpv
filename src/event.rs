@@ -180,11 +180,20 @@ pub enum Source {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HomePart {
+    ContinueWatching,
+    Shelves,
+    Libraries,
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum Load {
     ContinueWatching(PageItems),
     Promoted(Vec<Shelf>),
     Libraries(Vec<Section>),
+    /// Why this part of home did not arrive.
+    Missing(HomePart, String),
     Screen {
         title: String,
         source: Source,

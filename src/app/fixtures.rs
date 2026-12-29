@@ -111,7 +111,7 @@ pub(crate) fn labels(app: &App) -> Vec<String> {
         .expect("a screen is loaded")
         .visible()
         .map(|row| match row {
-            Row::Header { title, .. } => format!("# {title}"),
+            Row::Header { .. } => format!("# {}", row.label()),
             Row::Section { title, .. } => format!("[{title}]"),
             Row::Item(item) => item.display_title(),
             Row::Server { name, .. } => format!("<{name}>"),

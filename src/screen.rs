@@ -26,6 +26,8 @@ impl std::fmt::Display for Backend {
 pub enum Row {
     Header {
         title: String,
+        /// The server it belongs to, shown after the title where that is not obvious.
+        name: Option<String>,
         key: Option<(ServerId, Listing)>,
     },
     Section {
@@ -81,10 +83,17 @@ impl PromptKind {
     }
 }
 
+pub(crate) fn with_name(title: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{title} · {name}"),
+        None => title.into(),
+    }
+}
+
 impl Row {
     pub fn label(&self) -> String {
         match self {
-            Row::Header { title, .. } => title.clone(),
+            Row::Header { title, name, .. } => with_name(title, name.as_deref()),
             Row::Section { title, .. } => title.clone(),
             Row::Item(item) => item.display_title(),
             Row::Server { name, .. } => name.clone(),
@@ -116,6 +125,17 @@ impl Row {
                     server, key: other, ..
                 },
             ) => (from, key) == (server, other),
+            (
+                Row::Header {
+                    title: a,
+                    key: from,
+                    ..
+                },
+                Row::Header { title: b, key, .. },
+            ) => {
+                let server = |key: &Option<(ServerId, _)>| key.as_ref().map(|(server, _)| *server);
+                a == b && server(from) == server(key)
+            }
             (Row::Server { id: a, .. }, Row::Server { id: b, .. }) => a == b,
             (Row::Choice { pick: a, .. }, Row::Choice { pick: b, .. }) => a == b,
             _ => {
@@ -127,16 +147,17 @@ impl Row {
 }
 
 /// Every row under this heading that is the same thing as `wanted`: a playlist can hold one
-/// twice, and home can list one on several shelves.
+/// twice, and home can list one on several shelves. A heading is under itself, so that what
+/// comes before it does not matter.
 fn places(rows: &[Row], heading: Option<&str>, wanted: &Row) -> Vec<usize> {
     let mut under = None;
     let mut found = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        if under == heading && row.is_same(wanted) {
-            found.push(index);
-        }
         if let Row::Header { title, .. } = row {
             under = Some(title.as_str());
+        }
+        if under == heading && row.is_same(wanted) {
+            found.push(index);
         }
     }
     found
@@ -274,7 +295,7 @@ impl Screen {
     }
 
     fn find(&self, old: &Screen, row: usize) -> Option<usize> {
-        let heading = old.rows[..row].iter().rev().find_map(|row| match row {
+        let heading = old.rows[..=row].iter().rev().find_map(|row| match row {
             Row::Header { title, .. } => Some(title.as_str()),
             _ => None,
         });
@@ -344,12 +365,14 @@ mod tests {
         let rows = vec![
             Row::Header {
                 title: "Recently Released Movies".into(),
+                name: None,
                 key: None,
             },
             item("Solaris"),
             item("Stalker"),
             Row::Header {
                 title: "All Movies".into(),
+                name: None,
                 key: None,
             },
             item("Andrei Rublev"),
@@ -418,9 +441,19 @@ mod tests {
             title: "Movies".into(),
             kind: "movie".into(),
         };
+        let heading = |server| Row::Header {
+            title: "Playlists".into(),
+            name: None,
+            key: Some((ServerId(server), Listing::new("/playlists"))),
+        };
         let screen = |rows| Screen::new(ServerId(0), "Mix".into(), Source::Home, rows, 0);
-        for (first, second) in [(film(0), film(1)), (library(0), library(1))] {
-            let old = screen(vec![second.clone()]);
+        for (first, second) in [
+            (film(0), film(1)),
+            (library(0), library(1)),
+            (heading(0), heading(1)),
+        ] {
+            let mut old = screen(vec![second.clone()]);
+            old.select_near(0);
             let mut new = screen(vec![first, second]);
             new.succeed(&old);
             assert_eq!(new.state.selected(), Some(1));

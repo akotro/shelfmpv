@@ -390,9 +390,9 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn row_line(row: &Row) -> Line<'_> {
     match row {
-        Row::Header { title, key } => Line::from(vec![
+        Row::Header { key, .. } => Line::from(vec![
             Span::styled(
-                title.to_uppercase(),
+                row.label().to_uppercase(),
                 Style::new().fg(theme::accent()).bold(),
             ),
             Span::styled(

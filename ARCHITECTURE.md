@@ -88,15 +88,15 @@ declares a test-only fixtures module thirty lines above its own tests.
 | File | Code | Owns |
 |---|---|---|
 | `src/main.rs` | 905 | CLI, subcommands, signing in to either server, settings layering, connecting |
-| `src/app/mod.rs` | 802 | **The state machine.** Nav stack, all `Msg` handling, the server list |
-| `src/app/home.rs` | 77 | Assembling the home screen from its three fetches |
-| `src/app/keys.rs` | 229 | What a keypress does, and the two prompts that swallow keys |
+| `src/app/mod.rs` | 999 | **The state machine.** Nav stack, all `Msg` handling, the server list |
+| `src/app/home.rs` | 173 | Assembling the home screen from three fetches per server |
+| `src/app/keys.rs` | 238 | What a keypress does, and the two prompts that swallow keys |
 | `src/app/mouse.rs` | 130 | What a click does, and reading back where things were drawn |
-| `src/app/playing.rs` | 248 | Following a playback, what has been watched, and quality |
+| `src/app/playing.rs` | 339 | Following a playback, what has been watched, and quality |
 | `src/app/remote.rs` | 87 | Doing as a controller asks, by the route a keypress takes |
 | `src/app/refine.rs` | 179 | Sort, facet and letter menus, and what picking one does |
 | `src/app/fixtures.rs` | 306 | Test helpers shared by the `app` modules |
-| `src/screen.rs` | 254 | One list: its rows, its filter, its cursor |
+| `src/screen.rs` | 353 | One list: its rows, its filter, its cursor |
 | `src/details.rs` | 63 | The whole of items whose listing gave only part |
 | `src/ui/draw.rs` | 856 | Rendering, and noting down where a click would land |
 | `src/ui/mod.rs` | 145 | TUI startup and teardown, and the splash while connecting |
@@ -145,7 +145,7 @@ declares a test-only fixtures module thirty lines above its own tests.
 | `src/quality.rs` | 175 | The quality ladder, and how a rung is written and read |
 | `src/settings.rs` | 229 | Player and display settings, and their layering |
 | `src/connect.rs` | 67 | Reaching the server in use, whichever kind it is |
-| `src/event.rs` | 231 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
+| `src/event.rs` | 276 | `Msg`, `Playback`, `Load`, `Source`, and the input thread |
 | `src/serve.rs` | 50 | Headless startup and teardown |
 
 Dependencies point one way: `app` depends on `playback`, `cast` and `server`; `playback`
@@ -238,8 +238,8 @@ puts that id on the screen and on every row that leads to a request. The backend
 it. Plex servers share item ids, so items, marks, posters and details are told apart by a
 `Key`: the server and the id. Opening a row asks the row's server, and so do its details,
 poster, marks and playback. Paging, refreshing, sorting and filtering ask the screen's. A
-change of quality asks the one playback came from, which its `Epoch` names. Home, search and
-what a controller sends ask the first.
+change of quality asks the one playback came from, which its `Epoch` names. Home asks every
+server that is connected. Search and what a controller sends ask the first.
 
 `stack: Vec<Screen>` is the navigation history — `Esc` pops. A `Screen` owns its rows, its
 filter, and its cursor, so going back restores exactly what you left.
@@ -252,7 +252,7 @@ if that screen is gone. `App::place` hands it the old one's filter and cursor
 (`Screen::succeed`): the cursor stays on the same row under the same heading, or on the
 nearest where that row has gone. Anything else is somewhere new and gets pushed. Home is
 the exception, refreshing through `load_home` and `rebuild_home` because it is three
-fetches composed into the bottom of the stack.
+fetches per server composed into the bottom of the stack.
 
 A page carries the requesting screen's ID and offset, even on failure. A covered
 screen keeps its result without disturbing the current one. Filtering resumes when
@@ -277,16 +277,38 @@ result can trigger a refresh or roll back the optimistic change. A failed edit i
 not a playback failure and does not stop the player.
 
 Home is three separate fetches (`Load::ContinueWatching`, `Promoted`, `Libraries`) held in
-`HomeRows` so the quick ones paint immediately instead of waiting on the shelves.
+`HomeRows` so the quick ones paint immediately instead of waiting on the shelves. Each
+server in the list has its own `HomeRows`, and every answer builds home again from all of
+them, so a fetch that fails costs nothing already on screen. That is also why an edit to an
+item is made in `HomeRows` as well as on the screens (`App::update_item`).
+
+With several servers the layout follows the list and never the order of arrival: Now Playing
+for each server the account owns, since shared ones refuse to say, one Continue Watching
+sorted by when each item was last played, the other shelves server by server, one Libraries
+heading, then a Playlists heading per server. Headings and libraries that belong to one
+server carry its name, and so does a failure on the status line. The names are added when
+home is built, since a server can join after the others have answered, and a heading is
+recognised by its title and server without the name. With one server nothing is named or
+sorted, and Continue Watching stays where that server puts it.
+
+With several servers, a part of home that arrives does not clear another's failure from the
+status line. Asking for home again does, and so does an answer to anything else, such as the
+refresh of a list in front of home.
+
+Until one server has answered for all three of its parts, the cursor keeps its place on the
+screen while rows come in around it. After that it keeps its row. A part that failed
+(`Load::Missing`) counts as answered, unless that server has given nothing at all.
 
 What home holds is not decided here. On Plex, `/hubs/promoted` says which shelves belong
 on a home screen and in what order, and each arrives with its first items inline and with
 `key`, the query those items were taken from - which is what a heading opens, so following
 one needs no knowledge of what that shelf means. Continue Watching is the exception the
 server itself creates: it names the shelf but sends it empty, so `HomeRows` holds it as a
-gap (`Shelf::ContinueWatching`) that keeps the server's place in the order and is filled
-when the separate `/hubs/continueWatching` call lands. `hide_shelves` is the only opinion
-kept over the server's.
+gap that keeps the server's place in the order and is filled when the separate
+`/hubs/continueWatching` call lands. A server that does not name it still gets it, at the
+top, if none of its shelves is visible, whether they are hidden, empty or not named at all.
+`hide_shelves` is the only opinion kept over the server's, and a hidden Continue Watching is
+never shown.
 
 Jellyfin has no opinion about what home holds, so its `promoted` is ours, laid out the way
 Jellyfin's own clients do it: Continue Watching, Next Up, then what is newest in each
