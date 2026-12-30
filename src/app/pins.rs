@@ -209,7 +209,7 @@ impl App {
             return;
         }
         let home = &mut self.stack[0];
-        let row = home.selected().cloned();
+        let row = home.selected().filter(|_| !home.is_waiting()).cloned();
         // Or the cursor goes to the top while home is still coming in.
         home.touched |= row.is_some();
         self.change_pins(PinChange::ByLibrary(!self.account.pins.by_library));
@@ -692,6 +692,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_cursor_is_on_a_heading_until_there_is_a_title() {
+        let (mut app, _rx) = test_app();
+        app.account.pins.servers = vec!["test-machine".into()];
+        app.handle(libraries(FIRST, &LIBRARIES));
+        app.handle(watching(FIRST, &[]));
+        app.handle(from(FIRST, Load::Promoted(Vec::new())));
+        let all = ["# Now Playing", "# More libraries", "# Playlists"];
+        assert_eq!(labels(&app), all);
+        assert_eq!(selected(&app), "# Now Playing");
+        let mix = json!({ "title": "Mix", "ratingKey": "7" });
+        let lists = hub("home.playlists", "Lists", &[mix]);
+        app.handle(from(
+            FIRST,
+            Load::Promoted(hubs(std::slice::from_ref(&lists))),
+        ));
+        assert_eq!(selected(&app), "Mix");
+
+        app.handle(from(FIRST, Load::Promoted(Vec::new())));
+        select(&mut app, "# Playlists");
+        app.handle(from(FIRST, Load::Promoted(hubs(&[lists]))));
+        assert_eq!(selected(&app), "# Playlists", "the viewer went there");
+    }
+
+    #[tokio::test]
     async fn an_unnamed_continue_watching_shows_once_unpinning_leaves_no_other_shelf() {
         for says_library in [true, false] {
             let (mut app, _rx) = test_app();
@@ -986,7 +1010,7 @@ mod tests {
         press(&mut app, KeyCode::Char('m'));
         app.handle(libraries(FIRST, &LIBRARIES));
         app.handle(gives(3, "New"));
-        assert_eq!(selected(&app), "New", "nothing was selected before");
+        assert_eq!(selected(&app), "New", "only a heading was selected before");
         app.handle(gives(1, "Old"));
         assert_eq!(selected(&app), "Old", "the viewer has not moved it");
         press(&mut app, KeyCode::Char('m'));

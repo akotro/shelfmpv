@@ -381,7 +381,8 @@ server it is enough that all its pinned libraries have answered, and by library 
 it keeps its row, even one that sorting has since brought to the top (`Screen::touched`), and once a
 server has answered it always does. A part that failed (`Load::Missing`) counts as answered, unless that server has given
 nothing at all. If a Plex server fails to give its own shelves, those of its libraries are waited
-for.
+for. As long as home has only headings the cursor is on the first that opens something, and leaves
+it for the first title that comes, unless the viewer has moved it (`Screen::is_waiting`).
 
 What home holds is not decided here. On Plex, `/hubs/promoted` says which shelves belong
 on a home screen and in what order, and each arrives with its first items inline and with

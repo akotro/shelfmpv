@@ -301,7 +301,7 @@ impl Screen {
         self.id = old.id;
         self.filter = old.filter.clone();
         self.refresh_view();
-        let Some(position) = old.state.selected() else {
+        let Some(position) = old.state.selected().filter(|_| !old.is_waiting()) else {
             self.touched = old.touched;
             return;
         };
@@ -332,9 +332,17 @@ impl Screen {
             .or_else(|| heirs.clone().find_map(itself))
     }
 
+    /// No row but headings so far, and the viewer has not chosen one of them.
+    pub(crate) fn is_waiting(&self) -> bool {
+        let at = self.state.selected();
+        !self.touched && at.is_none_or(|at| self.is_header(at))
+    }
+
+    /// A heading only if there is nothing else.
     pub(crate) fn select_first(&mut self) {
-        self.state
-            .select((0..self.view.len()).find(|&i| !self.is_header(i)));
+        let first = (0..self.view.len()).find(|&i| !self.is_header(i));
+        let heading = || (0..self.view.len()).find(|&i| self.lands(i));
+        self.state.select(first.or_else(heading));
         self.reveal_heading();
     }
 
