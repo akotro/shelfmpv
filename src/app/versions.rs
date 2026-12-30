@@ -32,9 +32,12 @@ impl App {
             Source::Playlist(id) => Some(id.clone()),
             _ => None,
         };
-        let lines = self.versions_of(&item);
+        let mut lines = self.versions_of(&item);
         if lines.len() < 2 {
-            return self.play_item(&item, playlist);
+            // The listing can leave out a file that the details have.
+            let known = lines.pop().map(|version| version.item);
+            let known = known.filter(|_| item.media.is_empty() && !item.files_unknown);
+            return self.play_item(&known.unwrap_or(item), playlist);
         }
         self.versions = Some(Versions {
             lines,
@@ -512,6 +515,23 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         app.handle(switched_to("spare", "server-2", "http://spare:32400"));
         assert!(app.versions.is_none(), "it was about the other server");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_only_the_details_have_plays() {
+        let whole = film("1", 1, &[1080], true);
+        let mut listed = whole.clone();
+        listed.as_object_mut().unwrap().remove("Media");
+        let (mut app, _rx) = showing(&[listed], Source::Section("1".into()));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.player.is_none(), "not known yet");
+        let detail = Detail {
+            item: page(&listing(&[whole])).items.remove(0),
+            ..Detail::default()
+        };
+        app.details.insert(Key::on_first("1"), detail);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.versions.is_none() && app.player.is_some());
     }
 
     #[tokio::test]

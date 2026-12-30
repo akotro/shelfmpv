@@ -737,14 +737,15 @@ was opened with: rows of one user must not lead to requests made as another.
 ```
 
 `play` (`src/app/versions.rs`) asks which version to play if there is more than one. A version is
-one entry of `Item::media` of one copy. The popup asks no server: it takes the row, the other
-copies kept whole for a folded one (`App::kept`), and the files in `App::details` where those have
-arrived, which on Jellyfin is the only place that has any. With fewer than two known it plays at
-once. The versions of the leading copy come first, each copy's tallest first. On Plex the first
-line is what plays unasked. Jellyfin chooses for itself if no version is named, and may prefer a
-smaller one that it need not convert. `App::versions` holds the copies as they were when it opened,
-so a refresh behind it changes nothing, and a switch of servers closes it. A controller is never
-asked: a popup that its command opened plays its first line at once (`App::navigate`).
+one entry of `Item::media` of one copy. The popup asks no server: it takes the row, the other copies
+kept whole for a folded one (`App::kept`), and the files in `App::details` where those have arrived,
+which on Jellyfin is the only place that has any. With fewer than two known it plays at once, from
+the details if the listing of a Plex server has no file. The versions of the leading copy come
+first, each copy's tallest first. On Plex the first line is what plays unasked. Jellyfin chooses for
+itself if no version is named, and may prefer a smaller one that it need not convert.
+`App::versions` holds the copies as they were when it opened, so a refresh behind it changes
+nothing, and a switch of servers closes it. A controller is never asked: a popup that its command
+opened plays its first line at once (`App::navigate`).
 
 The choice travels as `Item::version`, a place in `Item::media`, whose other entries stay because
 Plex is asked by that place. `best_media_index` and all that is built on it answer for that version
