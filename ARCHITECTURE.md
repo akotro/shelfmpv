@@ -411,7 +411,8 @@ Every library of a server that is not covered is pinned, after the others. Each 
 `K`) first covers every server that has listed its libraries by then: those on home are written down
 in the order they have there, so that no other library moves. A server that has not listed any stays
 uncovered and so keeps its libraries, until the next change after it has. A library that a covered
-server gains later starts unpinned. A pin whose library is not listed is kept.
+server gains later starts unpinned. A pin whose library is not listed is kept, but its titles are not
+on home, even if an older answer of the server still has them.
 
 `HomeRows` holds what the servers gave, unpinned libraries included, so that marks and progress
 reach their titles and pinning one again shows them at once. The pins are applied when home is built

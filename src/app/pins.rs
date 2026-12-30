@@ -22,8 +22,12 @@ impl App {
         self.account.pins.place(server, library)
     }
 
+    /// And still there, once the server has listed its libraries.
     pub(super) fn is_pinned(&self, server: ServerId, library: &str) -> bool {
-        self.place_of(server, library).is_some()
+        let home = &self.servers[server.0].home;
+        let is_gone = home.answered.get(&HomePart::Libraries) == Some(&true)
+            && !home.libraries.iter().any(|known| known.id == library);
+        !is_gone && self.place_of(server, library).is_some()
     }
 
     /// Not every listing says which library a title is from.
@@ -593,6 +597,26 @@ mod tests {
         assert_eq!(labels(&app), ["[TV]", "[Kids]"]);
         press(&mut app, KeyCode::Esc);
         assert_eq!(library_labels(&app), ["[Films]"]);
+    }
+
+    #[tokio::test]
+    async fn the_titles_of_a_library_go_with_it_though_older_answers_have_them() {
+        let (mut app, _rx) = test_app();
+        for part in whole_home(FIRST, false) {
+            app.handle(part);
+        }
+        let of_kids = |app: &App| {
+            let shown = labels(app).into_iter();
+            shown.filter(|label| label.starts_with("Kids")).count()
+        };
+        assert_eq!(of_kids(&app), 4);
+        app.handle(libraries(FIRST, &LIBRARIES[..2]));
+        assert_eq!(of_kids(&app), 0);
+        assert!(labels(&app).contains(&"Hit".into()));
+        app.handle(libraries(FIRST, &[]));
+        assert!(!labels(&app).contains(&"Hit".into()));
+        app.handle(libraries(FIRST, &LIBRARIES));
+        assert_eq!(of_kids(&app), 4);
     }
 
     #[tokio::test]

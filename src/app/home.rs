@@ -33,7 +33,7 @@ pub(super) struct HomeRows {
     by_library: HashMap<String, Vec<Shelf>>,
     pub(super) libraries: Vec<Section>,
     /// The parts that were answered, and whether each has ever arrived.
-    answered: HashMap<HomePart, bool>,
+    pub(super) answered: HashMap<HomePart, bool>,
     /// The libraries that were listed first, if they are asked for their own shelves.
     awaited: Option<Vec<HomePart>>,
 }
