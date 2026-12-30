@@ -81,6 +81,7 @@ pub enum Playback {
         id: String,
         key: String,
         kind: Kind,
+        position_ms: i64,
         duration_ms: i64,
         /// The id of the part that plays.
         version: Option<String>,

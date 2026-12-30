@@ -25,6 +25,7 @@ fn started(title: &str) -> Msg {
             id: "1".into(),
             key: "/library/metadata/1".into(),
             kind: Kind::Video,
+            position_ms: 0,
             duration_ms: 0,
             version: None,
             queued: None,

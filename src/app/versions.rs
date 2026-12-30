@@ -346,12 +346,15 @@ mod tests {
             assert!(start.args.contains(&"--aid=2".to_string()), "its own");
             assert!(start.args.contains(&"--start=1".to_string()));
             settle(&mut app, &mut rx, "the start", |app| app.playing.is_some()).await;
+            let reached = app.playing.as_ref().map(|playing| playing.position_ms);
+            assert_eq!(reached, Some(1000), "before the player says so");
 
             press(&mut app, KeyCode::Char('Q'));
             press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Enter);
             settle(&mut app, &mut rx, "the restart", |app| app.pending == 0).await;
             let again = played(&dir, 1).await;
+            assert!(again.args.contains(&"--start=1".to_string()));
             assert!(again.files[0].starts_with(&second.uri()));
             assert!(
                 again.files[0].contains("&mediaIndex=1&"),

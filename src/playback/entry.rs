@@ -150,6 +150,7 @@ impl Entry {
             id: self.item.id.clone(),
             key: self.item.key.clone(),
             kind: self.kind,
+            position_ms: self.start_ms,
             duration_ms: self.duration_ms,
             version: self.item.settled.source.clone(),
             queued,
